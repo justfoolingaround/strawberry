@@ -1,43 +1,57 @@
 <h1 align="center">Strawberry</h1>
-<p align="center">A Discord video and audio streaming client designed for user-bots (aka self-bots.)</p>
-
+<p align="center">A Discord video and audio streaming client for user-bots (aka self-bots), with a web remote.</p>
 
 <h3 align="center">You will most likely get banned for using this with your user token.</h3>
 
-<h3>Requirements</h3>
+## What it does
 
-- Python 3.11+
-    - Mostly because the `match-case` syntax is lovely.
-- `aiohttp`, `PyNaCl` (`libsodium`), `toml` (install from requirements.txt)
-- `ffmpeg` and `ffprobe` in PATH.
+- **Streams video and audio** into a voice channel or a DM call as a Go Live stream, a camera, or audio only. End-to-end encrypted (DAVE), at any quality, no Nitro needed.
+- **Plays almost anything**: local files, direct links, and whatever yt-dlp understands. H264, H265, VP8, VP9 and AV1.
+- **Web remote** (installable on a phone): queue, skip, pause, seek, pick the channel, change quality while playing, and resume where you left off after a restart. An optional **Statistics** screen (Settings > Developer tools) shows latency, frame rates, NACK/PLI, drops and buffer.
+- **Command line** for one-off streams, and a **Python library** if you want to build on it.
+- Logs that explain themselves, with tokens and IP addresses masked.
 
-<h3>Usage</h3>
+## Run it with Docker
+
+No Python needed.
 
 ```sh
-# Configure the strawberry_config.toml first and then.
-$ py strawberry_yum.py "{file path or url to stream}"
-# or just stream via yt-dlp
-$ py strawberry_yum.py "{yt-dlp supported url to stream}" --yt-dlp
+cp .env.example .env                        # put your token in STRAWBERRY_TOKEN
+cp strawberry.example.yaml strawberry.yaml  # optional: tune the stream, folders, logging
+docker compose up
 ```
 
+Open http://localhost:8080 (the remote listens on 127.0.0.1 only; the container shares the host network, so this is Linux. To expose it, put a reverse proxy in front, or set `web.host`). The password is generated on first start and printed once; it is kept (hashed) in the data volume, so restarts neither change it nor log you out.
 
-<h3>What Strawberry can do?</h3>
+## Run it yourself
 
-- Auto-infer audio and video information from the source (through a layer of abstraction.)
-    - If you try a video source, and it contains audio and subtitles, the client will try to embed both in the stream.
-    - If only audio, and given that the connection is not a stream connection, the client will just stream the audio.
-- Stream both audio and video to the said voice channel.
-    - Streaming can be done at **any** video quality without any Nitro necessary. (Audio quality has not yet been tested.)
-    - If a stream is not initiated, the video stream will open the user's video, not stream.
-    - Pause can be achieved by using a `threading.Event` which will then hold the stream in place.
-- Listen in on your conversations and watch your streams.
-    - The max transmission unit (mtu) for Discord voice is `1200 Bytes`. This means that you can do the corresponding UDP read to get the packet.
-        - Each of these packets have a header containing the `SSRC`, timestamp and the sequence that they belong to.
-        - This means that this client may also be used to mirror your streams.
-    - This hurts the connection so it is suggested to keep the user-bot server-deafened.
-        - Your favorite Discord music bots also do this because it hurts the connection. They don't care about your privacy, it is a bug labelled as a feature.
-- Be hosted, away from your home.
-    - The source encoding and packetization code can be extracted and be hosted as one would host `Lavalink`.
-        - After all, all you would need would be the UDP server's IP address and the secret key.
-        - Make sure you identify with your VPS' IP address first and then send it the secret key.
-    - This means that a single VPS can be used to effectively control a series of user-bots' streams.
+Install [uv](https://docs.astral.sh/uv/) and `ffmpeg`, then:
+
+```sh
+uv sync
+export STRAWBERRY_TOKEN=...
+uv run strawberry-webui --media-dir ~/Videos     # the web remote
+uv run strawberry-cli "movie.mp4" --stream       # or stream straight from the terminal
+```
+
+`uv run strawberry-cli --help` lists every option. Settings live in `strawberry.yaml`; each is documented in [`strawberry.example.yaml`](strawberry.example.yaml) and can be overridden with `STRAWBERRY_<SECTION>__<KEY>`.
+
+## As a library
+
+```python
+import asyncio
+from strawberry import Strawberry
+
+async def main():
+    async with Strawberry(token) as client:
+        voice = await client.join(channel_id)
+        await voice.go_live("movie.mp4", codec="H264", duration=60)
+
+asyncio.run(main())
+```
+
+`go_live`, `camera` and `play` run until cancelled or until `duration` seconds have passed.
+
+## Web remote
+
+Flags, password handling and the HTTP/WebSocket API: [`webui/README.md`](webui/README.md) and [`webui/API.md`](webui/API.md).
