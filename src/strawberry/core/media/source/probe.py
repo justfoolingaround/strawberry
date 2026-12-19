@@ -1,0 +1,122 @@
+"""What is in a media file: its streams, rates and length."""
+
+from __future__ import annotations
+
+import fractions
+from numbers import Rational
+from typing import Annotated, cast
+
+import av
+from av.audio.stream import AudioStream
+from av.container import InputContainer
+from av.rational import AVRational
+from av.stream import Stream
+from av.video.stream import VideoStream
+
+from strawberry.common.models import Frozen
+from strawberry.core.media.encode.constants import DEFAULT_FRAMERATE
+from strawberry.core.media.source.constants import (
+    CONTAINER_OPTIONS,
+    NTSC_DENOMINATOR_LIMIT,
+)
+
+
+def open_container(source: str) -> InputContainer:
+    """The one place `av.open` is called, so the options cannot be missed."""
+    return av.open(source, container_options=dict(CONTAINER_OPTIONS))
+
+
+def as_fraction(
+    value: AVRational | fractions.Fraction | float | None,
+) -> fractions.Fraction | None:
+    if value is None:
+        return None
+    if isinstance(value, fractions.Fraction):
+        return value
+    if isinstance(value, (int, float)):
+        return fractions.Fraction(value).limit_denominator(NTSC_DENOMINATOR_LIMIT)
+    try:
+        return fractions.Fraction(cast("Rational", cast("object", value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def first_time_base(
+    preferred: AVRational | None, fallback: AVRational | None
+) -> AVRational | None:
+    return preferred if preferred is not None else fallback
+
+
+def _ticks_to_seconds(ticks: int, time_base: AVRational | None) -> float | None:
+    if time_base is None:
+        return None
+    return float(ticks * time_base)
+
+
+class ProbedVideo(Frozen):
+    """One video stream, as the container describes it."""
+
+    codec: str
+    width: int
+    height: int
+    fps: float
+    frame_rate: Annotated[
+        str, "The same rate as `numerator/denominator`, the spelling ffprobe uses."
+    ]
+    duration: float | None
+    bit_rate: int | None
+
+
+class ProbedAudio(Frozen):
+    """One audio stream."""
+
+    codec: str
+    sample_rate: int
+    channels: int
+    duration: float | None
+    bit_rate: int | None
+
+
+class Probe(Frozen):
+    """What a source holds."""
+
+    video: tuple[ProbedVideo, ...]
+    audio: tuple[ProbedAudio, ...]
+
+
+def _rational(rate: fractions.Fraction) -> str:
+    """A frame rate as `numerator/denominator`."""
+    return f"{rate.numerator}/{rate.denominator}"
+
+
+def probe_video(stream: VideoStream) -> ProbedVideo:
+    rate = as_fraction(stream.average_rate) or fractions.Fraction(DEFAULT_FRAMERATE)
+    return ProbedVideo(
+        codec=stream.codec_context.name,
+        width=stream.codec_context.width,
+        height=stream.codec_context.height,
+        fps=float(rate),
+        frame_rate=_rational(rate),
+        duration=_duration(stream),
+        bit_rate=stream.codec_context.bit_rate,
+    )
+
+
+def probe_audio(stream: AudioStream) -> ProbedAudio:
+    return ProbedAudio(
+        codec=stream.codec_context.name,
+        sample_rate=stream.codec_context.sample_rate,
+        channels=stream.codec_context.channels,
+        duration=_duration(stream),
+        bit_rate=stream.codec_context.bit_rate,
+    )
+
+
+def _duration(stream: Stream) -> float | None:
+    if stream.duration is None:
+        return None
+    return _ticks_to_seconds(stream.duration, stream.time_base)
+
+
+def available() -> bool:
+    return True

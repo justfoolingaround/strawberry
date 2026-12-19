@@ -1,0 +1,11 @@
+"""Constants of strawberry.core.media.crypto."""
+
+MLS_KEY_PACKAGE = 26
+
+MLS_COMMIT_WELCOME = 28
+
+DAVE_TRANSITION_READY = 23
+
+DAVE_INVALID_COMMIT_WELCOME = 31
+
+PASSTHROUGH_SECONDS = 30

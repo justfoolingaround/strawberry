@@ -1,0 +1,88 @@
+"""Opening the next item before its turn, so the hand-over does not wait on
+yt-dlp."""
+
+import asyncio
+from collections.abc import Callable
+from typing import Annotated, final
+
+from strawberry.app.models import Settings
+from strawberry.app.player.stage import Stage
+from strawberry.app.queue.playlist import Entry
+from strawberry.common.logs import context, get_logger
+from strawberry.core.facade import open_source
+from strawberry.core.media.source import Source
+
+logger = get_logger("webui.controller")
+
+
+@final
+class Prefetch:
+    def __init__(self, max_height: Callable[[], int]) -> None:
+        self._max_height = max_height
+        self._ahead: Annotated[
+            tuple[str, asyncio.Task[Source]] | None,
+            "the item being opened ahead of its turn: (item id, task)",
+        ] = None
+
+    async def take(self, entry: Entry) -> Source:
+        """The item's source: the one opened ahead if there is one."""
+        ahead, self._ahead = self._ahead, None
+        if ahead is not None:
+            item_id, task = ahead
+            if item_id == entry.item.id:
+                return await task
+            discard_when_done(task)
+        return await asyncio.to_thread(
+            open_source,
+            entry.target,
+            ytdlp=entry.ytdlp,
+            max_height=self._max_height(),
+        )
+
+    def opening(self) -> "asyncio.Task[Source] | None":
+        """The source being opened ahead, if one is."""
+        return self._ahead[1] if self._ahead is not None else None
+
+    def drop(self) -> None:
+        ahead, self._ahead = self._ahead, None
+        if ahead is not None:
+            discard_when_done(ahead[1])
+
+    def start(
+        self, next_entry: Entry | None, stage: Stage | None, settings: Settings
+    ) -> None:
+        """Begin opening whatever is next."""
+        if next_entry is None:
+            return
+        if self._ahead is not None:
+            if self._ahead[0] == next_entry.item.id:
+                return
+            self.drop()
+        logger.info("opening the next item ahead: {}", next_entry.item.title)
+        with context(item=next_entry.item.title, item_id=next_entry.item.id):
+            opening = asyncio.ensure_future(
+                asyncio.to_thread(self._open, next_entry, stage, settings)
+            )
+        self._ahead = (next_entry.item.id, opening)
+
+    def _open(self, entry: Entry, stage: Stage | None, settings: Settings) -> Source:
+        """Open the item and, when the stream it will play on is known, start."""
+        source = open_source(
+            entry.target, ytdlp=entry.ytdlp, max_height=self._max_height()
+        )
+        if stage is not None and stage.playback.codec is not None:
+            _ = source.configure(
+                stage.playback.codec, profile=settings.profile, plan=stage.plan
+            )
+            source.warm()
+        return source
+
+
+def discard_when_done(task: "asyncio.Task[Source]") -> None:
+    """A source opened ahead that nothing wants: close it when it arrives."""
+
+    def close(done: "asyncio.Task[Source]") -> None:
+        if not done.cancelled() and done.exception() is None:
+            done.result().discard()
+
+    task.add_done_callback(close)

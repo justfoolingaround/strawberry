@@ -1,0 +1,56 @@
+"""Constants of strawberry.common."""
+
+from typing import Literal
+
+type LevelName = Literal["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+LOG_ROTATION = "10 MB"
+
+LOG_RETENTION_FILES = 5
+
+LOG_COMPRESSION = "gz"
+
+LOG_ENCODING = "utf-8"
+
+NO_COMPONENT = "-"
+
+CONSOLE_FORMAT = (
+    "<green>{time:HH:mm:ss.SSS}</green> "
+    "<level>{level: <8}</level> "
+    "<cyan>{extra[component]: <16}</cyan> "
+    "<level>{message}</level>{extra[fields]}"
+)
+
+FILE_FORMAT = (
+    "{time:YYYY-MM-DD HH:mm:ss.SSS} {level: <8} "
+    "{extra[component]: <16} {message}{extra[fields]}"
+)
+
+LEVELS_BY_VERBOSITY: tuple[LevelName, ...] = ("WARNING", "INFO", "DEBUG", "TRACE")
+
+EXTERNAL_MINIMUM_LEVEL = "INFO"
+
+REDACTED = "[token hidden]"
+
+TOKEN_PATTERNS = (
+    r"mfa\.[\w-]{80,}",
+    r"[\w-]{23,28}\.[\w-]{6,7}\.[\w-]{27,}",
+)
+
+STDLIB_FRAME_FILES = ("logging/__init__.py", "<frozen importlib._bootstrap>")
+
+HIDDEN_EXTRAS = frozenset({"component", "external", "fields"})
+
+IPV4_PATTERN = r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"
+
+IPV6_PATTERN = (
+    r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![\w:])"
+    r"|(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,7}:"
+    r"(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?(?![\w:])"
+)
+
+UNMASKED_ADDRESSES = frozenset({"127.0.0.1", "0.0.0.0", "::1"})
+
+ADDRESS_TAG_BYTES = 3
+
+ADDRESS_SALT_BYTES = 16

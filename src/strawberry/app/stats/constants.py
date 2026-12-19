@@ -1,0 +1,19 @@
+"""Constants of strawberry.app.stats."""
+
+MIN_SAMPLE_SECONDS = 0.9
+
+LAG_INTERVAL_SECONDS = 0.25
+
+PAGE_SIZE_FALLBACK = 4096
+
+BYTES_PER_MEGABYTE = 1024 * 1024
+
+BITS_PER_BYTE = 8
+
+KILOBIT = 1000.0
+
+STATM_PATH = "/proc/self/statm"
+
+MILLISECONDS = 1000.0
+
+PERCENT = 100.0

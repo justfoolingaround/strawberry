@@ -1,0 +1,213 @@
+"""Logging for the whole project, built on loguru.
+
+Levels, by what they tell the reader:
+  TRACE     every packet or frame; only for chasing a wire problem
+  DEBUG     protocol messages and timing decisions
+  INFO      lifecycle: joined, started, first frame, finished
+  WARNING   something went wrong and was recovered from
+  ERROR     an operation failed; the process carries on
+  CRITICAL  the process or a thread cannot continue
+"""
+
+import contextvars
+import hashlib
+import logging
+import re
+import secrets
+import sys
+import threading
+import types
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, cast, override
+
+from loguru import logger as _root
+
+from strawberry.common.constants import (
+    ADDRESS_SALT_BYTES,
+    ADDRESS_TAG_BYTES,
+    CONSOLE_FORMAT,
+    EXTERNAL_MINIMUM_LEVEL,
+    FILE_FORMAT,
+    HIDDEN_EXTRAS,
+    IPV4_PATTERN,
+    IPV6_PATTERN,
+    LEVELS_BY_VERBOSITY,
+    LOG_COMPRESSION,
+    LOG_ENCODING,
+    LOG_RETENTION_FILES,
+    LOG_ROTATION,
+    NO_COMPONENT,
+    REDACTED,
+    STDLIB_FRAME_FILES,
+    TOKEN_PATTERNS,
+    UNMASKED_ADDRESSES,
+    LevelName,
+)
+from strawberry.common.models import Frozen
+
+if TYPE_CHECKING:
+    from loguru import Logger, Record
+
+type Log = Logger
+
+_TOKEN = re.compile("|".join(TOKEN_PATTERNS))
+_ADDRESS = re.compile(f"{IPV4_PATTERN}|{IPV6_PATTERN}")
+_SALT = secrets.token_bytes(ADDRESS_SALT_BYTES)
+_show_addresses = False
+
+
+class LogSettings(Frozen):
+    level: LevelName = "WARNING"
+    file: Annotated[Path | None, "also write to this file, rotated and compressed"] = (
+        None
+    )
+    structured: Annotated[bool, "write the file as one JSON object per line"] = False
+    show_addresses: Annotated[
+        bool, "keep IP addresses in the log; by default each is a short stable tag"
+    ] = False
+
+
+def level_for_verbosity(verbose: int) -> LevelName:
+    return LEVELS_BY_VERBOSITY[min(max(verbose, 0), len(LEVELS_BY_VERBOSITY) - 1)]
+
+
+def settings_from_cli(
+    verbose: int, log_file: Path | None, structured: bool, show_addresses: bool = False
+) -> LogSettings:
+    return LogSettings(
+        level=level_for_verbosity(verbose),
+        file=log_file,
+        structured=structured,
+        show_addresses=show_addresses,
+    )
+
+
+def get_logger(component: str) -> Log:
+    return _root.bind(component=component)
+
+
+def configure_logging(settings: LogSettings) -> None:
+    global _show_addresses
+    _show_addresses = settings.show_addresses
+    _root.remove()
+    _ = _root.configure(
+        extra={"component": NO_COMPONENT, "fields": ""},
+        patcher=_hide_tokens,
+    )
+    _ = _root.add(
+        sys.stderr,
+        level=settings.level,
+        format=CONSOLE_FORMAT,
+        filter=_Quiet(settings.level),
+        backtrace=True,
+        diagnose=False,
+    )
+    if settings.file is not None:
+        _ = _root.add(
+            settings.file,
+            level=settings.level,
+            format=FILE_FORMAT,
+            filter=_Quiet(settings.level),
+            rotation=LOG_ROTATION,
+            retention=LOG_RETENTION_FILES,
+            compression=LOG_COMPRESSION,
+            encoding=LOG_ENCODING,
+            serialize=settings.structured,
+            enqueue=True,
+            backtrace=True,
+            diagnose=False,
+        )
+    logging.basicConfig(handlers=[_Intercept()], level=0, force=True)
+    _install_crash_hooks()
+
+
+def _address_tag(match: re.Match[str]) -> str:
+    address = match.group(0)
+    if address in UNMASKED_ADDRESSES or address.startswith("127."):
+        return address
+    digest = hashlib.sha256(_SALT + address.encode()).hexdigest()
+    return f"[ip {digest[: ADDRESS_TAG_BYTES * 2]}]"
+
+
+def _hide_tokens(record: "Record") -> None:
+    message = _TOKEN.sub(REDACTED, record["message"])
+    if not _show_addresses:
+        message = _ADDRESS.sub(_address_tag, message)
+    record["message"] = message
+    extra = cast("dict[str, object]", record["extra"])
+    shown = {name: value for name, value in extra.items() if name not in HIDDEN_EXTRAS}
+    extra["fields"] = (
+        "  [" + " ".join(f"{name}={value!r}" for name, value in shown.items()) + "]"
+        if shown
+        else ""
+    )
+
+
+def context(**fields: str | int | float) -> AbstractContextManager[None]:
+    return _root.contextualize(**fields)
+
+
+def context_thread(
+    target: Callable[..., object], *args: object, name: str | None = None
+) -> threading.Thread:
+    snapshot = contextvars.copy_context()
+    return threading.Thread(
+        target=snapshot.run, args=(target, *args), name=name, daemon=True
+    )
+
+
+class _Quiet:
+    """Drops the chatter of other libraries unless debugging."""
+
+    def __init__(self, level: LevelName) -> None:
+        self._debugging: bool = _root.level(level).no <= _root.level("DEBUG").no
+        self._floor: int = _root.level(EXTERNAL_MINIMUM_LEVEL).no
+
+    def __call__(self, record: "Record") -> bool:
+        if not record["extra"].get("external"):
+            return True
+        return self._debugging or record["level"].no >= self._floor
+
+
+class _Intercept(logging.Handler):
+    """Hands standard-library records (aiohttp, uvicorn, asyncio, yt-dlp) to loguru."""
+
+    @override
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            level: str | int = _root.level(record.levelname).name
+        except ValueError:
+            level = record.levelno
+        frame, depth = logging.currentframe(), 2
+        while frame is not None and frame.f_code.co_filename.endswith(
+            STDLIB_FRAME_FILES
+        ):
+            frame = frame.f_back
+            depth += 1
+        _root.bind(component=record.name, external=True).opt(
+            depth=depth, exception=record.exc_info
+        ).log(level, record.getMessage())
+
+
+def _install_crash_hooks() -> None:
+    log = get_logger("crash")
+
+    def process_died(
+        kind: type[BaseException],
+        error: BaseException,
+        trace: types.TracebackType | None,
+    ) -> None:
+        log.opt(exception=(kind, error, trace)).critical("unhandled exception")
+
+    def thread_died(args: threading.ExceptHookArgs) -> None:
+        if args.exc_type is SystemExit or args.exc_value is None:
+            return
+        name = args.thread.name if args.thread else "unknown"
+        log.opt(exception=(args.exc_type, args.exc_value, args.exc_traceback)).critical(
+            "thread {} died", name
+        )
+
+    sys.excepthook = process_died
+    threading.excepthook = thread_died

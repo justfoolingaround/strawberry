@@ -159,4 +159,14 @@ cython_debug/
 #  be found at https://github.com/github/gitignore/blob/main/Global/JetBrains.gitignore
 #  and can be added to the global gitignore or merged into this file.  For a more nuclear
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
-#.idea/
+#.idea/tools/smoke.log
+tools/smoke_report.json
+tools/smoke_clip.mp4
+strawberry.yaml
+strawberry.yml
+.env
+.strawberry/
+/media/
+
+# working notes, tests and tools: kept out of git
+workspace/

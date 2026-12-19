@@ -1,25 +1,31 @@
 [project]
 name = "strawberry"
 version = "0.1.0"
-description = "Add your description here"
+description = "Discord voice and Go Live streaming client for user accounts, with DAVE end-to-end encryption"
 readme = "README.md"
 authors = [
     { name = "KR", email = "79979949+justfoolingaround@users.noreply.github.com" }
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "aiohttp==3.9.0",
+    "aiohttp>=3.9.0",
     # In-process video encode/decode. Optional at runtime: the ffmpeg source
     # is the fallback and --no-pyav forces it, so a build without av still
     # works. It is ~1.8x the ffmpeg CLI's encode throughput at 1080p.
     "av>=13.0.0",
     "click>=8.5.0",
     "davey>=0.1.6",
+    "loguru>=0.8.0",
+    "pillow>=13.0.0",
     "pydantic>=2.13.5",
     "pynacl>=1.5.0",
-    "toml==0.10.2",
+    "pyyaml>=6.0.5",
+    "skia-python>=144.1",
     "uvloop>=0.23.0",
 ]
+
+[tool.uv.workspace]
+members = ["webui", "cli"]
 
 [build-system]
 requires = ["uv_build>=0.9.11,<0.10.0"]
@@ -31,13 +37,20 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "UP", "B", "RUF"]
 
+[tool.ruff.lint.per-file-ignores]
+"workspace/tests/*" = ["E501", "E402", "RUF012", "RUF059"]
+
 [tool.pytest.ini_options]
 # the gateway and streamer tests are `async def`; without this pytest reports
 # them as failures instead of running them
 asyncio_mode = "auto"
+# four workers, a test file to a worker: the end-to-end tests encode video, and
+# more workers than that starve each other of CPU and time out
+addopts = "-n 4 --dist loadfile"
+markers = ["real_time: waits on real time, so media time must not be sped up"]
 
 [tool.basedpyright]
-include = ["src"]
+include = ["src", "webui/src", "cli/src"]
 pythonVersion = "3.12"
 # basedpyright's default standard. It reports 0 errors; the remaining
 # warnings are almost all `reportUnknown*` / `reportAny`, coming from the
@@ -46,8 +59,23 @@ pythonVersion = "3.12"
 # than defects, and they are visible on every run so they cannot quietly grow.
 typeCheckingMode = "recommended"
 
+[tool.uv]
+default-groups = ["dev", "apps"]
+
+[tool.uv.sources]
+strawberry-webui = { workspace = true }
+strawberry-cli = { workspace = true }
+
 [dependency-groups]
+apps = ["strawberry-webui", "strawberry-cli"]
 dev = [
     "basedpyright>=1.40.2",
+    "cryptography>=51.0.1",
+    "httpx>=0.29.0",
+    "import-linter>=2.18",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-xdist>=3.9.0",
     "ruff",
+    "types-pyyaml>=6.0.12.20261217",
 ]

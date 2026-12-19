@@ -1,0 +1,37 @@
+[importlinter]
+root_packages =
+    strawberry
+    strawberry_webui
+    strawberry_cli
+include_external_packages = False
+
+[importlinter:contract:direction]
+name = ui -> app -> core -> common
+type = layers
+layers =
+    strawberry_webui | strawberry_cli
+    strawberry.app
+    strawberry.core
+    strawberry.common
+
+[importlinter:contract:common-is-bottom]
+name = common imports nothing of the project
+type = forbidden
+source_modules =
+    strawberry.common
+forbidden_modules =
+    strawberry.core
+    strawberry.app
+    strawberry_webui
+    strawberry_cli
+
+[importlinter:contract:ui-talks-to-app]
+name = the user interfaces reach core only through app
+type = forbidden
+source_modules =
+    strawberry_webui
+    strawberry_cli
+forbidden_modules =
+    strawberry.core
+    strawberry.common
+allow_indirect_imports = True
