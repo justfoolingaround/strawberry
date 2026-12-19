@@ -1,0 +1,31 @@
+services:
+  strawberry:
+    build: .
+    image: strawberry:latest
+    restart: unless-stopped
+    # The remote listens on 127.0.0.1 only. Sharing the host's network is what
+    # makes that reachable from the host (http://127.0.0.1:8080, or a reverse
+    # proxy in front of it) without publishing it to the LAN. Linux only; on
+    # Docker Desktop, set web.host to 0.0.0.0 and publish a port instead.
+    network_mode: host
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      STRAWBERRY_CONFIG: /config/strawberry.yaml
+      STRAWBERRY_WEB__PORT: "${PORT:-8080}"
+      STRAWBERRY_PATHS__STATE: /data
+      STRAWBERRY_PATHS__MEDIA: /media
+    volumes:
+      - ./strawberry.yaml:/config/strawberry.yaml:ro
+      - ${MEDIA_DIR:-./media}:/media:ro
+      - strawberry-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:${PORT:-8080}/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  strawberry-data:

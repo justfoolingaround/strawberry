@@ -1,0 +1,15 @@
+.git
+.venv
+**/__pycache__
+**/node_modules
+webui/frontend/node_modules
+*.mp4
+*.webm
+*.part
+samples
+bench
+docs
+strawberry_config.toml
+strawberry.yaml
+.env
+workspace

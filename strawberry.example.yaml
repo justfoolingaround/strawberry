@@ -1,0 +1,58 @@
+# strawberry.yaml: everything is optional except the Discord token.
+# Any value can come from the environment instead: STRAWBERRY_WEB__PORT=9000
+# sets web.port, STRAWBERRY_TOKEN sets token. ${NAME} and ${NAME:-default}
+# are expanded inside this file.
+
+token: ${STRAWBERRY_TOKEN}      # or: token_file: /run/secrets/discord_token
+
+web:
+  host: 127.0.0.1               # this machine only; 0.0.0.0 listens on every interface
+  port: 8080
+  # The password is kept as a hash. Leave all three unset and one is generated
+  # on first start, printed once, and remembered across restarts. Otherwise:
+  # password_file: /run/secrets/strawberry_password
+  # password_hash: scrypt$...   (from `strawberry-webui hash-password`)
+  # password: plain             (works, but the hash or file is better)
+  secure_cookies: false         # true behind HTTPS
+  session_days: 30
+  max_failures: 5               # wrong passwords before a client is locked out
+  lockout_seconds: 60
+  trust_proxy: false            # true behind a reverse proxy
+  base_path: ""                 # "/strawberry" when a proxy serves it under that prefix
+
+paths:
+  media: /media                 # the library tab browses this
+  state: /data                  # queue, history, password hash, signing key
+
+stream:                         # what a new session streams with
+  mode: go_live                 # go_live | camera | audio
+  codec: H264
+  profile: balanced             # high | balanced | fast
+  resolution: auto              # auto | 1080p | 720p | 480p | 360p | 240p
+  fps: auto                     # auto | 60 | 30 | 15
+  keep_open: true               # keep the stream open between videos
+
+tuning:
+  stall_after: 1.0              # seconds starved before the buffering screen
+  prefetch: 30                  # open the next item this early
+  up_next: 12                   # announce the next item this early
+
+wire:
+  rtx: false                    # resend video packets a viewer reports lost
+  video_extension: true
+  rich_extension: true
+  # region: rotterdam           # unset: the region Discord marks optimal
+  # ffmpeg_args: ["-profile:v", "high"]
+  # payload_types: {av1: 96}
+
+voice:                          # only `strawberry-cli` uses these
+  # channel_id: "123456789012345678"
+  # guild_id: "123456789012345678"
+
+logging:
+  level: info                   # error | warning | info | debug | trace
+  # file: /data/strawberry.log
+  json_file: false
+  addresses: false              # keep IP addresses in the log
+
+developer_tools: true           # offer the Developer tools toggle in the UI
