@@ -1,0 +1,63 @@
+"""Read-only views of the player and what it can reach."""
+
+from http import HTTPStatus
+
+from fastapi import APIRouter, HTTPException
+from fastapi.params import Depends as DependsMarker
+
+from strawberry.app.library.files import MediaFolder
+from strawberry.app.models import Directory, Info, Listing, PlayedOut, State
+from strawberry.app.player.controller import Controller
+from strawberry.app.quality.constants import FRAME_RATES, MODES, PROFILES, RESOLUTIONS
+from strawberry.app.quality.plan import codec_names
+from strawberry.app.stats.models import StatsOut
+from strawberry_webui import __version__
+from strawberry_webui.routes.constants import HISTORY_PAGE
+
+
+def view_routes(
+    controller: Controller, guard: DependsMarker, *, developer_tools: bool = False
+) -> APIRouter:
+    router = APIRouter(dependencies=[guard])
+
+    @router.get("/api/info")
+    async def info() -> Info:
+        return Info(
+            codecs=["auto", *codec_names()],
+            modes=list(MODES),
+            profiles=list(PROFILES),
+            resolutions=["auto", *RESOLUTIONS],
+            frame_rates=list(FRAME_RATES),
+            media_browsing=controller.media is not None,
+            version=__version__,
+            developer_tools=developer_tools,
+        )
+
+    @router.get("/api/stats")
+    async def stats() -> StatsOut:
+        return controller.stats()
+
+    @router.get("/api/state")
+    async def state() -> State:
+        return controller.state()
+
+    @router.get("/api/directory")
+    async def directory() -> Directory:
+        return controller.directory()
+
+    @router.get("/api/files")
+    async def files(path: str = "") -> Listing:
+        media: MediaFolder | None = controller.media
+        if media is None:
+            raise HTTPException(HTTPStatus.NOT_FOUND, "no media folder is configured")
+        try:
+            return media.list(path)
+        except (ValueError, FileNotFoundError):
+            raise HTTPException(HTTPStatus.NOT_FOUND, "no such folder") from None
+
+    @router.get("/api/history")
+    async def history(limit: int = HISTORY_PAGE) -> list[PlayedOut]:
+        """What was played lately, newest first, and how each ended."""
+        return controller.history(limit)
+
+    return router

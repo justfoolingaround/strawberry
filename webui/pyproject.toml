@@ -1,0 +1,28 @@
+[project]
+name = "strawberry-webui"
+version = "0.1.0"
+description = "A web remote for strawberry: queue, seek and control a Discord stream from a phone or a PC"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "strawberry",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "websockets>=13",
+    "click>=8.5.0",
+    "pydantic>=2.13.5",
+]
+
+[project.scripts]
+strawberry-webui = "strawberry_webui.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9.11,<0.10.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+strawberry = { workspace = true }
+
+[tool.uv.build-backend]
+module-name = "strawberry_webui"
+module-root = "src"

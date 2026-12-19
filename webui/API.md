@@ -1,0 +1,217 @@
+# strawberry-webui HTTP API
+
+Everything is under `/api`, JSON in and out. The frontend is served at `/`.
+Errors are `{"detail": "human readable message"}` with a 4xx/5xx status.
+Auth is a cookie (`sb_session`, HttpOnly, SameSite=Strict) set by `/api/login`;
+every other `/api` route and the WebSocket answer `401` without it. On `401`
+the UI shows the login screen.
+
+Types are defined in `src/strawberry/app/models.py`; this is the same thing
+as TypeScript.
+
+```ts
+type Mode = "go_live" | "camera" | "audio";
+type Status = "idle" | "connecting" | "playing" | "paused" | "error";
+interface Item { id: string; title: string; kind: "file" | "url"; detail: string }
+interface Channel { guild_id: string | null; channel_id: string;
+                    guild_name: string | null; channel_name: string | null }
+interface Settings { mode: Mode; codec: string; profile: "high" | "balanced" | "fast" }
+interface State {
+  status: Status;
+  phase: string | null;      // while "connecting": what is happening (spinner caption)
+  ready: boolean;            // Discord gateway is connected
+  channel: Channel | null;   // joined voice channel, if any
+  settings: Settings;
+  current: Item | null;
+  position: number;          // seconds into the media
+  position_at: number;       // server unix time (seconds) when `position` was true
+  duration: number | null;   // null = unknown (live)
+  seekable: boolean;
+  queue: Item[];             // upcoming items, not including `current`
+  error: string | null;
+}
+interface Directory { guilds: { id: string; name: string;
+                      channels: { id: string; name: string; stage: boolean }[] }[] }
+interface Listing { path: string; parent: string | null;
+                    entries: { name: string; kind: "dir" | "file"; size: number | null }[] }
+interface Info { codecs: string[]; modes: Mode[]; profiles: string[];
+                 media_browsing: boolean; developer_tools: boolean; version: string }
+```
+
+## Loading
+
+`status: "connecting"` covers everything between asking for an item and frames
+flowing: `phase` says which step (`"Resolving the link with yt-dlp..."`,
+`"Opening the file..."`, `"Connecting to Discord..."`,
+`"Starting the stream..."`, and `"Seeking..."` after a seek). `phase` is null
+in every other status. Show a spinner and the phase text; disable play/pause.
+
+## Time
+
+While `status === "playing"` the current position is
+`state.position + (Date.now()/1000 - state.position_at)` **only if the browser
+clock agrees with the server clock, which it may not** (a phone can be minutes
+off). So do not use `position_at` against the local clock. Instead, when a state
+arrives, record `receivedAt = performance.now()` and show
+`state.position + (performance.now() - receivedAt)/1000` while playing, and
+`state.position` while paused. (`position_at` is informational.) Clamp to
+`duration` when known. The server pushes a fresh state about once a second
+while playing, so drift is corrected continuously.
+
+## Routes
+
+| Method & path | Body | Result |
+|---|---|---|
+| `POST /api/login` | `{password}` | `204` + cookie; `401` wrong; `429` too many tries |
+| `POST /api/logout` | | `204` |
+| `GET /api/info` | | `Info` |
+| `GET /api/state` | | `State` |
+| `GET /api/stats` | | `Stats`: latencies (gateway, media heartbeat), video/audio rates, NACK/PLI/FIR/RTX, drops, buffer, process |
+| `GET /api/health` | | `{ok: true}`, no login needed (container health check) |
+| `GET /api/directory` | | `Directory` (guilds with voice channels) |
+| `POST /api/voice/join` | `{channel_id, guild_id?}` | `State` |
+| `POST /api/voice/leave` | | `State` |
+| `POST /api/settings` | `{mode?, codec?, profile?}` | `State` (applies from the next item) |
+| `POST /api/queue` | `{url?` or `file?, title?, play_next?}` | `State` (exactly one of url/file; starts playing if idle and a channel is joined) |
+| `DELETE /api/queue/{id}` | | `State` |
+| `POST /api/queue/{id}/move` | `{to}` (index in `queue`) | `State` |
+| `POST /api/queue/clear` | | `State` |
+| `POST /api/player/play` | | `State` (start the queue if idle) |
+| `POST /api/player/pause` | | `State` |
+| `POST /api/player/resume` | | `State` |
+| `POST /api/player/stop` | | `State` (ends the current item; the queue is kept) |
+| `POST /api/player/skip` | | `State` (next item) |
+| `POST /api/player/seek` | `{position}` or `{delta}` | `State`; `409` if not `seekable` |
+| `GET /api/files?path=` | | `Listing` (media folder, relative path; `404` if disabled) |
+
+`file` in a queue request is a path relative to the media folder, as returned by
+`/api/files` (e.g. `"movies/a.mp4"`).
+
+## WebSocket `GET /api/ws`
+
+Server → client only (client messages are ignored; commands go over HTTP).
+First message is the current state, then one after every change and about once
+a second while playing.
+
+```ts
+{ type: "state"; state: State }
+{ type: "notice"; level: "info" | "warning" | "error"; message: string }   // show as a toast
+```
+The socket closes with code 4401 if unauthenticated. Reconnect with
+exponential backoff (0.5s up to 10s) and re-fetch `/api/state` on reconnect.
+
+## Stream, notices, playlists, resolution, tune-in
+
+- **One stream.** The Go Live / camera stream opens on the first item and stays
+  open between items and when idle (`State.live`), showing a status screen
+  (what is loading, what is next, errors). `Settings.keep_open = false` closes it
+  when the queue empties. Audio mode still opens per item.
+- **Settings** gained `resolution` (`1080p`..`240p`, default `720p`), `fps`
+  (`60|30|15`) and `keep_open`. Changing mode, codec, profile, resolution or fps
+  reopens the stream; a playing item resumes where it was. `GET /api/info` lists
+  `resolutions` and `frame_rates`. Sources are scaled to fit (letterboxed), so
+  a lower setting also lowers the bitrate.
+- **Notices** (WebSocket `{type:"notice"}`): `id, level (info|success|warning|error),
+  kind (queued|playlist|upnext|error|...), title, message, ttl_ms`, plus `count`
+  (playlist), `seconds` (upnext), `position` (queued). Whether to show them is a
+  per-browser choice made by the client.
+- **Playlists.** `POST /api/queue {url, playlist?}`: a link that is only a
+  playlist is expanded; a video link that also names one is a single video unless
+  `playlist: true`. Entries are queued by page URL and resolved to streams when
+  their turn comes (the next one is opened ahead, `PREFETCH_SECONDS` before the end).
+- **Preview.** `GET /api/preview.mjpg` is `multipart/x-mixed-replace` JPEG, ~4 fps,
+  decoded from what is actually being sent. 409 when no stream is open. (The web
+  UI no longer has a "Tune in" button; the endpoint remains.)
+- **Artwork.** `GET /api/artwork.jpg` is one JPEG of what is playing, for a client
+  to ask for again every few seconds (it is not live; `Cache-Control: no-store`).
+  It is the stream as sent, so a video shows its current picture and an audio
+  file with cover art shows the cover. In audio-only mode nothing is sent, so a
+  local file's own picture is read instead. 204 when there is nothing to show
+  (idle, still connecting, or a link in audio-only mode). The first request
+  starts the decoding; it stops `ART_KEEP_SECONDS` (15 s) after the last.
+
+## Quality, buffering and seeking
+
+- **Quality.** `Settings.resolution` / `fps` default to `"auto"`: the highest the
+  video has, up to 1080p60 (all Discord carries), and for yt-dlp the best format
+  up to that height. The stream opens at 1080p30 and reopens once if an item
+  needs more; it never shrinks. A fixed setting (`1080p`..`240p`, `60|30|15`)
+  scales to fit, lowers the bitrate, and makes yt-dlp fetch no more than that.
+- **Buffering.** A file is decoded and encoded ahead (20 s, at most 3x real time)
+  and the last 10 s sent are kept. The producer waits when full; nothing is
+  discarded while the sender is held (pause, start gate, seek). Live sources keep
+  a one second queue and drop the oldest. `State.buffered` is how far into the
+  media what is ready reaches.
+- **Waiting on the source.** `State.buffering` is set while playback has caught up
+  with what is ready: `{have, need, eta, text, fraction}`, bytes ready and bytes
+  wanted before it carries on (4 s of the stream), the seconds that will take at
+  the present rate (null if nothing is arriving), and `text` ready to show:
+  `2.4MiB/10MiB (for approx. 2 seconds)` (or `(stalled)`). Pushed about twice a
+  second while it lasts. The server does not yet put a screen on the stream for
+  viewers while it waits.
+- **Seeking.** Inside the buffer a seek moves the read position to the nearest
+  keyframe (about one a second; within 1.5 s) and shows again in tens of
+  milliseconds. Outside it the source is reopened at the target, as before.
+  The response and `position` report where it landed.
+- **Prefetch.** 30 s before an item ends the next is opened and its first
+  seconds are decoded, so the change has no gap.
+
+## Picking up where it stopped, and the report of what was played
+
+A small SQLite file keeps the bookkeeping (`--state-db`, `[webui] state_db`, default
+`$XDG_STATE_HOME/strawberry/webui.sqlite3`; standard library `sqlite3`, WAL, the
+schema is versioned with `PRAGMA user_version` and migrated in order). It holds:
+
+- **The session**: the channel last joined, and whether it was left *on purpose*
+  (`POST /api/voice/leave`). A restart, a crash or a lost connection is not a leave.
+- **The player**, rewritten about a second after any change and on shutdown: the
+  item playing (its source: path or page URL, the yt-dlp flag, whether the title
+  was given or came from the source) and how far in; the queue in order, each with
+  the same; the settings in force; what "auto" quality had grown to; whether it
+  was paused.
+- **Plays**: one row per item, with the channel, when it started, seconds played
+  and how it ended (`finished`, `skipped`, `stopped`, `failed`, `reopened`, or
+  `interrupted` for one the process never recorded the end of).
+
+On connecting (and on connecting again after a lost connection), if the last
+session was not left on purpose and its channel can still be joined:
+
+- if READY says someone else is in that channel, the server **rejoins it and
+  carries on**: the queue is restored, the settings and quality floor are put back,
+  the item that was playing starts two seconds before where it stopped, and is
+  held paused if it was paused;
+- otherwise nothing is joined. `State.resume` (`{channel, queued, title, position}`)
+  is set while not in a channel, and `POST /api/session/resume` takes it up (404 if
+  there is nothing). A channel READY says nothing about is treated as "cannot tell",
+  never as "empty".
+
+`GET /api/history?limit=50` returns the report, newest first:
+`[{title, kind, detail, channel, started_at, seconds, reason}]`.
+
+## Direct messages and group chats
+
+- `GET /api/directory` also returns `direct`: DMs and group chats, most recently
+  active first, each `{id, name, group, members, icon}` (members excludes you).
+  Only the 60 most recent are listed. Guilds carry `icon` too. These are
+  addresses on Discord's picture host (`cdn.discordapp.com`), null when there is
+  no picture; the browser loads them itself.
+- Join one with `POST /api/voice/join {"channel_id": "<id>"}` and no `guild_id`.
+  It is a call: the stream is created with `type: "call"`. Joining does not ring
+  anyone. The channel in `State` has `guild_id: null` and `guild_name` of
+  "Direct message" or "Group chat".
+
+## Changing quality while playing
+
+`resolution` and `fps` are changed on the open stream: it announces the new
+size and rate (op 12, as the reference client does) and nothing is deleted or
+created. The status screen is shown at the new size while what was playing is
+made again to match; it resumes from where it was. `mode`, `codec` and `profile`
+still reopen the stream. "Auto" raises the announced size the same way when a
+video needs more than the last, and never lowers it.
+
+## Stream requests
+
+A Go Live stream is only created after the deletion of the previous one is
+confirmed (bounded at 3 s), and a request Discord does not answer within 8 s is
+sent once more, then fails with "Discord did not start the stream" shown to the
+user, instead of waiting for ever.
