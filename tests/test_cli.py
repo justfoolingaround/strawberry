@@ -103,7 +103,7 @@ def test_the_request_takes_the_channel_and_stream_defaults_from_the_file(tmp_pat
         guild_id="9",
     )
     assert (flagged.channel_id, flagged.guild_id, flagged.codec) == ("7", "9", "H264")
-    assert flagged.mode == "audio" and flagged.ytdlp and not flagged.preview
+    assert flagged.mode == "audio" and flagged.resolve and not flagged.preview
 
 
 def test_without_a_channel_it_says_which_setting_is_missing(tmp_path):

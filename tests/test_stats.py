@@ -125,3 +125,45 @@ async def test_a_playing_stream_reports_frames_rates_and_its_size(web, fake):
     assert second["video"]["fps"] > 0 and second["video"]["kbps"] > 0
     assert second["buffer"]["seconds_ahead"] is not None
     assert second["latency"]["media_kind"] == "stream"
+
+
+def test_the_busiest_threads_are_what_make_up_the_cpu_share():
+    wall, cpu = Clock(), Clock()
+    times = {1: 0.0, 2: 0.0, 3: 0.0}
+    meter = ProcessMeter(
+        LoopLag(),
+        wall,
+        cpu,
+        threads=lambda: dict(times),
+        cores=lambda: [12.34, 90.0],
+        name={1: "main", 2: "encoder", 3: "idle"}.__getitem__,
+    )
+    wall.now += 2.0
+    times.update({1: 0.2, 2: 1.8, 3: 0.0})
+    reading = meter.read()
+    assert [(t.name, t.cpu_percent) for t in reading.busiest_threads] == [
+        ("encoder", 90.0),
+        ("main", 10.0),
+    ]
+    assert reading.cores == [12.3, 90.0]
+
+
+def test_only_the_busiest_few_threads_are_listed_and_the_next_reading_is_a_delta():
+    wall, cpu = Clock(), Clock()
+    times = {n: 0.0 for n in range(10)}
+    meter = ProcessMeter(
+        LoopLag(), wall, cpu, threads=lambda: dict(times), cores=list, name=str
+    )
+    wall.now += 1.0
+    times.update({n: 0.05 * (n + 1) for n in range(10)})
+    first = meter.read()
+    assert [t.name for t in first.busiest_threads] == ["9", "8", "7", "6", "5"]
+    wall.now += 1.0
+    assert meter.read().busiest_threads == [], "nothing ran since the last reading"
+
+
+def test_two_readings_at_the_same_instant_do_not_divide_by_zero():
+    wall, cpu = Clock(), Clock()
+    meter = ProcessMeter(LoopLag(), wall, cpu, threads=lambda: {1: 0.0}, cores=list)
+    reading = meter.read()
+    assert reading.cpu_percent == 0.0 and reading.busiest_threads == []

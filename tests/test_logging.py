@@ -1,6 +1,7 @@
 """The log must explain itself: levels, secrets, context, and state changes."""
 
 import asyncio
+import contextvars
 import ipaddress
 import json
 import logging
@@ -23,6 +24,7 @@ from strawberry.common.logs import (
     context_thread,
     get_logger,
     level_for_verbosity,
+    playing,
 )
 
 # Built from parts: a dummy in the shape of a Discord token, which secret
@@ -337,3 +339,50 @@ def test_addresses_can_be_kept_when_diagnosing_the_network(configured):
     file = configured("DEBUG", show_addresses=True)
     get_logger("t").info("peer {}", PUBLIC)
     assert PUBLIC in written(file)
+
+
+def test_a_callback_that_kept_the_first_items_context_names_the_item_playing_now(
+    configured,
+):
+    file = configured("DEBUG")
+    log = get_logger("t")
+    captured = []
+    with playing(item="First", item_id="q1", channel="9"):
+        captured.append(contextvars.copy_context())
+    with playing(item="Second", item_id="q2", channel="9"):
+        captured[0].run(log.info, "from the old socket")
+        log.info("direct")
+    captured[0].run(log.info, "after everything")
+    lines = written(file).splitlines()
+    old = next(line for line in lines if "old socket" in line)
+    direct = next(line for line in lines if "direct" in line)
+    after = next(line for line in lines if "after everything" in line)
+    assert "item='Second'" in old and "item_id='q2'" in old and "First" not in old
+    assert "item='Second'" in direct
+    assert "item=" not in after, "nothing is playing, so no item is named"
+    assert "play_token" not in old
+
+
+def test_while_private_the_item_and_command_arguments_are_hidden(configured):
+    from strawberry.app.player.commands import command
+    from strawberry.common.logs import set_private
+
+    @command
+    def enqueue(url: str) -> None:
+        return None
+
+    file = configured("DEBUG")
+    log = get_logger("t")
+    try:
+        set_private(True)
+        with context(item="Secret Film", item_id="q1"):
+            log.info("inside")
+        enqueue("https://example.com/secret-path")
+    finally:
+        set_private(False)
+    with context(item="Open Film"):
+        log.info("not private")
+    text = written(file)
+    assert "Secret Film" not in text and "secret-path" not in text
+    assert "(private)" in text and "enqueue (arguments hidden)" in text
+    assert "Open Film" in text

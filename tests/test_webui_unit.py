@@ -108,7 +108,7 @@ def _item(n: int) -> Entry:
     return Entry(
         item=Item(id=f"q{n}", title=str(n), kind="url", detail=""),
         target="t",
-        ytdlp=False,
+        resolve=False,
     )
 
 

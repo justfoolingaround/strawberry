@@ -28,7 +28,7 @@ def item(n: int, **overrides: object) -> SavedItem:
         "kind": "file",
         "detail": f"a/{n}.mp4",
         "target": f"/m/{n}.mp4",
-        "ytdlp": False,
+        "resolve": False,
         "titled": False,
     }
     return SavedItem.model_validate(fields | overrides)
@@ -44,11 +44,11 @@ def test_without_a_session_there_is_nothing_to_resume_and_snapshots_are_ignored(
 def test_a_session_that_was_not_left_can_be_resumed_with_its_queue_and_place():
     ledger = Ledger()
     ledger.joined(HERE, now=100.0)
-    ledger.snapshot(item(1, ytdlp=True, titled=True), 42.5, [item(2), item(3)])
+    ledger.snapshot(item(1, resolve=True, titled=True), 42.5, [item(2), item(3)])
     saved = ledger.resumable()
     assert saved is not None
     assert saved.channel == HERE and saved.joined_at == 100.0
-    assert saved.playing == item(1, ytdlp=True, titled=True)
+    assert saved.playing == item(1, resolve=True, titled=True)
     assert saved.position == 42.5
     assert [i.item_id for i in saved.queue] == ["q2", "q3"]
 
@@ -61,7 +61,7 @@ ITEMS = st.builds(
     kind=st.sampled_from(["file", "url"]),
     detail=TEXT,
     target=TEXT,
-    ytdlp=st.booleans(),
+    resolve=st.booleans(),
     titled=st.booleans(),
 )
 PLACES = st.floats(0, 1e6, allow_nan=False)
@@ -322,3 +322,21 @@ def test_history_shows_fifty_plays_unless_asked_for_another_number():
     for n in range(60):
         ledger.play_started(item(n), None, now=float(n))
     assert len(ledger.history()) == 50
+
+
+def test_forgetting_takes_out_every_play_of_one_thing_and_nothing_else():
+    ledger = Ledger()
+    for n, now in ((1, 10.0), (2, 20.0), (1, 30.0)):
+        ledger.play_ended(
+            ledger.play_started(item(n), None, now=now), 1.0, "finished", now=now + 1
+        )
+    link = ledger.play_started(item(3, kind="url", detail="a/1.mp4"), None, now=40.0)
+    ledger.play_ended(link, 1.0, "finished", now=41.0)
+    assert ledger.forget("file", "a/1.mp4") == 2
+    assert [(r.kind, r.title) for r in ledger.history()] == [
+        ("url", "Song 3"),
+        ("file", "Song 2"),
+    ]
+    assert ledger.forget("file", "a/1.mp4") == 0
+    assert ledger.forget_all() == 2
+    assert ledger.history() == []

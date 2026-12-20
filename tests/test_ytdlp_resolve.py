@@ -5,9 +5,10 @@ from __future__ import annotations
 import pytest
 from yt_dlp.utils import DownloadError
 
-from strawberry.core.media.source import YouTubeDLPSource
-from strawberry.core.media.source.resolve import ytdlp as module
-from strawberry.core.media.source.resolve.ytdlp import ResolveFailed, _reason
+from strawberry.core.media.source import Located
+from strawberry.ext.yt_dlp import constants, engine, parsing
+from strawberry.ext.yt_dlp.engine import ResolveFailed, _reason
+from strawberry.ext.yt_dlp.parsing import locate
 
 
 class FakeYoutubeDL:
@@ -34,13 +35,13 @@ class FakeYoutubeDL:
         return type(self).answer
 
 
-READ_CONFIG = module._configured.__wrapped__  # uncached, and not the stub below
+READ_CONFIG = engine._configured.__wrapped__  # uncached, and not the stub below
 
 
 @pytest.fixture(autouse=True)
 def _no_user_config(monkeypatch):
     """The developer's own yt-dlp config must not leak into these."""
-    monkeypatch.setattr(module, "_configured", lambda: {})
+    monkeypatch.setattr(engine, "_configured", lambda: {})
 
 
 def test_the_users_yt_dlp_config_is_read_like_the_command_line_reads_it(
@@ -64,7 +65,7 @@ def answering(monkeypatch, answer=None, failure=None):
         failure,
         [],
     )
-    monkeypatch.setattr(module.yt_dlp, "YoutubeDL", FakeYoutubeDL)
+    monkeypatch.setattr(engine.yt_dlp, "YoutubeDL", FakeYoutubeDL)
     return FakeYoutubeDL.asked
 
 
@@ -74,16 +75,8 @@ def test_yt_dlps_own_reason_is_what_the_user_sees(monkeypatch):
         failure="ERROR: [youtube] abc123: Video unavailable. This video is private",
     )
     with pytest.raises(ResolveFailed) as raised:
-        YouTubeDLPSource.invoke("https://youtu.be/abc123")
+        locate("https://youtu.be/abc123")
     assert str(raised.value) == "Video unavailable. This video is private"
-
-
-def test_a_refusal_is_not_retried_as_if_the_url_had_expired(monkeypatch):
-    asked = answering(monkeypatch, failure="ERROR: nope")
-    monkeypatch.setattr(YouTubeDLPSource, "RETRY_SECONDS", 10)
-    with pytest.raises(ResolveFailed, match="nope"):
-        YouTubeDLPSource("https://youtu.be/x")
-    assert len(asked) == 1
 
 
 def test_it_asks_for_one_video_and_reads_title_and_urls(monkeypatch):
@@ -97,16 +90,16 @@ def test_it_asks_for_one_video_and_reads_title_and_urls(monkeypatch):
             ],
         },
     )
-    media = YouTubeDLPSource.invoke("https://youtu.be/x&list=PL1")
-    assert media == {
-        "video": "https://v.example/video",
-        "audio": "https://a.example/audio",
-        "title": "A Title",
-    }
+    media = locate("https://youtu.be/x&list=PL1")
+    assert media == Located(
+        video="https://v.example/video",
+        audio="https://a.example/audio",
+        title="A Title",
+    )
     url, params = asked[0]
     assert url == "https://youtu.be/x&list=PL1"
     assert params["noplaylist"] is True, "a playlist link must not resolve the playlist"
-    assert params["format"] == module.format_for()
+    assert params["format"] == constants.format_for()
 
 
 @pytest.mark.parametrize(
@@ -114,7 +107,7 @@ def test_it_asks_for_one_video_and_reads_title_and_urls(monkeypatch):
     [
         (
             {"title": "T", "url": "https://v.example/all"},
-            {"video": "https://v.example/all", "title": "T"},
+            Located(video="https://v.example/all", title="T"),
         ),
         ({"title": "T", "url": "rtmp://x"}, None),
     ],
@@ -122,7 +115,7 @@ def test_it_asks_for_one_video_and_reads_title_and_urls(monkeypatch):
 )
 def test_one_url_answers_are_read_or_refused(monkeypatch, answer, media):
     answering(monkeypatch, answer)
-    assert YouTubeDLPSource.invoke("q") == media
+    assert locate("q") == media
 
 
 @pytest.mark.parametrize(
@@ -144,18 +137,16 @@ def test_reason_extraction(stderr, expected):
 def test_it_prefers_plain_https_over_hls_and_premium_renditions():
     """The 'Premium' HLS rendition outranks everything at 1080p and cannot be
     opened; the selector must reach the progressive files before it."""
-    assert module.FORMAT.index("protocol^=http") < module.FORMAT.index(
+    assert constants.FORMAT.index("protocol^=http") < constants.FORMAT.index(
         "/bestvideo[height<=1080]+bestaudio"
     )
-    assert "format_note!*=Premium" in module.FORMAT
-    assert module.FORMAT.endswith("/best[height<=1080]")
+    assert "format_note!*=Premium" in constants.FORMAT
+    assert constants.FORMAT.endswith("/best[height<=1080]")
 
 
 def test_error_text_does_not_carry_signed_urls():
     long = "https://manifest.googlevideo.com/api/" + "x" * 900 + "/index.m3u8"
-    text = module._brief(
-        f"cannot open {long!r}: [Errno 5] Input/output error: {long!r}"
-    )
+    text = engine.brief(f"cannot open {long!r}: [Errno 5] Input/output error: {long!r}")
     assert "xxxx" not in text
     assert text.count("<manifest.googlevideo.com>") == 2
     assert len(text) < 140
@@ -180,7 +171,7 @@ PLAYLIST = {
 
 def test_a_playlist_is_listed_as_pages_not_streams(monkeypatch):
     asked = answering(monkeypatch, PLAYLIST)
-    listing = module.list_videos("https://www.youtube.com/playlist?list=PL1")
+    listing = parsing.list_videos("https://www.youtube.com/playlist?list=PL1")
     assert listing.title == "Road trip"
     assert [v.title for v in listing.videos] == ["One", "Two", "Three"]
     assert listing.videos[0].duration == 61
@@ -193,13 +184,13 @@ def test_a_playlist_is_listed_as_pages_not_streams(monkeypatch):
 def test_a_long_playlist_is_cut_and_says_so(monkeypatch):
     entries = [{"id": str(n), "title": str(n)} for n in range(10)]
     answering(monkeypatch, {"entries": entries})
-    listing = module.list_videos("https://example.com/p", limit=4)
+    listing = parsing.list_videos("https://example.com/p", limit=4)
     assert len(listing.videos) == 4 and listing.truncated
 
 
 def test_a_link_that_is_one_video_lists_as_one(monkeypatch):
     answering(monkeypatch, {"title": "Solo", "webpage_url": "https://example.com/solo"})
-    listing = module.list_videos("https://example.com/solo")
+    listing = parsing.list_videos("https://example.com/solo")
     assert [v.url for v in listing.videos] == ["https://example.com/solo"]
 
 
@@ -208,7 +199,7 @@ def test_a_listing_failure_is_yt_dlps_reason(monkeypatch):
         monkeypatch, failure="ERROR: [youtube:tab] PL1: The playlist does not exist."
     )
     with pytest.raises(ResolveFailed, match="does not exist"):
-        module.list_videos("https://www.youtube.com/playlist?list=PL1")
+        parsing.list_videos("https://www.youtube.com/playlist?list=PL1")
 
 
 @pytest.mark.parametrize(
@@ -221,4 +212,112 @@ def test_a_listing_failure_is_yt_dlps_reason(monkeypatch):
     ],
 )
 def test_which_links_are_playlists(url, playlist):
-    assert module.is_playlist_url(url) is playlist
+    assert parsing.is_playlist_url(url) is playlist
+
+
+def test_unusable_library_or_missing_options_are_reported(monkeypatch):
+    with pytest.raises(ResolveFailed, match="extraction API"):
+        engine._library(object())
+    monkeypatch.setattr(engine.yt_dlp, "parse_options", lambda: object())
+    with pytest.raises(ResolveFailed, match="configuration"):
+        READ_CONFIG()
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [],
+        [{"url": "https://example.org/1"}],
+        [{"url": "https://example.org/1", "title": "Title", "duration": 34}],
+    ],
+)
+async def test_page_metadata_reads_only_one_video(monkeypatch, entries):
+    from strawberry.ext.api import MediaInfo
+    from strawberry.ext.yt_dlp.extension import YtDlp
+
+    asked = answering(monkeypatch, {"entries": entries})
+    result = await YtDlp().metadata("https://example.org/watch")
+    assert result == (
+        MediaInfo(title="Title", duration=34)
+        if entries and "title" in entries[0]
+        else None
+    )
+    assert asked[0][1]["noplaylist"] is True
+    assert asked[0][1]["playlistend"] == 2
+
+
+def test_the_headers_and_protocol_yt_dlp_names_are_kept_for_the_player(monkeypatch):
+    answering(
+        monkeypatch,
+        {
+            "title": "T",
+            "requested_formats": [
+                {
+                    "url": "https://v.example/video.m3u8",
+                    "protocol": "m3u8_native",
+                    "http_headers": {"Referer": "https://site.example/", "N": 3},
+                },
+                {"url": "https://a.example/audio", "protocol": "https"},
+            ],
+        },
+    )
+    media = locate("q")
+    assert media is not None
+    assert media.headers == {"Referer": "https://site.example/"}, (
+        "only text headers are kept"
+    )
+    assert media.hls is True
+
+
+def test_a_plain_download_is_not_marked_as_hls(monkeypatch):
+    answering(
+        monkeypatch,
+        {"url": "https://v.example/f.mp4", "protocol": "https", "http_headers": None},
+    )
+    media = locate("q")
+    assert media is not None
+    assert (media.hls, dict(media.headers)) == (False, {})
+
+
+TWO_FILES = {
+    "title": "A Title",
+    "requested_formats": [
+        {"url": "https://v.example/video"},
+        {"url": "https://a.example/audio"},
+    ],
+}
+
+
+def test_a_finished_video_skips_the_live_only_manifests_and_keeps_the_users_args(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        engine,
+        "_configured",
+        lambda: {"extractor_args": {"youtube": {"player_client": ["visionos"]}}},
+    )
+    asked = answering(monkeypatch, TWO_FILES)
+    _ = locate("https://youtu.be/x", finished=True)
+    _, params = asked[0]
+    assert params["extractor_args"] == {
+        "youtube": {"player_client": ["visionos"], "skip": ["hls"]}
+    }
+
+
+def test_a_video_that_may_be_live_is_looked_up_as_the_user_configured_it(monkeypatch):
+    mine = {"extractor_args": {"youtube": {"player_client": ["visionos"]}}}
+    monkeypatch.setattr(engine, "_configured", lambda: mine)
+    asked = answering(monkeypatch, TWO_FILES)
+    _ = locate("https://youtu.be/x")
+    _, params = asked[0]
+    assert params["extractor_args"] == {"youtube": {"player_client": ["visionos"]}}
+    assert mine == {"extractor_args": {"youtube": {"player_client": ["visionos"]}}}, (
+        "the user's own settings are never changed in place"
+    )
+
+
+def test_without_settings_of_the_users_own_a_finished_video_still_skips(monkeypatch):
+    asked = answering(monkeypatch, TWO_FILES)
+    _ = locate("https://youtu.be/x", finished=True)
+    _, params = asked[0]
+    assert params["extractor_args"] == {"youtube": {"skip": ["hls"]}}

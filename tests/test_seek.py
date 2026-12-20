@@ -17,8 +17,9 @@ from strawberry.core.media.source import PlainSource
 from strawberry.core.media.source.pyav_source import PyAVSource
 
 from .support.client import go_live
-from .support.media import make_clip
+from .support.media import make_clip, remux_to_mkv
 from .support.media_session import until
+from .test_source_probe import serving
 
 pytestmark = pytest.mark.usefixtures("fast_time")
 
@@ -216,3 +217,24 @@ async def test_a_seek_beyond_the_buffer_still_reopens(fake, far_clip):
         assert landed == pytest.approx(35.0, abs=0.5)
         await until(lambda: playback.started and playback.position > 35.5, "past 35s")
         assert playback.source._current is not first_pipeline
+
+
+async def test_a_matroska_stream_is_seekable_and_keeps_its_audio(fake, tmp_path):
+    """What a torrent's matroska file is: a length only in the header, served
+    from the start. It used to be taken for a live source: no seeking, and
+    audio thrown away because a live source holds a second of it."""
+    mkv = remux_to_mkv(make_clip(tmp_path / "a.mp4", seconds=8.0), tmp_path / "a.mkv")
+    holder: list = []
+    with serving(mkv.read_bytes()) as url:
+        async with go_live(fake, url, playbacks=holder) as (_, _, session):
+            playback = holder[0]
+            await fake.wait_for(
+                lambda: len(session.video_frames()) >= 20, what="frames"
+            )
+            assert playback.seekable
+            assert playback.duration == pytest.approx(8.0, abs=0.3)
+            await fake.wait_for(
+                lambda: len(session.audio_frames()) >= 60,
+                what="audio at the right pace",
+            )
+            assert playback.stats().dropped_audio == 0

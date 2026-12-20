@@ -10,11 +10,13 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from strawberry.core.media.source.resolve.innertube import (
+from strawberry.ext.youtube.constants import PLAYER_CLIENTS
+from strawberry.ext.youtube.innertube import (
     API_KEY,
     USER_AGENT,
     WEB_CLIENT,
     InnerTube,
+    VideoFacts,
     playlist_id_of,
     video_id_of,
 )
@@ -301,3 +303,198 @@ async def test_a_title_or_id_that_is_not_text_is_not_taken():
     listing = await ask("browse", answers(page), "playlist", PLAYLIST)
     assert listing is not None and listing.title is None
     assert [(v.url[-11:], v.title) for v in listing.videos] == [("aaaaaaaaaaa", None)]
+
+
+async def test_the_video_youtube_offers_up_next_is_found_with_its_title():
+    handler = answers(fixture("next.json"))
+    found = await ask("next", handler, "up_next", VIDEO)
+    assert found is not None
+    assert found.url == "https://www.youtube.com/watch?v=aBcDeFgHiJk"
+    assert found.title == "The follow-up video"
+    assert handler.seen[0]["videoId"] == VIDEO
+    assert handler.seen[0]["context"]["client"] == WEB_CLIENT
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        500,
+        {"unexpected": True},
+        {"contents": {"autoplay": {"sets": [{"autoplayVideo": {}}]}}},
+        {"x": {"autoplayVideo": {"watchEndpoint": {"videoId": "bad id!"}}}},
+        {"x": {"autoplayVideo": {"watchEndpoint": {"videoId": VIDEO}}}},
+    ],
+    ids=["refused", "unrelated", "no-video", "not-an-id", "offers-itself"],
+)
+async def test_no_usable_up_next_is_none_and_never_an_error(answer):
+    assert await ask("next", answers(answer), "up_next", VIDEO) is None
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"isLive": True},
+        {"isLiveContent": True},
+        {"isShort": True},
+        {"isShorts": True},
+        {"reelWatchEndpoint": {}},
+        {"shortsLockupViewModel": {}},
+        {"style": "LIVE"},
+        {"style": "BADGE_STYLE_TYPE_LIVE_NOW"},
+        {"webPageType": "WEB_PAGE_TYPE_SHORTS"},
+        {"style": "SHORTS"},
+        {"url": "/shorts/aBcDeFgHiJk"},
+        {"url": "/live/aBcDeFgHiJk"},
+    ],
+)
+@pytest.mark.parametrize("location", ["autoplayVideo", "playerOverlayAutoplayRenderer"])
+async def test_autoplay_skips_live_and_short_recommendations(marker, location):
+    answer = {"autoplayVideo": {"watchEndpoint": {"videoId": "aBcDeFgHiJk"}}}
+    answer.setdefault(location, {}).update(marker)
+    assert await ask("next", answers(answer), "up_next", VIDEO) is None
+
+
+async def test_playlist_video_does_not_start_unrelated_recommendations():
+    from unittest.mock import AsyncMock
+
+    from strawberry.ext.youtube.extension import YouTubeExtension
+
+    tube = AsyncMock()
+    extension = YouTubeExtension(tube)
+    assert await extension.following(f"https://youtu.be/{VIDEO}?list=RD123") is None
+    tube.up_next.assert_not_awaited()
+    tube.up_next.return_value = None
+    assert await extension.following(f"https://youtu.be/{VIDEO}") is None
+    tube.up_next.assert_awaited_once_with(VIDEO)
+
+
+async def test_repeated_playlist_token_cannot_loop():
+    handler = answers({"continuationCommand": {"token": "same"}})
+    assert await ask("browse", handler, "playlist", PLAYLIST) is None
+    assert len(handler.seen) == 2
+
+
+def details(**flags):
+    return {"videoDetails": {"title": "T", "lengthSeconds": "60", **flags}}
+
+
+@pytest.mark.parametrize(
+    ("flags", "live"),
+    [
+        ({}, False),
+        ({"isLive": True}, True),
+        ({"isUpcoming": True}, True),
+        ({"isLiveContent": True}, False),
+    ],
+    ids=["a video", "on the air", "scheduled", "a finished broadcast"],
+)
+async def test_a_video_says_whether_it_is_live(flags, live):
+    facts = await ask("player", answers(details(**flags)), "video", VIDEO)
+    assert facts is not None and facts.live is live
+
+
+async def asked_twice(handler, first, second):
+    app = web.Application()
+    app.router.add_post("/youtubei/v1/player", handler)
+    server = TestServer(app)
+    await server.start_server()
+    try:
+        async with aiohttp.ClientSession() as session:
+            tube = InnerTube(session, str(server.make_url("")).rstrip("/"))
+            return await tube.video(first), await tube.video(second)
+    finally:
+        await server.close()
+
+
+async def test_a_videos_facts_are_kept_so_playing_it_after_queueing_asks_nothing():
+    handler = answers(details())
+    one, again = await asked_twice(handler, VIDEO, VIDEO)
+    assert one == again and len(handler.requests) == 1
+
+
+async def test_another_video_and_a_failed_answer_are_asked_again():
+    handler = answers(details())
+    _ = await asked_twice(handler, VIDEO, "otherVideo1")
+    assert len(handler.requests) == 2
+    refused = answers(500)
+    nothing, still = await asked_twice(refused, VIDEO, VIDEO)
+    assert nothing is None and still is None
+    assert len(refused.requests) > len(PLAYER_CLIENTS), "a failure is not kept"
+
+
+class Looker:
+    """Stands in for the yt-dlp service: records each lookup, fails a quick one
+    when told to."""
+
+    def __init__(self, *, quick_fails: bool = False) -> None:
+        self.quick_fails = quick_fails
+        self.asked: list[bool] = []
+
+    def streams(self, url, *, max_height, finished=False):
+        from strawberry.ext.api import ExtensionError, Streams
+
+        self.asked.append(finished)
+        if finished and self.quick_fails:
+            raise ExtensionError("No video formats found")
+        return Streams(video="https://v.example/video")
+
+
+def youtube(facts, looker):
+    from unittest.mock import AsyncMock
+
+    from strawberry.ext.youtube.extension import YouTubeExtension
+
+    tube = AsyncMock()
+    if isinstance(facts, BaseException):
+        tube.video.side_effect = facts
+    else:
+        tube.video.return_value = facts
+    extension = YouTubeExtension(tube)
+    extension._yt_dlp = looker
+    return extension
+
+
+@pytest.mark.parametrize(
+    ("facts", "quick"),
+    [
+        (VideoFacts(title="T"), True),
+        (VideoFacts(title="T", live=True), False),
+        (None, False),
+        (TimeoutError(), False),
+    ],
+    ids=["finished", "live", "nobody says", "no answer"],
+)
+async def test_only_a_video_known_not_to_be_live_is_looked_up_quickly(facts, quick):
+    looker = Looker()
+    found = await youtube(facts, looker).streams(
+        f"https://youtu.be/{VIDEO}", max_height=1080
+    )
+    assert found is not None and looker.asked == [quick]
+
+
+async def test_a_link_without_a_video_is_looked_up_in_full():
+    looker = Looker()
+    _ = await youtube(VideoFacts(title="T"), looker).streams(
+        "https://www.youtube.com/@channel/live", max_height=1080
+    )
+    assert looker.asked == [False]
+
+
+async def test_a_quick_lookup_that_fails_is_done_again_in_full():
+    looker = Looker(quick_fails=True)
+    found = await youtube(VideoFacts(title="T"), looker).streams(
+        f"https://youtu.be/{VIDEO}", max_height=1080
+    )
+    assert found is not None and looker.asked == [True, False], (
+        "YouTube said finished but went live: the full lookup still plays it"
+    )
+
+
+async def test_with_the_quick_lookup_off_every_video_is_looked_up_in_full():
+    from strawberry.ext.youtube.settings import YouTubeSettings
+
+    looker = Looker()
+    extension = youtube(VideoFacts(title="T"), looker)
+    extension.configure(YouTubeSettings(quick_lookup=False))
+    _ = await extension.streams(f"https://youtu.be/{VIDEO}", max_height=1080)
+    assert looker.asked == [False]

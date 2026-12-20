@@ -13,7 +13,7 @@ def entry(item_id: str, *, titled: bool = False) -> Entry:
     return Entry(
         item=Item(id=item_id, title=item_id, kind="url", detail="", duration=None),
         target=item_id,
-        ytdlp=True,
+        resolve=True,
         titled=titled,
     )
 

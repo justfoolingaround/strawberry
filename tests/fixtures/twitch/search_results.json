@@ -1,0 +1,54 @@
+[
+ {
+  "data": {
+   "searchFor": {
+    "channels": {
+     "edges": [
+      {
+       "item": {
+        "__typename": "User",
+        "login": "fern",
+        "displayName": "Fern",
+        "isLive": true,
+        "profileImageURL": "https://static.example/fern.png",
+        "user": {
+         "stream": {
+          "title": "Garden tour",
+          "viewersCount": 1200,
+          "game": {
+           "displayName": "Fern Forest"
+          }
+         }
+        }
+       }
+      },
+      {
+       "item": {
+        "__typename": "User",
+        "login": "fern_two",
+        "displayName": "Fern Two",
+        "isLive": false
+       }
+      },
+      {
+       "item": null
+      }
+     ]
+    },
+    "games": {
+     "edges": [
+      {
+       "item": {
+        "__typename": "Game",
+        "displayName": "Fern Forest",
+        "slug": "fern-forest",
+        "viewersCount": 4500,
+        "boxArtURL": "https://static.example/box.png"
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+]

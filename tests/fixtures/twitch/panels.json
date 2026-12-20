@@ -1,0 +1,31 @@
+[
+ {
+  "data": {
+   "currentUser": null,
+   "user": {
+    "id": "7001",
+    "login": "fern",
+    "panels": [
+     {
+      "id": "p1",
+      "type": "DEFAULT",
+      "title": "Rules",
+      "imageURL": "https://static.example/rules.png",
+      "linkURL": "https://example.org/rules",
+      "description": "Be kind",
+      "altText": null
+     },
+     {
+      "id": "p2",
+      "type": "DEFAULT",
+      "title": null,
+      "imageURL": null,
+      "linkURL": null,
+      "description": null,
+      "altText": null
+     }
+    ]
+   }
+  }
+ }
+]

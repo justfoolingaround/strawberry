@@ -229,7 +229,11 @@ def test_tokens_signed_the_documented_way_are_accepted_and_others_are_not():
     assert auth.valid(good)
     assert not auth.valid(signer(salt="another").dumps([2000, "nonce-1"]))
     assert not auth.valid(signer(digest=hashlib.sha1).dumps([2000, "nonce-1"]))
-    assert not auth.valid(good[:-1] + ("A" if good[-1] != "A" else "B"))
+    middle = (
+        len(good) - 8
+    )  # inside the signature; the last character carries padding bits
+    flipped = "A" if good[middle] != "A" else "B"
+    assert not auth.valid(good[:middle] + flipped + good[middle + 1 :])
 
 
 @pytest.mark.parametrize(
@@ -288,3 +292,15 @@ def test_a_hash_given_is_the_one_checked_against(tmp_path):
     chosen = resolve(tmp_path, password_hash=HASHED)
     assert (chosen.origin, chosen.hashed.get_secret_value()) == ("hash", HASHED)
     assert verify_password(chosen.hashed.get_secret_value(), "pw")
+
+
+def test_a_token_has_one_spelling_only(signed):
+    """Base64's last character carries unused bits: changing them decodes to the
+    same signature, and used to be accepted as if it were the token."""
+    auth, token = signed
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    same = [
+        token[:-1] + c for c in alphabet if c != token[-1] and token[:-1] + c != token
+    ]
+    accepted = [t for t in same if auth.valid(t)]
+    assert accepted == []

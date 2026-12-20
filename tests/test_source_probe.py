@@ -14,13 +14,16 @@ import pytest
 import strawberry.core.media.source.pyav_source as pyav
 from strawberry.core.media.codecs.specs import VIDEO_CODECS
 from strawberry.core.media.source import (
+    Located,
     NoSuchStream,
     PlainSource,
+    ResolvedSource,
     SourceUnavailable,
-    YouTubeDLPSource,
 )
+from strawberry.core.media.source.probe import probe_container_duration
 
-from .support.media import make_clip
+from .support.media import make_clip, remux_to_mkv
+from .support.serving import serving
 
 BAD = "/nonexistent/definitely-not-a-file.mp4"
 
@@ -39,18 +42,19 @@ def good(tmp_path_factory) -> str:
 
 @pytest.fixture
 def resolver(monkeypatch):
-    """Stand in for yt-dlp: `resolver(answer)` makes every resolve return
-    `answer(attempt_number)`; the queries it was asked are returned."""
-    queries: list[str] = []
+    """Stand in for the extension lookup: `resolver(answer)` makes every lookup
+    return `answer(attempt_number)`; returns the queries asked and the callable
+    to hand a `ResolvedSource`."""
+    monkeypatch.setattr(ResolvedSource, "RETRY_SECONDS", 0)
 
     def install(answer):
-        def invoke(query, max_height=1080):
+        queries: list[str] = []
+
+        def look_up(query, max_height):
             queries.append(query)
             return answer(len(queries))
 
-        monkeypatch.setattr(YouTubeDLPSource, "RETRY_SECONDS", 0)
-        monkeypatch.setattr(YouTubeDLPSource, "invoke", staticmethod(invoke))
-        return queries
+        return queries, look_up
 
     return install
 
@@ -89,33 +93,47 @@ def test_a_broken_source_names_the_reason():
         PlainSource(BAD)
 
 
-def test_ytdlp_returning_nothing_stops_immediately(resolver):
-    queries = resolver(lambda attempt: None)
-    with pytest.raises(NoSuchStream, match="found no stream"):
-        YouTubeDLPSource("some://query")
+def test_a_lookup_returning_nothing_stops_immediately(resolver):
+    queries, look_up = resolver(lambda attempt: None)
+    with pytest.raises(NoSuchStream, match="no stream found"):
+        ResolvedSource("some://query", look_up)
     assert len(queries) == 1, f"retried a resolver that found nothing: {queries}"
 
 
 @pytest.mark.parametrize(
     "urls",
     [
-        pytest.param(lambda good: {"video": BAD}, id="video"),
+        pytest.param(lambda good: Located(video=BAD), id="video"),
         pytest.param(
-            lambda good: {"video": good, "audio": BAD},
+            lambda good: Located(video=good, audio=BAD),
             id="audio-checked-too",
         ),
     ],
 )
 def test_a_stream_that_will_not_open_is_retried_then_given_up(resolver, good, urls):
-    queries = resolver(lambda attempt: urls(good))
+    queries, look_up = resolver(lambda attempt: urls(good))
     with pytest.raises(SourceUnavailable, match="none would open"):
-        YouTubeDLPSource("some://query")
-    assert len(queries) == YouTubeDLPSource.ATTEMPTS
+        ResolvedSource("some://query", look_up)
+    assert len(queries) == ResolvedSource.ATTEMPTS
+
+
+def test_a_refusal_is_not_retried_as_if_the_url_had_expired(resolver):
+    queries, _ = resolver(lambda attempt: None)
+
+    def refuse(query, max_height):
+        queries.append(query)
+        raise NoSuchStream("nope")
+
+    with pytest.raises(NoSuchStream, match="nope"):
+        ResolvedSource("some://query", refuse)
+    assert len(queries) == 1
 
 
 def test_a_later_attempt_that_works_is_accepted(resolver, good):
-    queries = resolver(lambda attempt: {"video": BAD if attempt < 3 else good})
-    source = YouTubeDLPSource("some://query")
+    queries, look_up = resolver(
+        lambda attempt: Located(video=BAD if attempt < 3 else good)
+    )
+    source = ResolvedSource("some://query", look_up)
     assert len(queries) == 3, f"gave up early or late: {len(queries)}"
     source.configure(VIDEO_CODECS["H264"])
     assert source.reader("video")[0] is not None, "an accepted source must open"
@@ -151,3 +169,40 @@ def test_two_senders_share_one_pipeline(good, monkeypatch):
     for thread in threads:
         thread.join()
     assert len(built) == 1, f"{len(built)} pipelines built for one stream"
+
+
+# -- a length only the container's header gives ---------------------------------------
+
+
+@pytest.fixture(scope="module")
+def mkv(tmp_path_factory) -> str:
+    folder = tmp_path_factory.mktemp("mkv")
+    return str(remux_to_mkv(make_clip(folder / "a.mp4", seconds=4.0), folder / "a.mkv"))
+
+
+def test_a_matroska_file_has_a_length_though_its_streams_do_not_say(mkv):
+    """Seeking, and reading ahead, both depend on knowing how long it is."""
+    probe = PlainSource(mkv).probe
+    assert [v.duration for v in probe.video] == [None]
+    assert probe.container_duration == pytest.approx(4.0, abs=0.2)
+    source = PlainSource(mkv)
+    assert source.duration == pytest.approx(4.0, abs=0.2)
+    assert source.seekable
+
+
+def test_a_stream_that_does_not_seek_still_says_how_long_it_is(mkv, tmp_path):
+    """What a torrent's matroska is to the player: the end of the file, where
+    per-stream lengths are kept, is not where reading starts."""
+    served = open(mkv, "rb").read()
+    with serving(served) as url:
+        source = PlainSource(url)
+        assert source.duration == pytest.approx(4.0, abs=0.2)
+        assert source.seekable
+
+
+@pytest.mark.parametrize("ticks", [0, -9223372036854775808, None])
+def test_an_open_ended_container_is_not_given_a_length(ticks):
+    class Container:
+        duration = ticks
+
+    assert probe_container_duration(Container()) is None

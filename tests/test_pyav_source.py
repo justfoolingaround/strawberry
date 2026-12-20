@@ -22,6 +22,7 @@ import pytest
 
 from strawberry.core.media.codecs.specs import VIDEO_CODECS
 from strawberry.core.media.encode.video import codec_family
+from strawberry.core.media.source.load import EncodeLoad
 from strawberry.core.media.source.pyav_source import PyAVSource
 from strawberry.core.transport.base_connection import decrypt_rtp, encrypt_rtp
 
@@ -219,3 +220,27 @@ def test_reaches_the_packetizers_with_one_marker_per_frame(hd_clip, name: str):
     payload_type = decrypt_rtp(wire.out[0], _Wire.KEY)[0][1] & 0x7F
     assert payload_type == codec.payload_type
     assert max(len(p) for p in wire.out) <= 1200 + 64 + 20, "a packet over the MTU"
+
+
+class _Held(EncodeLoad):
+    """A load tracker that skips a fixed share and never adjusts it."""
+
+    def __init__(self, fraction: float) -> None:
+        super().__init__()
+        self.fraction = fraction
+
+    def record(self, busy: float, lasts: float) -> bool:
+        return False
+
+
+def test_a_live_source_that_is_behind_leaves_frames_out_and_a_file_does_not(hd_clip):
+    def count(buffered: bool, fraction: float) -> int:
+        with _source(hd_clip, "H264", bitrate=400_000, buffered=buffered) as source:
+            if source._load is not None:
+                source._load = _Held(fraction)
+            return len(list(source.iter_packets()))
+
+    whole = count(False, 0.0)
+    assert 0.3 * whole < count(False, 0.5) < 0.7 * whole, "about half are left out"
+    with _source(hd_clip, "H264", bitrate=400_000, buffered=True) as file:
+        assert file._load is None, "a file is read ahead, so it is never thinned"

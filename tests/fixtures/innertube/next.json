@@ -1,0 +1,39 @@
+{
+  "contents": {
+    "twoColumnWatchNextResults": {
+      "autoplay": {
+        "autoplay": {
+          "sets": [
+            {
+              "mode": "NORMAL",
+              "autoplayVideo": {
+                "commandMetadata": {
+                  "webCommandMetadata": {
+                    "url": "/watch?v=aBcDeFgHiJk&start_radio=1",
+                    "webPageType": "WEB_PAGE_TYPE_WATCH"
+                  }
+                },
+                "watchEndpoint": {
+                  "videoId": "aBcDeFgHiJk",
+                  "params": "EAEYAcABAdoBBAgBKgA%3D"
+                }
+              }
+            }
+          ],
+          "countDownSecs": 8
+        }
+      }
+    }
+  },
+  "playerOverlays": {
+    "playerOverlayRenderer": {
+      "autoplay": {
+        "playerOverlayAutoplayRenderer": {
+          "title": {"simpleText": "Up next"},
+          "videoTitle": {"simpleText": "The follow-up video"},
+          "byline": {"runs": [{"text": "Some Channel"}]}
+        }
+      }
+    }
+  }
+}

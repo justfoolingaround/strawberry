@@ -1,0 +1,5 @@
+[{"data":{"searchSuggestions":{"edges":[
+  {"node":{"text":"Fern","content":{"__typename":"SearchSuggestionChannel","login":"fern","isLive":true,"profileImageURL":"https://example.org/avatar.jpg","user":{"stream":{"viewersCount":1200,"game":{"displayName":"Just Chatting"},"broadcaster":{"broadcastSettings":{"title":"Garden tour"}}}}}}},
+  {"node":{"text":"FernTwo","content":{"__typename":"SearchSuggestionChannel","login":"fern_two","isLive":false,"user":{"stream":null}}}},
+  {"node":{"text":"Fern Forest","content":{"__typename":"SearchSuggestionCategory","game":{"slug":"fern-forest"},"boxArtURL":"https://example.org/forest.jpg"}}}
+]}}}]

@@ -1,0 +1,5 @@
+[Script Info]
+ScriptType: v4.00+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:02.10,0:00:04.00,Default,,0,0,0,,{\an8\pos(5,3)\i1}Top{\i0}\N{\b1}line{\b0}{\p1}m 0 0 l 1 1{\p0}!

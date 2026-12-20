@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import time
 
@@ -18,12 +19,21 @@ from strawberry_webui.constants import COOKIE_NAME
 from strawberry import Strawberry
 from strawberry.app.library.files import MediaFolder
 from strawberry.app.player.controller import Controller
-from strawberry.core.media.source import ListedVideo, Listing
-from strawberry.core.media.source.resolve.innertube import VideoFacts
-from strawberry.core.media.source.resolve.ytdlp import ResolveFailed
+from strawberry.ext.api import (
+    Capability,
+    ListedVideo,
+    Listing,
+    MediaInfo,
+    SearchHit,
+    SourceExtension,
+)
+from strawberry.ext.registry import Extensions
+from strawberry.ext.youtube.innertube import VideoFacts
+from strawberry.ext.yt_dlp.engine import ResolveFailed
 
+from .support.extensions import of
 from .support.media import make_clip
-from .support.webui import PASSWORD, join, until
+from .support.webui import LIGHT, PASSWORD, join, until
 
 pytestmark = pytest.mark.usefixtures("fast_time")
 
@@ -212,7 +222,7 @@ async def test_a_refusal_from_the_resolver_is_shown_as_it_was_said(
     web, fake, monkeypatch
 ):
     import strawberry.app.player.prefetch as module
-    import strawberry.app.queue.intake as intake_module
+    import strawberry.ext.yt_dlp.parsing as intake_module
 
     def refuse(target, **kwargs):
         raise ResolveFailed("Video unavailable. This video is private")
@@ -235,7 +245,7 @@ async def test_a_refusal_from_the_resolver_is_shown_as_it_was_said(
 
 
 async def test_a_playlist_link_queues_every_video_by_page(web, fake, monkeypatch):
-    import strawberry.app.queue.intake as module
+    import strawberry.ext.yt_dlp.parsing as module
 
     monkeypatch.setattr(module, "list_videos", lambda url, **k: _listing())
     http, controller = web
@@ -247,7 +257,7 @@ async def test_a_playlist_link_queues_every_video_by_page(web, fake, monkeypatch
     items = reply.json()["queue"]
     assert [i["title"] for i in items] == ["Video 1", "Video 2", "Video 3"]
     assert items[0]["detail"] == "https://www.youtube.com/watch?v=v1"
-    assert all(e.ytdlp for e in controller.playlist._entries)
+    assert all(e.resolve for e in controller.playlist._entries)
     notice = next(
         m
         for m in [queue.get_nowait() for _ in range(queue.qsize())]
@@ -264,7 +274,7 @@ async def test_a_playlist_link_queues_every_video_by_page(web, fake, monkeypatch
 async def test_a_video_link_inside_a_playlist_is_one_video_unless_asked(
     web, monkeypatch
 ):
-    import strawberry.app.queue.intake as module
+    import strawberry.ext.yt_dlp.parsing as module
 
     calls = []
 
@@ -282,7 +292,7 @@ async def test_a_video_link_inside_a_playlist_is_one_video_unless_asked(
 
 
 async def test_a_single_link_is_queued_at_once_and_named_when_known(web, monkeypatch):
-    import strawberry.app.queue.intake as module
+    import strawberry.ext.yt_dlp.parsing as module
 
     def slowly(url, **kwargs):
         time.sleep(1.5)
@@ -308,7 +318,7 @@ async def test_a_single_link_is_queued_at_once_and_named_when_known(web, monkeyp
 
 
 async def test_youtube_links_are_named_and_listed_by_the_quick_route(web, monkeypatch):
-    import strawberry.app.queue.intake as module
+    import strawberry.ext.yt_dlp.parsing as module
 
     class Quick:
         def __init__(self, session):
@@ -328,7 +338,9 @@ async def test_youtube_links_are_named_and_listed_by_the_quick_route(web, monkey
                 ),
             )
 
-    monkeypatch.setattr(module, "InnerTube", Quick)
+    import strawberry.ext.youtube.extension as youtube
+
+    monkeypatch.setattr(youtube, "InnerTube", Quick)
     monkeypatch.setattr(
         module, "list_videos", lambda *a, **k: pytest.fail("yt-dlp was not needed")
     )
@@ -344,7 +356,7 @@ async def test_youtube_links_are_named_and_listed_by_the_quick_route(web, monkey
 
 
 async def test_an_unreadable_playlist_is_refused_with_the_reason(web, monkeypatch):
-    import strawberry.app.queue.intake as module
+    import strawberry.ext.yt_dlp.parsing as module
 
     def refuse(*a, **k):
         raise ResolveFailed("The playlist does not exist.")
@@ -431,3 +443,365 @@ async def test_it_works_behind_a_proxy_whether_or_not_the_prefix_is_stripped():
         bare = await http.get("/strawberry")
         assert bare.status_code == 308, "to the folder the page is relative to"
         assert bare.headers["location"].endswith("/strawberry/")
+
+
+async def test_search_needs_a_login_and_lists_what_the_extension_found(
+    web, fake, library, monkeypatch
+):
+    from strawberry.ext.yt_dlp import engine as yt_dlp
+
+    asked = []
+
+    def extract(url, options):
+        asked.append(url)
+        return {
+            "entries": [
+                {"id": "a", "url": "https://www.youtube.com/watch?v=a", "title": "A"}
+            ]
+        }
+
+    monkeypatch.setattr(yt_dlp, "extract", extract)
+    http, _ = web
+    reply = await http.get("/api/search", params={"q": "cats", "limit": 3})
+    assert reply.status_code == 200
+    assert reply.json() == [
+        {
+            "source": "youtube",
+            "url": "https://www.youtube.com/watch?v=a",
+            "title": "A",
+            "channel": None,
+            "duration": None,
+            "live": False,
+            "playable": True,
+            "thumbnail": None,
+            "detail": None,
+            "adult": False,
+        }
+    ]
+    assert asked == ["ytsearch3:cats"]
+    sources = (await http.get("/api/info")).json()["search"]
+    assert [(s["id"], s["label"], s["hint"]) for s in sources] == [
+        ("youtube", "YouTube", "Search YouTube"),
+        ("twitch", "Twitch", "Search Twitch channels"),
+    ]
+    for source in sources:
+        assert source["icon"]["viewbox"] == "0 -960 960 960"
+        assert source["icon"]["path"].startswith("m")
+
+    found = {e["id"]: e for e in (await http.get("/api/extensions")).json()}
+    assert found["yt-dlp"]["kind"] == "dependency"
+    assert found["yt-dlp"]["state"] == "ready", "YouTube's search needed it"
+    assert found["twitch"]["state"] == "dormant", "nothing has asked Twitch yet"
+    assert found["youtube"]["requires"] == ["yt-dlp"]
+    assert "search" in found["twitch"]["offers"] and found["twitch"]["problem"] is None
+    assert found["twitch"]["capabilities"] & 8, "search is bit 3 of the flags"
+    assert (await http.get("/api/search")).status_code == 422
+    assert (await http.get("/api/search", params={"q": "x" * 201})).status_code == 422
+    assert (
+        await http.get("/api/search", params={"q": "x", "limit": 26})
+    ).status_code == 422
+    assert (
+        await http.get("/api/search", params={"q": "x", "source": "vimeo"})
+    ).status_code == 404
+
+    transport = httpx.ASGITransport(
+        app=create_app(
+            Controller(lambda: Strawberry(fake.token), MediaFolder(library)),
+            Authenticator(PASSWORD),
+            start_controller=False,
+        )
+    )
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as anon:
+        assert (await anon.get("/api/search", params={"q": "x"})).status_code == 401
+
+
+# -- links that hold several things: look first, then choose ---------------------
+
+
+class Crate(SourceExtension):
+    """A source that is not YouTube: one link holds three files, each a link of its own."""
+
+    def multiple(self, url):
+        return "#" not in url
+
+    async def listing(self, url, *, limit):
+        return Listing(
+            title="The crate",
+            videos=tuple(
+                ListedVideo(url=f"{url}#{n}", title=f"Track {n}", duration=60.0 * n)
+                for n in range(1, 4)
+            ),
+            truncated="long" in url,
+        )
+
+
+@contextlib.asynccontextmanager
+async def _serving(fake, library, extensions):
+    controller = Controller(
+        lambda: Strawberry(fake.token), MediaFolder(library), extensions=extensions
+    )
+    controller.settings = LIGHT.model_copy()
+    app = create_app(controller, Authenticator(PASSWORD), start_controller=False)
+    await controller.start()
+    await controller.wait_ready(10)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+        assert (
+            await http.post("/api/login", json={"password": PASSWORD})
+        ).status_code == 204
+        yield http, controller
+    await controller.close()
+
+
+@pytest.fixture
+async def crate_web(fake, library):
+    crate = of(
+        Crate(),
+        "crate",
+        hosts=(),
+        schemes=("crate",),
+        capabilities=Capability.LISTING,
+    )
+    async with _serving(fake, library, Extensions([crate])) as served:
+        yield served
+
+
+class Peekable(SourceExtension):
+    async def peek(self, url):
+        return MediaInfo(title="A Video", channel="Pyrocynical", duration=60.0)
+
+
+async def test_a_link_names_its_channel_once_the_source_has_looked(fake, library):
+    peekable = of(Peekable(), "peekable", hosts=(), schemes=("peek",))
+    async with _serving(fake, library, Extensions([peekable])) as (http, controller):
+        await http.post("/api/queue", json={"url": "peek://v"})
+        await until(lambda: controller.playlist.items()[0].channel, "the channel")
+        (item,) = controller.playlist.items()
+    assert (item.title, item.channel, item.site) == (
+        "A Video",
+        "Pyrocynical",
+        "Peekable",
+    )
+
+
+async def test_a_link_that_holds_several_things_is_looked_into_before_anything_is_queued(
+    crate_web,
+):
+    http, controller = crate_web
+    reply = await http.get("/api/listing", params={"url": "crate://shelf"})
+    assert reply.status_code == 200
+    body = reply.json()
+    assert body["multiple"] is True and body["title"] == "The crate"
+    assert [(e["url"], e["title"], e["duration"]) for e in body["entries"]] == [
+        ("crate://shelf#1", "Track 1", 60.0),
+        ("crate://shelf#2", "Track 2", 120.0),
+        ("crate://shelf#3", "Track 3", 180.0),
+    ]
+    assert len(controller.playlist) == 0, "looking queues nothing"
+
+
+async def test_a_link_that_is_one_thing_says_so_without_listing_it(crate_web):
+    http, _ = crate_web
+    body = (await http.get("/api/listing", params={"url": "crate://shelf#2"})).json()
+    assert body == {"multiple": False, "title": None, "entries": [], "truncated": False}
+
+
+async def test_the_picked_entries_are_queued_in_order_with_their_lengths(crate_web):
+    http, controller = crate_web
+    picked = [
+        {"url": "crate://shelf#3", "title": "Track 3", "duration": 180.0},
+        {"url": "crate://shelf#1", "title": "Track 1", "duration": 60.0},
+    ]
+    queue = controller.subscribe()
+    reply = await http.post(
+        "/api/queue/many", json={"items": picked, "title": "The crate"}
+    )
+    assert reply.status_code == 200
+    items = reply.json()["queue"]
+    assert [(i["title"], i["duration"]) for i in items] == [
+        ("Track 3", 180.0),
+        ("Track 1", 60.0),
+    ]
+    assert all(e.resolve and e.titled for e in controller.playlist._entries)
+    notice = next(
+        m
+        for m in [queue.get_nowait() for _ in range(queue.qsize())]
+        if m["type"] == "notice"
+    )
+    assert (notice["title"], notice["message"], notice["count"]) == (
+        "Added 2 items to the queue",
+        "The crate",
+        2,
+    )
+
+
+async def test_picked_entries_may_go_to_the_front_and_must_be_links_someone_plays(
+    crate_web,
+):
+    http, controller = crate_web
+    await http.post("/api/queue", json={"url": "crate://shelf#1", "title": "Already"})
+    await http.post(
+        "/api/queue/many",
+        json={
+            "items": [{"url": "crate://shelf#2", "title": "Next"}],
+            "play_next": True,
+        },
+    )
+    assert [e.item.title for e in controller.playlist._entries] == ["Next", "Already"]
+    refused = await http.post(
+        "/api/queue/many", json={"items": [{"url": "ftp://nowhere/x"}]}
+    )
+    assert refused.status_code == 422
+    assert len(controller.playlist) == 2, "nothing was queued from a refused pick"
+    assert (await http.post("/api/queue/many", json={"items": []})).status_code == 422
+    assert (await http.get("/api/listing", params={"url": ""})).status_code == 422
+
+
+async def test_a_listing_cut_short_says_so(crate_web):
+    http, _ = crate_web
+    cut = (await http.get("/api/listing", params={"url": "crate://long-shelf"})).json()
+    whole = (await http.get("/api/listing", params={"url": "crate://shelf"})).json()
+    assert cut["truncated"] is True and whole["truncated"] is False
+
+
+async def test_a_length_the_listing_did_not_know_does_not_erase_the_one_the_entry_has(
+    crate_web,
+):
+    _, controller = crate_web
+    entry = controller._intake.link("crate://shelf#1", "Track 1")
+    known = entry.model_copy(
+        update={"item": entry.item.model_copy(update={"duration": 7.0})}
+    )
+    assert controller._intake.with_duration(known, None).item.duration == 7.0
+    assert controller._intake.with_duration(known, 9.0).item.duration == 9.0
+
+
+async def test_a_link_says_which_site_it_is_from(crate_web):
+    http, controller = crate_web
+    await http.post("/api/queue", json={"url": "crate://shelf#1"})
+    await http.post("/api/queue", json={"url": "https://example.com/v.mp4"})
+    claimed, unclaimed = [i.model_dump() for i in controller.playlist.items()]
+    assert claimed["site"] == "Crate"
+    assert unclaimed["site"] is None, (
+        "nothing claims it: the screen falls back to its host"
+    )
+
+
+class Shop(SourceExtension):
+    async def search(self, query, *, limit):
+        return [SearchHit(source="shop", url="shop://item", title=f"{query} item")]
+
+    async def peek(self, url):
+        return MediaInfo(title="Shop item")
+
+
+@pytest.fixture
+async def shop_web(fake, library):
+    shop = of(
+        Shop(),
+        "shop",
+        hosts=(),
+        schemes=("shop",),
+        adult=True,
+        capabilities=Capability.SEARCH | Capability.PEEK,
+    )
+    async with _serving(fake, library, Extensions([shop])) as served:
+        yield served
+
+
+async def test_an_adult_source_is_hidden_and_its_links_refused_until_turned_on(
+    shop_web,
+):
+    http, controller = shop_web
+    assert (await http.get("/api/info")).json()["search"] == []
+    refused = await http.post("/api/queue", json={"url": "shop://item"})
+    assert refused.status_code == 403 and "adult" in refused.json()["detail"]
+    assert len(controller.playlist) == 0
+    assert controller.extensions.claim("shop://item") is None
+    assert await controller.extensions.peek("shop://item") is None, "never even asked"
+    found = await http.get("/api/search", params={"q": "x", "source": "shop"})
+    assert found.status_code == 404, "it cannot even be searched"
+
+    await http.post("/api/settings", json={"adult": "blur"})
+    sources = (await http.get("/api/info")).json()["search"]
+    assert [(s["id"], s["adult"]) for s in sources] == [("shop", True)]
+    hits = (await http.get("/api/search", params={"q": "x", "source": "shop"})).json()
+    assert [(h["title"], h["adult"]) for h in hits] == [("x item", True)]
+    assert (await controller.extensions.peek("shop://item")).title == "Shop item"
+    ok = await http.post("/api/queue", json={"url": "shop://item"})
+    assert ok.status_code == 200
+    assert controller.playlist.items()[0].adult is True
+
+    await http.post("/api/settings", json={"adult": "off"})
+    assert (await http.get("/api/info")).json()["search"] == []
+    again = await http.post("/api/queue", json={"url": "shop://item"})
+    assert again.status_code == 403
+
+
+class Gallery(SourceExtension):
+    def __init__(self, thumbnail: str) -> None:
+        self._thumbnail = thumbnail
+
+    async def search(self, query, *, limit):
+        return [
+            SearchHit(
+                source="gallery",
+                url="gallery://item",
+                title=query,
+                thumbnail=self._thumbnail,
+            ),
+            SearchHit(
+                source="gallery",
+                url="gallery://plain",
+                title="plain",
+                thumbnail="https://elsewhere.example/p.jpg",
+            ),
+        ]
+
+
+async def test_a_thumbnail_that_needs_a_referer_is_fetched_by_the_server(fake, library):
+    from aiohttp import web
+    from aiohttp.test_utils import unused_port
+
+    async def picture(request):
+        if request.headers.get("Referer") != "https://gallery.example/":
+            return web.Response(status=403)
+        return web.Response(body=b"\xff\xd8jpeg", content_type="image/jpeg")
+
+    app = web.Application()
+    _ = app.router.add_get("/t.jpg", picture)
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    port = unused_port()
+    await web.TCPSite(runner, "127.0.0.1", port).start()
+    thumb = f"http://127.0.0.1:{port}/t.jpg"
+    gallery = of(
+        Gallery(thumb),
+        "gallery",
+        hosts=(),
+        schemes=("gallery",),
+        pictures=("127.0.0.1",),
+        referer="https://gallery.example/",
+        capabilities=Capability.SEARCH,
+    )
+    try:
+        async with _serving(fake, library, Extensions([gallery])) as (http, _):
+            hits = (
+                await http.get("/api/search", params={"q": "x", "source": "gallery"})
+            ).json()
+            assert hits[0]["thumbnail"].startswith("api/picture?url="), (
+                "the browser is sent to the server, which has the referer"
+            )
+            assert hits[1]["thumbnail"] == "https://elsewhere.example/p.jpg"
+            got = await http.get("/" + hits[0]["thumbnail"])
+            assert (got.status_code, got.headers["content-type"]) == (
+                200,
+                "image/jpeg",
+            )
+            assert got.content == b"\xff\xd8jpeg"
+            elsewhere = await http.get(
+                "/api/picture", params={"url": "https://elsewhere.example/p.jpg"}
+            )
+            assert elsewhere.status_code == 404, "only a source's own hosts are fetched"
+    finally:
+        await runner.cleanup()

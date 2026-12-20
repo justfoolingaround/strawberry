@@ -1,13 +1,20 @@
 """The screen viewers see between items: it must draw text, fade, and resize."""
 
 import gc
+import unicodedata
 from dataclasses import replace
 
 import pytest
+import skia
 
 from strawberry.app.screens.slate_art import BACKGROUND, Message, SlateArt
 
 WIDTH, HEIGHT = 640, 360
+
+NEPALI = "आज भेनाले कण्डो नि चिक्यो"
+NO_FONT = skia.FontMgr.RefDefault().matchFamilyStyleCharacter(
+    "", skia.FontStyle(), [], ord("आ")
+)
 
 
 def pixels(art: SlateArt, at: float, width: int = WIDTH, height: int = HEIGHT):
@@ -130,3 +137,29 @@ def test_updating_the_numbers_does_not_crossfade():
         )
     )
     assert art._previous is None
+
+
+@pytest.mark.skipif(NO_FONT is None, reason="no installed font has Devanagari")
+def test_a_script_the_bundled_font_lacks_is_drawn_with_a_font_that_has_it():
+    real, missing = SlateArt(), SlateArt()
+    settled(real, Message(headline=NEPALI))
+    unknown = "".join(" " if c == " " else "\ue000" for c in NEPALI)
+    settled(missing, Message(headline=unknown))
+    rows = slice(100, 150)
+    assert ink(pixels(real, 1.0), rows) > 0
+    assert (pixels(real, 1.0)[rows] != pixels(missing, 1.0)[rows]).any(), (
+        "letters, not the empty boxes drawn for characters no font has"
+    )
+    area = pixels(real, 1.0)[rows, :, :3].astype(int)
+    columns = (abs(area - BACKGROUND) > 30).any(axis=2).any(axis=0).nonzero()[0]
+    drawn = int(columns.max() - columns.min())
+    measured = real._lettering.width(NEPALI, round(58 * HEIGHT / 720))
+    assert abs(drawn - measured) < 0.1 * measured, "it is drawn as wide as it measures"
+
+
+@pytest.mark.skipif(NO_FONT is None, reason="no installed font has Devanagari")
+def test_a_cut_never_strands_a_mark_that_belongs_to_the_letter_before():
+    cut = SlateArt()._lettering.fit(NEPALI * 6, 58, 300)
+    assert cut.endswith("…")
+    assert unicodedata.category(cut[-2]) not in {"Mn", "Mc", "Me", "Cf"}
+    assert SlateArt()._lettering.width(cut, 58) <= 300

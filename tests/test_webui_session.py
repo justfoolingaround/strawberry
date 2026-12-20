@@ -14,7 +14,7 @@ from strawberry import Strawberry
 from strawberry.app.library.files import MediaFolder
 from strawberry.app.player.controller import Controller
 from strawberry.app.resume.ledger import Ledger
-from strawberry.app.resume.records import SavedChannel
+from strawberry.app.resume.records import SavedChannel, SavedItem
 
 from .support.webui import LIGHT, PASSWORD, join, until
 
@@ -354,3 +354,83 @@ async def test_a_lost_discord_connection_does_not_lose_or_double_the_item(
         )
         state = controller.state()
         assert [item.title for item in state.queue] == ["second"]
+
+
+def _saved(n: int, kind: str = "file", detail: str | None = None) -> SavedItem:
+    return SavedItem(
+        item_id=f"q{n}",
+        title=f"Song {n}",
+        kind=kind,
+        detail=detail or f"a/{n}.mp4",
+        target=f"/m/{n}.mp4",
+        resolve=False,
+        titled=False,
+    )
+
+
+async def test_a_thing_can_be_forgotten_and_the_whole_history_cleared(
+    fake, library, tmp_path
+):
+    ledger = Ledger(tmp_path / "ledger.sqlite3")
+    for at, entry in enumerate(
+        [_saved(1), _saved(1), _saved(2), _saved(3, "url", "https://x.test/v")], 1
+    ):
+        ledger.play_started(entry, None, now=float(at))
+    async with started(fake, library, ledger) as (http, _):
+        rows = (await http.get("/api/history")).json()
+        assert len(rows) == 4
+        gone = await http.post(
+            "/api/history/forget", json={"kind": "file", "detail": "a/1.mp4"}
+        )
+        assert gone.json() == {"removed": 2}, "every play of it goes"
+        left = (await http.get("/api/history")).json()
+        assert [r["title"] for r in left] == ["Song 3", "Song 2"]
+        url = await http.post(
+            "/api/history/forget", json={"kind": "url", "detail": "a/2.mp4"}
+        )
+        assert url.json() == {"removed": 0}, "a link is not the file of the same name"
+        cleared = await http.delete("/api/history")
+        assert cleared.json() == {"removed": 2}
+        assert (await http.get("/api/history")).json() == []
+        again = await http.post(
+            "/api/history/forget", json={"kind": "file", "detail": "a/1.mp4"}
+        )
+        assert again.json() == {"removed": 0}
+
+
+async def test_incognito_leaves_no_plays_and_no_queue_in_the_ledger(
+    fake, library, tmp_path
+):
+    ledger = Ledger(tmp_path / "ledger.sqlite3")
+    async with started(fake, library, ledger) as (http, controller):
+        await join(http, fake)
+        await http.post("/api/settings", json={"incognito": True})
+        assert controller.state().settings.incognito
+        await http.post("/api/queue", json={"file": "long.mp4"})
+        await http.post("/api/queue", json={"file": "first.mp4"})
+        await until(lambda: controller.state().position > 1.0, "playing")
+        controller._book.write_now()
+        assert ledger.history() == [], "what was watched is not recorded"
+        saved = ledger.resumable()
+        assert saved is not None and saved.playing is None and len(saved.queue) == 0
+
+        await http.post("/api/settings", json={"incognito": False})
+        await http.post("/api/player/skip")
+        await until(
+            lambda: len(ledger.history()) >= 1, "a play to be recorded", timeout=30
+        )
+        assert controller.state().settings.incognito is False
+
+
+async def test_incognito_keeps_what_is_watched_out_of_the_log(
+    fake, library, tmp_path, capfd
+):
+    from strawberry.common.logs import hidden, is_private
+
+    async with started(fake, library, Ledger(tmp_path / "l.sqlite3")) as (http, _):
+        assert hidden("A Title") == "A Title"
+        await http.post("/api/settings", json={"incognito": True})
+        assert is_private() and hidden("A Title") == "(private)"
+        await http.post("/api/queue", json={"file": "first.mp4"})
+        await http.post("/api/settings", json={"incognito": False})
+    assert not is_private()

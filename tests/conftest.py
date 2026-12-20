@@ -103,7 +103,7 @@ class _NoQuickRoute:
 
 @pytest.fixture(autouse=True)
 def _offline_quick_route(monkeypatch):
-    monkeypatch.setattr("strawberry.app.queue.intake.InnerTube", _NoQuickRoute)
+    monkeypatch.setattr("strawberry.ext.youtube.extension.InnerTube", _NoQuickRoute)
 
 
 settings.register_profile(
