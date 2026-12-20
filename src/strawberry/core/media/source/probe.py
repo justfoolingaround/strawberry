@@ -19,6 +19,7 @@ from strawberry.core.media.source.constants import (
     CONTAINER_OPTIONS,
     NTSC_DENOMINATOR_LIMIT,
 )
+from strawberry.core.media.subtitles.tracks import SubtitleTrack
 
 
 def open_container(source: str) -> InputContainer:
@@ -92,6 +93,12 @@ class Probe(Frozen):
 
     video: tuple[ProbedVideo, ...]
     audio: tuple[ProbedAudio, ...]
+    container_duration: Annotated[
+        float | None, "what the container's header says; streams often say nothing"
+    ] = None
+    subtitles: Annotated[
+        tuple[SubtitleTrack, ...], "the text subtitle streams inside it"
+    ] = ()
 
 
 def _rational(rate: fractions.Fraction) -> str:
@@ -110,6 +117,12 @@ def probe_video(stream: VideoStream) -> ProbedVideo:
         duration=_duration(stream),
         bit_rate=stream.codec_context.bit_rate,
     )
+
+
+def probe_container_duration(container: InputContainer) -> float | None:
+    """The length in the container's header, or None (live and open-ended sources)."""
+    ticks = container.duration
+    return ticks / av.time_base if ticks and ticks > 0 else None
 
 
 def probe_audio(stream: AudioStream) -> ProbedAudio:

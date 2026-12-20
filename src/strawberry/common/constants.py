@@ -39,7 +39,10 @@ TOKEN_PATTERNS = (
 
 STDLIB_FRAME_FILES = ("logging/__init__.py", "<frozen importlib._bootstrap>")
 
-HIDDEN_EXTRAS = frozenset({"component", "external", "fields"})
+PRIVATE_TEXT = "(private)"
+"""What a title or link is logged as while incognito."""
+
+HIDDEN_EXTRAS = frozenset({"component", "external", "fields", "play_token"})
 
 IPV4_PATTERN = r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"
 

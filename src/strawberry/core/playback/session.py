@@ -138,10 +138,7 @@ class Playback:
         return self.held.source is not None
 
     def stall(self, slate: MediaSource) -> bool:
-        """Put `slate` on the wire and keep the item's buffer filling behind it.
-
-        False when there is nothing to hold (already stalled, or a source that
-        does not read ahead)."""
+        """Put `slate` on the wire and keep the item's buffer filling behind it."""
         item = self.switch.current
         if self.stalled or not item.seekable or item.buffered_until is None:
             return False
@@ -208,6 +205,18 @@ class Playback:
             raise ValueError("this source cannot seek")
         landed = self.source.seek_buffered(seconds)
         target = landed if landed is not None else self.source.seek(seconds)
+        self.timeline.expect(target)
+        self.controls.restart()
+        return target
+
+    def refresh(self) -> float | None:
+        """Make what is buffered ahead again from here, because how it is drawn has
+        changed (a subtitle track): frames already made keep the old picture.
+        None for a source that reads nothing ahead, where it takes effect at once."""
+        if not self.source.seekable or self.source.buffered_until is None:
+            return None
+        self._end_stall()
+        target = self.source.seek(self.position)
         self.timeline.expect(target)
         self.controls.restart()
         return target

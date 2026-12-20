@@ -8,6 +8,7 @@ lived at the top level and under `properties`), so both are read.
 from typing import Annotated
 
 from strawberry.common.models import Frozen
+from strawberry.common.tolerant import snowflake_as_int, text_or_none
 from strawberry.core.signaling.constants import (
     CDN,
     DM_TYPE,
@@ -50,14 +51,10 @@ class GuildInfo(Frozen):
     icon: Annotated[str | None, "the server's icon, or None"] = None
 
 
-def _text(value: object) -> str | None:
-    return value if isinstance(value, str) and value else None
-
-
 def _picture(kind: str, owner: str | None, image: object) -> str | None:
     """The address of a server icon (`icons`), an avatar (`avatars`) or a group
     chat's icon (`channel-icons`), from the hash Discord sends."""
-    name = _text(image)
+    name = text_or_none(image)
     if owner is None or name is None:
         return None
     return f"{CDN}/{kind}/{owner}/{name}.png?size={ICON_SIZE}"
@@ -67,11 +64,11 @@ def voice_channels(ready: ReadyData) -> list[GuildInfo]:
     """Guilds that have at least one voice channel, with those channels."""
     guilds: list[GuildInfo] = []
     for raw in ready.get("guilds", []):
-        guild_id = _text(raw.get("id"))
+        guild_id = text_or_none(raw.get("id"))
         if guild_id is None:
             continue
         properties = raw.get("properties") or {}
-        name = _text(raw.get("name")) or _text(properties.get("name"))
+        name = text_or_none(raw.get("name")) or text_or_none(properties.get("name"))
         icon = _picture("icons", guild_id, raw.get("icon") or properties.get("icon"))
         channels = _voice_channels_of(raw)
         if channels:
@@ -89,7 +86,7 @@ def voice_channels(ready: ReadyData) -> list[GuildInfo]:
 def _voice_channels_of(raw: GuildData) -> list[ChannelInfo]:
     channels: list[ChannelInfo] = []
     for channel in raw.get("channels", []):
-        channel_id = _text(channel.get("id"))
+        channel_id = text_or_none(channel.get("id"))
         kind = channel.get("type")
         if channel_id is None:
             continue
@@ -98,7 +95,7 @@ def _voice_channels_of(raw: GuildData) -> list[ChannelInfo]:
         channels.append(
             ChannelInfo(
                 id=channel_id,
-                name=_text(channel.get("name")) or channel_id,
+                name=text_or_none(channel.get("name")) or channel_id,
                 stage=kind == STAGE_CHANNEL_TYPE,
             )
         )
@@ -108,7 +105,10 @@ def _voice_channels_of(raw: GuildData) -> list[ChannelInfo]:
 def _people_by_channel(raw: GuildData, me: str | None) -> dict[str, set[str]]:
     here: dict[str, set[str]] = {}
     for state in raw.get("voice_states") or []:
-        channel, who = _text(state.get("channel_id")), _text(state.get("user_id"))
+        channel, who = (
+            text_or_none(state.get("channel_id")),
+            text_or_none(state.get("user_id")),
+        )
         if channel is not None and who is not None and who != me:
             here.setdefault(channel, set()).add(who)
     return here
@@ -116,7 +116,7 @@ def _people_by_channel(raw: GuildData, me: str | None) -> dict[str, set[str]]:
 
 def voice_occupants(ready: ReadyData) -> dict[str, frozenset[str]]:
     """Who is in each voice channel, other than the account itself."""
-    me = _text(ready.get("user", {}).get("id"))
+    me = text_or_none(ready.get("user", {}).get("id"))
     found: dict[str, frozenset[str]] = {}
     for raw in ready.get("guilds", []):
         states = raw.get("voice_states")
@@ -124,7 +124,7 @@ def voice_occupants(ready: ReadyData) -> dict[str, frozenset[str]]:
             continue
         here = _people_by_channel(raw, me)
         for channel in raw.get("channels", []):
-            channel_id = _text(channel.get("id"))
+            channel_id = text_or_none(channel.get("id"))
             if channel_id is not None and channel.get("type") in (
                 None,
                 *VOICE_CHANNEL_TYPES,
@@ -135,14 +135,7 @@ def voice_occupants(ready: ReadyData) -> dict[str, frozenset[str]]:
 
 def _person(user: UserData) -> str | None:
     """A person's display name, from a user object."""
-    return _text(user.get("global_name")) or _text(user.get("username"))
-
-
-def _snowflake(value: object) -> int:
-    try:
-        return int(str(value))
-    except ValueError:
-        return 0
+    return text_or_none(user.get("global_name")) or text_or_none(user.get("username"))
 
 
 def direct_channels(ready: ReadyData) -> list[DirectInfo]:
@@ -162,7 +155,7 @@ def _people_named_in(ready: ReadyData) -> tuple[dict[str, str], dict[str, str]]:
     known: dict[str, str] = {}
     faces: dict[str, str] = {}
     for user in ready.get("users", []):
-        who, name = _text(user.get("id")), _person(user)
+        who, name = text_or_none(user.get("id")), _person(user)
         if who is not None and name is not None:
             known[who] = name
         if (face := _picture("avatars", who, user.get("avatar"))) and who:
@@ -174,7 +167,7 @@ def _first_recipient_face(people: list[UserData]) -> str | None:
     if not people:
         return None
     first = people[0]
-    return _picture("avatars", _text(first.get("id")), first.get("avatar"))
+    return _picture("avatars", text_or_none(first.get("id")), first.get("avatar"))
 
 
 def _direct_channel(
@@ -182,7 +175,7 @@ def _direct_channel(
 ) -> tuple[int, DirectInfo] | None:
     """One chat as (when it was last active, what to show), or None if it is
     not a chat."""
-    channel_id, kind = _text(raw.get("id")), raw.get("type")
+    channel_id, kind = text_or_none(raw.get("id")), raw.get("type")
     if channel_id is None or kind not in (DM_TYPE, GROUP_DM_TYPE):
         return None
     names: list[str] = []
@@ -198,9 +191,11 @@ def _direct_channel(
         face = faces.get(ids[0])
     group = kind == GROUP_DM_TYPE
     count = max(len(names), len(ids or ()), 1)
-    title = _text(raw.get("name")) if group else None
+    title = text_or_none(raw.get("name")) if group else None
     label = title or ", ".join(names) or channel_id
-    activity = _snowflake(raw.get("last_message_id")) or _snowflake(channel_id)
+    activity = snowflake_as_int(raw.get("last_message_id")) or snowflake_as_int(
+        channel_id
+    )
     icon = _picture("channel-icons", channel_id, raw.get("icon")) if group else face
     chat = DirectInfo(id=channel_id, name=label, group=group, members=count, icon=icon)
     return activity, chat

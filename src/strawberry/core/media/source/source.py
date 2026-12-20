@@ -10,6 +10,7 @@ from typing import Annotated, cast, override
 from av.container import InputContainer
 
 from strawberry.common.logs import get_logger
+from strawberry.common.models import Frozen
 from strawberry.core.media.codecs.specs import VideoCodec
 from strawberry.core.media.encode.constants import (
     DEFAULT_BITRATE,
@@ -24,7 +25,9 @@ from strawberry.core.media.source.constants import (
 )
 from strawberry.core.media.source.probe import Probe
 from strawberry.core.media.source.pyav_source import BufferLanding, PyAVSource
-from strawberry.core.media.source.types import PacketReader, StreamPlan
+from strawberry.core.media.source.types import FrameOverlay, PacketReader, StreamPlan
+from strawberry.core.media.subtitles import LiveCues
+from strawberry.core.media.subtitles.constants import STREAM
 
 logger = get_logger("sources")
 
@@ -72,6 +75,15 @@ class VideoPlan:
         )
 
 
+class SubtitleFile(Frozen):
+    """A subtitle file a lookup found beside the media: its address and name."""
+
+    url: str
+    name: str
+    language: str | None = None
+    forced: bool = False
+
+
 @dataclass(frozen=True)
 class Opened:
     """One acquisition: what the source is, where from, and the handles."""
@@ -84,6 +96,7 @@ class Opened:
     title: Annotated[
         str | None, "what the media calls itself, when the backend knows (yt-dlp does)"
     ] = None
+    subtitles: tuple[SubtitleFile, ...] = ()
 
 
 class Source(ABC):
@@ -91,6 +104,13 @@ class Source(ABC):
 
     def __init__(self) -> None:
         self.opened: Opened = self.acquire()
+        self.cues: Annotated[
+            dict[int, LiveCues],
+            "by stream index: what each text subtitle stream said, as it was read",
+        ] = {
+            int(t.location.removeprefix(STREAM)): LiveCues()
+            for t in self.opened.probe.subtitles
+        }
         self._current: PyAVSource | None = None
         self._lock: threading.Condition = threading.Condition()
         self._codec: VideoCodec | None = None
@@ -98,6 +118,10 @@ class Source(ABC):
         self.start_at: Annotated[
             float, "where the next reader starts, in seconds into the media"
         ] = 0.0
+        self.overlay: Annotated[
+            FrameOverlay | None,
+            "drawn on every frame; a source with one is always re-encoded",
+        ] = None
         self._plan: StreamPlan | None = None
         self._held: Annotated[
             bool, "the readers may all let go and the pipeline still stays"
@@ -127,6 +151,11 @@ class Source(ABC):
         return self.opened.probe
 
     @property
+    def subtitle_files(self) -> tuple[SubtitleFile, ...]:
+        """Subtitle files that came with the lookup (sidecars of a torrent's file)."""
+        return self.opened.subtitles
+
+    @property
     def has_audio(self) -> bool:
         """Whether there is audio to send: here, or as a separate URL."""
         return bool(self.probe.audio or self.opened.audio)
@@ -143,6 +172,8 @@ class Source(ABC):
         """Length in seconds, or None when unknown (a live source)."""
         durations = [v.duration for v in self.probe.video if v.duration]
         durations += [a.duration for a in self.probe.audio if a.duration]
+        if self.probe.container_duration:
+            durations.append(self.probe.container_duration)
         return max(durations) if durations else None
 
     @property
@@ -241,14 +272,13 @@ class Source(ABC):
         logger.debug("configured for {} (profile {}, plan {})", codec, profile, plan)
         with self._lock:
             made = self._built_with
-            if made is not None and made != (
-                codec,
-                profile,
-                self.plan(),
-                self.start_at,
-            ):
+            if made is not None and made != self._key(codec, profile):
                 self._drop_unread()
         return self
+
+    def _key(self, codec: VideoCodec, profile: str | None) -> tuple[object, ...]:
+        """What a built pipeline depends on: if any of it changes, it is rebuilt."""
+        return (codec, profile, self.plan(), self.start_at, self.overlay)
 
     def reader(self, media: str) -> "tuple[PyAVSource, PacketReader]":
         """The source in use, and the reader for `media`."""
@@ -349,7 +379,7 @@ class Source(ABC):
         if codec is None:
             raise RuntimeError("configure the source before opening it")
         plan = self.plan()
-        self._built_with = (codec, self._profile, plan, self.start_at)
+        self._built_with = self._key(codec, self._profile)
         return PyAVSource(
             opened.video,
             codec=codec,
@@ -364,6 +394,8 @@ class Source(ABC):
             audio_source=opened.audio,
             start_seconds=self.start_at,
             buffered=self.seekable,
+            overlay=self.overlay,
+            subtitle_sinks=self.cues,
         )
 
 

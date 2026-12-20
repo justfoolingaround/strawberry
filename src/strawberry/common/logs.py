@@ -1,13 +1,4 @@
-"""Logging for the whole project, built on loguru.
-
-Levels, by what they tell the reader:
-  TRACE     every packet or frame; only for chasing a wire problem
-  DEBUG     protocol messages and timing decisions
-  INFO      lifecycle: joined, started, first frame, finished
-  WARNING   something went wrong and was recovered from
-  ERROR     an operation failed; the process carries on
-  CRITICAL  the process or a thread cannot continue
-"""
+"""Logging for the whole project, built on loguru."""
 
 import contextvars
 import hashlib
@@ -17,8 +8,8 @@ import secrets
 import sys
 import threading
 import types
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, cast, override
 
@@ -41,6 +32,7 @@ from strawberry.common.constants import (
     LOG_RETENTION_FILES,
     LOG_ROTATION,
     NO_COMPONENT,
+    PRIVATE_TEXT,
     REDACTED,
     STDLIB_FRAME_FILES,
     TOKEN_PATTERNS,
@@ -58,6 +50,9 @@ _TOKEN = re.compile("|".join(TOKEN_PATTERNS))
 _ADDRESS = re.compile(f"{IPV4_MAPPED_PATTERN}|{IPV4_PATTERN}|{IPV6_PATTERN}")
 _SALT = secrets.token_bytes(ADDRESS_SALT_BYTES)
 _show_addresses = False
+_playing: tuple[int, dict[str, str | int | float]] = (0, {})
+_play_count = 0
+_private = False
 
 
 class LogSettings(Frozen):
@@ -96,7 +91,7 @@ def configure_logging(settings: LogSettings) -> None:
     _root.remove()
     _ = _root.configure(
         extra={"component": NO_COMPONENT, "fields": ""},
-        patcher=_hide_tokens,
+        patcher=_patch,
     )
     _ = _root.add(
         sys.stderr,
@@ -136,6 +131,32 @@ def _address_tag(match: re.Match[str]) -> str:
     return f"[ip {digest[: ADDRESS_TAG_BYTES * 2]}]"
 
 
+def _current_play(record: "Record") -> None:
+    """Give a line from an older play's context what is playing now.
+
+    Socket callbacks keep the context of when the socket opened, which is
+    the first item of a session; without this they name that item forever.
+    """
+    extra = cast("dict[str, object]", record["extra"])
+    token = extra.get("play_token")
+    if token is None or token == _playing[0]:
+        return
+    for name in tuple(extra):
+        if name in _playing[1] or name == "item" or name == "item_id":
+            _ = extra.pop(name)
+    extra.update(_playing[1])
+    extra["play_token"] = _playing[0]
+
+
+def _patch(record: "Record") -> None:
+    _current_play(record)
+    if _private:
+        extra = cast("dict[str, object]", record["extra"])
+        if "item" in extra:
+            extra["item"] = PRIVATE_TEXT
+    _hide_tokens(record)
+
+
 def _hide_tokens(record: "Record") -> None:
     message = _TOKEN.sub(REDACTED, record["message"])
     if not _show_addresses:
@@ -152,6 +173,36 @@ def _hide_tokens(record: "Record") -> None:
 
 def context(**fields: str | int | float) -> AbstractContextManager[None]:
     return _root.contextualize(**fields)
+
+
+def set_private(on: bool) -> None:
+    """While on, what is being watched is kept out of the log."""
+    global _private
+    _private = on
+
+
+def is_private() -> bool:
+    return _private
+
+
+def hidden(text: str) -> str:
+    """`text`, or a stand-in while private: for a title or link in a log line."""
+    return PRIVATE_TEXT if _private else text
+
+
+@contextmanager
+def playing(**fields: str | int | float) -> Generator[None]:
+    """`context` for one item's play: lines logged from a context captured earlier
+    (socket callbacks) are rewritten to name this item, not the one that opened them."""
+    global _playing, _play_count
+    before = _playing
+    _play_count += 1
+    _playing = (_play_count, fields)
+    try:
+        with _root.contextualize(play_token=_play_count, **fields):
+            yield
+    finally:
+        _playing = before
 
 
 def context_thread(

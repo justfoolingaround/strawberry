@@ -10,13 +10,19 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Protocol
 
-from av import Packet
+from av import Packet, VideoFrame
 from av.stream import Stream
 
 from strawberry.core.media.frames import Timed, VideoPayload
 
 if TYPE_CHECKING:
     from strawberry.core.media.codecs.specs import VideoCodec
+
+
+class FrameOverlay(Protocol):
+    """Draws on a frame about to be encoded, given its media time in seconds."""
+
+    def __call__(self, frame: VideoFrame, seconds: float | None) -> VideoFrame: ...
 
 
 class PacketReader(Protocol):

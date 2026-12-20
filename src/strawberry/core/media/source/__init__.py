@@ -13,11 +13,10 @@ from strawberry.core.media.source.probe import (
     container_seconds,
 )
 from strawberry.core.media.source.pyav_source import PyAVSource
-from strawberry.core.media.source.resolve.listing import ListedVideo, Listing
-from strawberry.core.media.source.resolve.ytdlp import (
-    YouTubeDLPSource,
-    is_playlist_url,
-    list_videos,
+from strawberry.core.media.source.resolved import (
+    Located,
+    ResolvedSource,
+    Resolver,
 )
 from strawberry.core.media.source.source import (
     NoSuchStream,
@@ -25,12 +24,12 @@ from strawberry.core.media.source.source import (
     PlainSource,
     Source,
     SourceUnavailable,
+    SubtitleFile,
     VideoPlan,
 )
 
 __all__ = [
-    "ListedVideo",
-    "Listing",
+    "Located",
     "NoSuchStream",
     "Opened",
     "PlainSource",
@@ -38,12 +37,12 @@ __all__ = [
     "ProbedAudio",
     "ProbedVideo",
     "PyAVSource",
+    "ResolvedSource",
+    "Resolver",
     "Source",
     "SourceUnavailable",
+    "SubtitleFile",
     "VideoPlan",
-    "YouTubeDLPSource",
     "available",
     "container_seconds",
-    "is_playlist_url",
-    "list_videos",
 ]

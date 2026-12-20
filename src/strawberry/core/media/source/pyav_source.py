@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import fractions
 import threading
+import time
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Annotated, NamedTuple, cast, final
 
@@ -24,6 +25,7 @@ from av import (
 from av.container import InputContainer
 from av.rational import AVRational
 from av.stream import Stream
+from av.subtitles.stream import SubtitleStream
 from av.video.frame import PictureType
 
 from strawberry.common.logs import context_thread, get_logger
@@ -54,21 +56,27 @@ from strawberry.core.media.source.constants import (
     READ_AHEAD_SECONDS,
     READ_AHEAD_SPEED,
     REMUX_BITRATE_TOLERANCE,
+    SHARED_CLOCK_SECONDS,
     SNAP_SECONDS,
     SOURCE_JOIN_SECONDS,
     START_SLACK_SECONDS,
     TIME_EPSILON_SECONDS,
 )
 from strawberry.core.media.source.fit import Fitter
+from strawberry.core.media.source.load import EncodeLoad
 from strawberry.core.media.source.probe import (
     Probe,
     as_fraction,
     first_time_base,
     open_container,
     probe_audio,
+    probe_container_duration,
     probe_video,
 )
-from strawberry.core.media.source.types import PacketFilter
+from strawberry.core.media.source.types import FrameOverlay, PacketFilter
+from strawberry.core.media.subtitles import LiveCues
+from strawberry.core.media.subtitles.cues import packet_cues
+from strawberry.core.media.subtitles.embedded import embedded_tracks
 from strawberry.core.media.typed_av import (
     as_audio_decoder,
     as_audio_encoder,
@@ -88,6 +96,12 @@ class _Streams(NamedTuple):
     video: VideoStream
     audio_container: InputContainer | None
     audio: AudioStream | None
+
+
+def _start(container: InputContainer) -> float:
+    """Where a container's clock starts, in seconds (its earliest stream)."""
+    start = cast("int | None", container.start_time)  # None when the file has none
+    return 0.0 if start is None else start / av.time_base
 
 
 def _open_streams(
@@ -190,6 +204,8 @@ class PyAVSource:
             probe = Probe(
                 video=tuple(probe_video(s) for s in streams.video),
                 audio=tuple(probe_audio(s) for s in streams.audio),
+                container_duration=probe_container_duration(container),
+                subtitles=tuple(embedded_tracks(container)),
             )
         except Exception:
             container.close()
@@ -214,7 +230,11 @@ class PyAVSource:
         audio_source: str | None = None,
         start_seconds: float = 0.0,
         buffered: bool = False,
+        overlay: FrameOverlay | None = None,
+        subtitle_sinks: Mapping[int, LiveCues] | None = None,
     ) -> None:
+        self._overlay: FrameOverlay | None = overlay
+        self._subtitle_sinks: Mapping[int, LiveCues] = subtitle_sinks or {}
         self.start_seconds: Annotated[
             float,
             "where in the media to begin",
@@ -235,6 +255,9 @@ class PyAVSource:
         self.video_stream: VideoStream = opened.video
         self.audio_container: InputContainer | None = opened.audio_container
         self.audio_stream: AudioStream | None = opened.audio
+        self._origin: float
+        self._audio_origin: float
+        self._origin, self._audio_origin = self._origins()
 
         in_codec = self.video_stream.codec_context.name
         in_w = self.video_stream.codec_context.width
@@ -257,6 +280,7 @@ class PyAVSource:
         self.step: int = max(1, round(float(self.in_rate / self.out_rate)))
         self._video_seen: int = 0
         self._decoded: int = 0
+        self._load: EncodeLoad | None = None if buffered else EncodeLoad()
 
         self.reencoded: bool = True
         self._bsf: BitStreamFilterContext | None = None
@@ -266,7 +290,7 @@ class PyAVSource:
         in_bitrate = self.video_stream.bit_rate or 0
         matches = codec_family(in_codec) == codec_family(self.codec.name)
         same_size = in_w == width and in_h == height
-        remux_ok = _remux_allowed(
+        remux_ok = overlay is None and _remux_allowed(
             self.video_stream, bitrate, in_bitrate, self.start_seconds
         )
 
@@ -396,9 +420,14 @@ class PyAVSource:
         if self.audio_container is not None and want_audio:
             context_thread(self._decode_audio_only, self.audio_container).start()
 
-        streams: list[VideoStream | AudioStream] = [self.video_stream]
+        streams: list[VideoStream | AudioStream | SubtitleStream] = [self.video_stream]
         if want_audio and self.audio_container is None and self.audio_stream:
             streams.append(self.audio_stream)
+        streams.extend(
+            s
+            for s in self.container.streams.subtitles
+            if s.index in self._subtitle_sinks
+        )
         encoded_v = emitted_a = 0
         self._pacer = RealtimePacer(self.out_rate, self._speed)
         self._seek(self.container, self.video_stream)
@@ -407,6 +436,8 @@ class PyAVSource:
                 return
             if packet.stream == self.video_stream or packet.stream.type == "video":
                 encoded_v = self._video_packet(packet, encoded_v, paced=True)
+            elif packet.stream.type == "subtitle":
+                self._read_cues(packet)
             elif want_audio:
                 emitted_a = self._audio_frames(packet, emitted_a)
                 seconds = self._packet_seconds(packet)
@@ -424,6 +455,12 @@ class PyAVSource:
             emitted_a,
             self._audio_buf.dropped,
         )
+
+    def _read_cues(self, packet: Packet[Stream]) -> None:
+        """Hand the cues of a subtitle packet to the store of its stream."""
+        sink = self._subtitle_sinks.get(packet.stream.index)
+        if sink is not None:
+            sink.add(packet_cues(cast("Packet[SubtitleStream]", packet)))
 
     def _video_packet(
         self, packet: Packet[Stream], encoded_v: int, paced: bool = True
@@ -461,18 +498,27 @@ class PyAVSource:
         emitted = encoded_v
         skip = self.step > 1 and (self._decoded % self.step) != 0
         self._decoded += 1
-        for frame in as_video_decoder(self.video_decoder).decode(packet):
-            if skip:
+        busy = 0.0
+        started = time.perf_counter()
+        frames = list(as_video_decoder(self.video_decoder).decode(packet))
+        busy += time.perf_counter() - started
+        for frame in frames:
+            if skip or (self._load is not None and self._load.skip()):
                 continue
             if self._before_start(self._media_seconds(frame)):
                 continue
+            started = time.perf_counter()
             if frame.pts is None:
                 frame.pts = emitted
             frame.time_base = self.video_stream.time_base
             out = self._fit(frame)
+            if self._overlay is not None:
+                out = self._overlay(out, self._media_seconds(frame))
             out.pict_type = PictureType.NONE
             self._pts_fifo.append(self._media_seconds(frame))
-            for encoded in as_video_encoder(self.video_encoder).encode(out):
+            made = list(as_video_encoder(self.video_encoder).encode(out))
+            busy += time.perf_counter() - started
+            for encoded in made:
                 self._emit_video(
                     self._next_pts(),
                     packetizer_input(self.codec, bytes(encoded)),
@@ -485,7 +531,24 @@ class PyAVSource:
                 self._options_checked = True
                 self._verify_encoder_options()
             emitted += 1
+        self._note_load(busy)
         return encoded_v
+
+    def _note_load(self, busy: float) -> None:
+        """Feed one packet's cost to the load tracker and say when it changes course."""
+        load = self._load
+        if load is None or not load.record(busy, 1.0 / float(self.in_rate)):
+            return
+        if load.fraction:
+            logger.warning(
+                "the encoder is {:.0%} busy at {} fps; leaving out {:.0%} of frames "
+                + "evenly so the stream keeps up",
+                load.load,
+                float(self.in_rate),
+                load.fraction,
+            )
+        else:
+            logger.info("the encoder keeps up again; no frames are being left out")
 
     def _verify_encoder_options(self) -> None:
         """Report the rate control that actually took effect."""
@@ -524,16 +587,52 @@ class PyAVSource:
         time_base = frame.time_base or self.video_stream.time_base
         return self._on_shared_timeline(pts, time_base, self.video_stream)
 
+    def _origins(self) -> tuple[float, float]:
+        """Where the picture's and the sound's clocks count from: one place, so
+        a stream that starts later than the other keeps its distance from it."""
+        video = _start(self.container)
+        if self.audio_container is None:
+            self._log_starts(video, video)
+            return video, video
+        audio = _start(self.audio_container)
+        if abs(audio - video) > SHARED_CLOCK_SECONDS:
+            logger.warning(
+                "the separate sound starts {:.1f}s from the picture, too far for "
+                + "one clock; timing each from its own start",
+                audio - video,
+            )
+            return video, audio
+        shared = min(video, audio)
+        self._log_starts(shared, shared)
+        return shared, shared
+
+    def _log_starts(self, origin: float, audio_origin: float) -> None:
+        streams: list[Stream] = [self.video_stream]
+        if self.audio_stream is not None:
+            streams.append(self.audio_stream)
+        starts = [
+            f"{s.type} {float(s.start_time * s.time_base):.3f}s"
+            for s in streams
+            if s.start_time is not None
+        ]
+        logger.info(
+            "media clock: {}; timed from {:.3f}s (sound from {:.3f}s)",
+            ", ".join(starts) or "no start times",
+            origin,
+            audio_origin,
+        )
+
+    def _origin_of(self, stream: Stream) -> float:
+        separate = self.audio_container is not None and stream.type == "audio"
+        return self._audio_origin if separate else self._origin
+
     def _on_shared_timeline(
         self, pts: int, time_base: AVRational | None, stream: Stream
     ) -> float | None:
-        """Seconds from the *container's* start, not the stream's."""
+        """Seconds from the start of the media's clock, shared by its streams."""
         if time_base is None:
             return None
-        start = stream.start_time
-        if start is None:
-            start = 0
-        return (pts - start) * float(time_base)
+        return pts * float(time_base) - self._origin_of(stream)
 
     def _packet_seconds[S: Stream](
         self, packet: Packet[S], stream: Stream | None = None
@@ -568,10 +667,9 @@ class PyAVSource:
         """Land the demuxer on the keyframe at or before `start_seconds`."""
         if self.start_seconds <= 0:
             return
-        origin = 0.0
-        if stream.start_time is not None:
-            origin = float(stream.start_time * stream.time_base)
-        container.seek(int((origin + self.start_seconds) * av.time_base))
+        container.seek(
+            int((self._origin_of(stream) + self.start_seconds) * av.time_base)
+        )
 
     def _before_start(self, seconds: float | None, slack: float = 0.0) -> bool:
         """Whether a frame or packet is part of the run-up to a seek."""

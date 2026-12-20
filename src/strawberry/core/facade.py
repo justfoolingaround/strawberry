@@ -20,7 +20,7 @@ from typing import final
 import aiohttp
 
 from strawberry.common.logs import get_logger
-from strawberry.core.media.source import PlainSource, Source, YouTubeDLPSource
+from strawberry.core.media.source import PlainSource, ResolvedSource, Resolver, Source
 from strawberry.core.media.source.constants import DEFAULT_MAX_HEIGHT
 from strawberry.core.media.source.types import MediaSource, StreamPlan
 from strawberry.core.playback import Playback
@@ -49,12 +49,17 @@ logger = get_logger("facade")
 
 
 def open_source(
-    target: str | Source, *, ytdlp: bool = False, max_height: int = DEFAULT_MAX_HEIGHT
+    target: str | Source,
+    *,
+    resolver: Resolver | None = None,
+    max_height: int = DEFAULT_MAX_HEIGHT,
 ) -> Source:
     """A `Source` for a path or URL; an existing `Source` passes through."""
     if not isinstance(target, str):
         return target
-    return YouTubeDLPSource(target, max_height) if ytdlp else PlainSource(target)
+    if resolver is None:
+        return PlainSource(target)
+    return ResolvedSource(target, resolver, max_height)
 
 
 async def _run_for(gateway: DiscordGateway, duration: float | None) -> None:
