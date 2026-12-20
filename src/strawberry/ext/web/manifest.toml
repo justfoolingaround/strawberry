@@ -1,0 +1,13 @@
+id = "web"
+name = "Web pages"
+description = "Any page with a video that yt-dlp understands."
+rank = 1000
+requires = ["yt-dlp"]
+capabilities = ["metadata", "streams", "listing", "ytdlp"]
+schemes = ["http", "https"]
+
+entry = "strawberry.ext.web.extension:WebExtension"
+
+[icon]
+path = "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16Zm-1 1v14h2V5h-2ZM5 11v2h14v-2H5Z"
+viewbox = "0 0 24 24"
