@@ -7,6 +7,7 @@
 
 - **Streams video and audio** into a voice channel or a DM call as a Go Live stream, a camera, or audio only. End-to-end encrypted (DAVE), at any quality, no Nitro needed.
 - **Plays almost anything**: local files, direct links, and whatever yt-dlp understands. H264, H265, VP8, VP9 and AV1.
+- **Subtitles** from files beside the video, inside it, or in a torrent, drawn into the picture. English is picked on its own, as in VLC or mpv; the remote switches between tracks while it plays.
 - **Web remote** (installable on a phone): queue, skip, pause, seek, pick the channel, change quality while playing, and resume where you left off after a restart. An optional **Statistics** screen (Settings > Developer tools) shows latency, frame rates, NACK/PLI, drops and buffer.
 - **Command line** for one-off streams, and a **Python library** if you want to build on it.
 - Logs that explain themselves, with tokens and IP addresses masked.
@@ -34,6 +35,8 @@ uv run strawberry-webui --media-dir ~/Videos     # the web remote
 uv run strawberry-cli "movie.mp4" --stream       # or stream straight from the terminal
 ```
 
+Torrents (magnet links and `.torrent` URLs) are optional and need Node plus the webtorrent library: `bun add -g webtorrent-cli` (or `npm i -g webtorrent-cli`). Set `STRAWBERRY_WEBTORRENT_MODULE` to the library's `index.js` if it lives somewhere unusual.
+
 `uv run strawberry-cli --help` lists every option. Settings live in `strawberry.yaml`; each is documented in [`strawberry.example.yaml`](strawberry.example.yaml) and can be overridden with `STRAWBERRY_<SECTION>__<KEY>`.
 
 ## As a library
@@ -42,10 +45,12 @@ uv run strawberry-cli "movie.mp4" --stream       # or stream straight from the t
 import asyncio
 from strawberry import Strawberry
 
+
 async def main():
     async with Strawberry(token) as client:
         voice = await client.join(channel_id)
         await voice.go_live("movie.mp4", codec="H264", duration=60)
+
 
 asyncio.run(main())
 ```
