@@ -1,0 +1,17 @@
+id = "pornhub"
+name = "PornHub"
+description = "Search and play videos from PornHub. An adult source: off until adult sources are turned on."
+rank = 20
+requires = ["yt-dlp"]
+capabilities = ["metadata", "streams", "listing", "search", "ytdlp"]
+hint = "Search PornHub"
+adult = true
+hosts = ["pornhub.com", "pornhub.org", "pornhub.net", "pornhubpremium.com"]
+pictures = ["phncdn.com"]
+referer = "https://www.pornhub.com/"
+
+entry = "strawberry.ext.pornhub.extension:PornHubExtension"
+
+[icon]
+path = "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16Zm-1 3v10h2V7h-2Z"
+viewbox = "0 0 24 24"
