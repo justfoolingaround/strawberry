@@ -95,7 +95,6 @@ class Source(ABC):
         self._lock: threading.Condition = threading.Condition()
         self._codec: VideoCodec | None = None
         self._profile: str | None = None
-        self._extra_args: tuple[str, ...] = ()
         self.start_at: Annotated[
             float, "where the next reader starts, in seconds into the media"
         ] = 0.0
@@ -233,14 +232,12 @@ class Source(ABC):
         codec: VideoCodec,
         *,
         profile: "str | None" = None,
-        extra_args: "tuple[str, ...]" = (),
         plan: "StreamPlan | None" = None,
     ) -> "Source":
         """Say how to encode."""
         self._plan = plan
         self._codec = codec
         self._profile = profile
-        self._extra_args = extra_args
         logger.debug("configured for {} (profile {}, plan {})", codec, profile, plan)
         with self._lock:
             made = self._built_with
@@ -365,7 +362,6 @@ class Source(ABC):
             container=opened.container,
             audio_container=opened.audio_container,
             audio_source=opened.audio,
-            video_extra_args=self._extra_args,
             start_seconds=self.start_at,
             buffered=self.seekable,
         )

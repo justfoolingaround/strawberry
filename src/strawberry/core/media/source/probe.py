@@ -7,11 +7,11 @@ from numbers import Rational
 from typing import Annotated, cast
 
 import av
-from av.audio.stream import AudioStream
+from av import AudioStream, VideoStream
 from av.container import InputContainer
+from av.error import FFmpegError
 from av.rational import AVRational
 from av.stream import Stream
-from av.video.stream import VideoStream
 
 from strawberry.common.models import Frozen
 from strawberry.core.media.encode.constants import DEFAULT_FRAMERATE
@@ -24,6 +24,16 @@ from strawberry.core.media.source.constants import (
 def open_container(source: str) -> InputContainer:
     """The one place `av.open` is called, so the options cannot be missed."""
     return av.open(source, container_options=dict(CONTAINER_OPTIONS))
+
+
+def container_seconds(source: str) -> float | None:
+    """How long a file or stream says it is, or None if it does not say."""
+    try:
+        with open_container(source) as container:
+            ticks = container.duration
+    except (FFmpegError, OSError):
+        return None
+    return ticks / av.time_base if ticks else None
 
 
 def as_fraction(

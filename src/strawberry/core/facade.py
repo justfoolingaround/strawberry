@@ -242,7 +242,6 @@ class VoiceSession:
         rtx: bool = False,
         preview: bytes | None = None,
         video_extension: bool = True,
-        ffmpeg_args: tuple[str, ...] = (),
         dump_rtp: bool = False,
         pause_event: threading.Event | None = None,
         repeat: bool = True,
@@ -263,9 +262,7 @@ class VoiceSession:
             _ = stack.push_async_callback(live.close)
             live.dump_rtp = dump_rtp
             live.rtx_enabled = rtx
-            _ = src.configure(
-                live.video_codec, profile=profile, extra_args=ffmpeg_args, plan=plan
-            )
+            _ = src.configure(live.video_codec, profile=profile, plan=plan)
             async with stream(
                 live, src, pause_event=pause_event, repeat=repeat, audio=audio
             ) as pb:
@@ -323,7 +320,6 @@ class VoiceSession:
         rtx: bool = False,
         preview: bytes | None = None,
         video_extension: bool = True,
-        ffmpeg_args: tuple[str, ...] = (),
         dump_rtp: bool = False,
         pause_event: threading.Event | None = None,
         duration: float | None = None,
@@ -336,7 +332,6 @@ class VoiceSession:
             rtx=rtx,
             preview=preview,
             video_extension=video_extension,
-            ffmpeg_args=ffmpeg_args,
             dump_rtp=dump_rtp,
             pause_event=pause_event,
         ):

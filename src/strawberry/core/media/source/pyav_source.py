@@ -10,18 +10,21 @@ from dataclasses import dataclass
 from typing import Annotated, NamedTuple, cast, final
 
 import av
-from av.audio.codeccontext import AudioCodecContext
-from av.audio.frame import AudioFrame
-from av.audio.resampler import AudioResampler
-from av.audio.stream import AudioStream
-from av.bitstream import BitStreamFilterContext
+from av import (
+    AudioCodecContext,
+    AudioFrame,
+    AudioResampler,
+    AudioStream,
+    BitStreamFilterContext,
+    Packet,
+    VideoCodecContext,
+    VideoFrame,
+    VideoStream,
+)
 from av.container import InputContainer
-from av.packet import Packet
 from av.rational import AVRational
 from av.stream import Stream
-from av.video.codeccontext import VideoCodecContext
-from av.video.frame import PictureType, VideoFrame
-from av.video.stream import VideoStream
+from av.video.frame import PictureType
 
 from strawberry.common.logs import context_thread, get_logger
 from strawberry.core.media.codecs.specs import VIDEO_CODECS, VideoCodec
@@ -209,7 +212,6 @@ class PyAVSource:
         container: InputContainer | None = None,
         audio_container: InputContainer | None = None,
         audio_source: str | None = None,
-        video_extra_args: tuple[str, ...] = (),
         start_seconds: float = 0.0,
         buffered: bool = False,
     ) -> None:

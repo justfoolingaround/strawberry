@@ -16,9 +16,7 @@ from collections.abc import Callable
 from typing import Literal, final
 
 import av
-from av.packet import Packet
-from av.video.codeccontext import VideoCodecContext
-from av.video.frame import VideoFrame
+from av import Packet, VideoCodecContext, VideoFrame
 
 from strawberry.common.logs import get_logger
 from strawberry.core.media.codecs.specs import VideoCodec

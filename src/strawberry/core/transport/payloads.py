@@ -1,16 +1,18 @@
 """Voice websocket opcodes and the JSON payloads that ride on them.
 
-Incoming JSON is parsed once, at the boundary (`parse_packet`), and the
-per-opcode payloads are TypedDicts that the handlers `cast` to. Nothing here
-validates field presence: a missing key raises `KeyError` in the handler,
-which the read loop logs without dropping the connection.
+Incoming JSON is parsed once, at the boundary (`parse_packet`), and each
+per-opcode payload is a TypedDict that `typed_payload` validates (pydantic). A
+bad payload raises there, and the read loop logs it without dropping the
+connection.
 """
 
 import enum
 from collections.abc import Mapping
+from functools import cache
 from typing import NotRequired, Protocol, TypedDict, cast
 
 import aiohttp
+from pydantic import TypeAdapter
 
 from strawberry.core.transport.state import CodecAdvertisement
 
@@ -86,7 +88,7 @@ class ReadyPayload(TypedDict):
     ip: str
     port: int
     modes: NotRequired[list[str]]
-    streams: NotRequired[list[ReadyStream]]
+    streams: NotRequired[list[ReadyStream] | None]
     rtc_connection_id: NotRequired[str | None]
     experiments: NotRequired[list[str] | None]
 
@@ -232,10 +234,15 @@ def payload_dict(raw: object) -> dict[str, object]:
     return cast("dict[str, object]", raw)
 
 
+@cache
+def _adapter[P](kind: type[P]) -> TypeAdapter[P]:
+    return TypeAdapter(kind)
+
+
 def typed_payload[P](kind: type[P], data: Mapping[str, object]) -> P:
-    """View a decoded `d` as the TypedDict `kind` (keys are not checked)."""
-    del kind
-    return cast("P", cast("object", data))
+    """`data` as the TypedDict `kind`, checked: a missing or mistyped field is a
+    `ValidationError` naming it, at the edge, not a `KeyError` further in."""
+    return _adapter(kind).validate_python(data)
 
 
 def media_sink_wants(

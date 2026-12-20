@@ -1,21 +1,19 @@
-"""Read the configuration: the file, then the environment, then secrets."""
+"""Read the configuration: the file, then the environment, then secrets.
+
+The reading itself is pydantic-settings'; what is ours is where the file is,
+`${NAME}` references in it, and saying what is wrong in a way a person can act on.
+"""
 
 import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import cast
+from typing import Never, cast
 
 import yaml
 from pydantic import SecretStr, ValidationError
 
-from strawberry.app.settings.constants import (
-    CONFIG_ENV,
-    DEFAULT_CONFIG_FILES,
-    ENV_NESTING,
-    ENV_PREFIX,
-    NOT_SETTINGS,
-)
+from strawberry.app.settings.constants import CONFIG_ENV, DEFAULT_CONFIG_FILES
 from strawberry.app.settings.schema import Configuration
 from strawberry.common.logs import get_logger
 from strawberry.core.signaling.gateway import InvalidToken, user_id_of
@@ -42,96 +40,43 @@ def _expand(text: str, env: Mapping[str, str]) -> str:
     return _REFERENCE.sub(value, text)
 
 
-def _as_table(node: object) -> dict[str, object] | None:
-    """A parsed mapping with its keys as text, or None if it is not one."""
-    if not isinstance(node, dict):
-        return None
-    table = cast("dict[object, object]", node)
-    return {str(key): item for key, item in table.items()}
-
-
 def _expanded(node: object, env: Mapping[str, str]) -> object:
+    """`node` with `${NAME}` and `${NAME:-fallback}` replaced in every string."""
     if isinstance(node, str):
         return _expand(node, env)
-    table = _as_table(node)
-    if table is not None:
+    if isinstance(node, dict):
+        table = cast("dict[object, object]", node)
         return {key: _expanded(item, env) for key, item in table.items()}
-    if isinstance(node, list):
-        items = cast("list[object]", node)
-        return [_expanded(item, env) for item in items]
     return node
 
 
-def _locate(explicit: Path | None, env: Mapping[str, str]) -> Path | None:
+def _read(path: Path) -> dict[str, Never]:
+    """The file's settings, with references to the environment filled in.
+
+    Typed `Never` so they can be handed on as values to validate: what is in
+    them is for `Configuration` to check, not for the type checker."""
+    try:
+        raw = cast("object", yaml.safe_load(path.read_text()))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ConfigError(f"cannot read {path}: {exc}") from None
+    table = _expanded({} if raw is None else raw, os.environ)
+    if not isinstance(table, dict):
+        raise ConfigError(f"{path} must be a mapping of settings at the top level")
+    return {
+        str(key): cast("Never", item)
+        for key, item in cast("dict[object, object]", table).items()
+    }
+
+
+def _locate(explicit: Path | None) -> Path | None:
     if explicit is not None:
         return explicit
-    named = env.get(CONFIG_ENV)
+    named = os.environ.get(CONFIG_ENV)
     if named:
         return Path(named)
     return next(
         (Path(name) for name in DEFAULT_CONFIG_FILES if Path(name).exists()), None
     )
-
-
-def _parse(text: str) -> object:
-    return cast("object", yaml.safe_load(text))
-
-
-def _read_tree(path: Path, env: Mapping[str, str]) -> dict[str, object]:
-    try:
-        raw = _parse(path.read_text())
-    except FileNotFoundError:
-        raise ConfigError(f"no config file at {path}") from None
-    except (OSError, yaml.YAMLError) as exc:
-        raise ConfigError(f"cannot read {path}: {exc}") from None
-    if raw is None:
-        return {}
-    table = _as_table(_expanded(raw, env))
-    if table is None:
-        raise ConfigError(f"{path} must be a mapping of settings at the top level")
-    return table
-
-
-def _set(tree: dict[str, object], keys: list[str], value: object) -> None:
-    here = tree
-    for key in keys[:-1]:
-        child = _as_table(here.get(key))
-        if child is None:
-            child = {}
-        here[key] = child
-        here = child
-    here[keys[-1]] = value
-
-
-def _scalar(text: str) -> object:
-    try:
-        parsed = _parse(text)
-    except yaml.YAMLError:
-        return text
-    return text if parsed is None else parsed
-
-
-def _from_environment(env: Mapping[str, str]) -> dict[str, object]:
-    """`STRAWBERRY_WEB__PORT=9000` sets `web.port`; `STRAWBERRY_TOKEN` the token."""
-    overrides: dict[str, object] = {}
-    for name, text in env.items():
-        if not name.startswith(ENV_PREFIX):
-            continue
-        key = name.removeprefix(ENV_PREFIX)
-        if key in NOT_SETTINGS or not text:
-            continue
-        path = [part.lower() for part in key.split(ENV_NESTING)]
-        value: object = text if path[-1] in ("token", "password") else _scalar(text)
-        _set(overrides, path, value)
-    return overrides
-
-
-def _merge(base: dict[str, object], top: dict[str, object]) -> dict[str, object]:
-    merged = dict(base)
-    for key, value in top.items():
-        below, above = _as_table(merged.get(key)), _as_table(value)
-        merged[key] = _merge(below, above) if below and above else value
-    return merged
 
 
 def _secret_from(path: Path, what: str) -> SecretStr:
@@ -159,18 +104,15 @@ def _problems(error: ValidationError) -> str:
     return "\n".join(lines)
 
 
-def load_configuration(
-    path: Path | None = None, *, environment: Mapping[str, str] | None = None
-) -> tuple[Configuration, Path | None]:
+def load_configuration(path: Path | None = None) -> tuple[Configuration, Path | None]:
     """The configuration and the file it came from (None: environment only).
 
     Later wins: the file, then `STRAWBERRY_*` variables."""
-    env = os.environ if environment is None else environment
-    source = _locate(path, env)
-    tree = _read_tree(source, env) if source is not None else {}
-    merged = _merge(tree, _from_environment(env))
+    source = _locate(path)
+    if source is not None and not source.is_file():
+        raise ConfigError(f"no config file at {source}")
     try:
-        configuration = Configuration.model_validate(merged)
+        configuration = Configuration(**({} if source is None else _read(source)))
     except ValidationError as exc:
         where = str(source) if source else "the environment"
         raise ConfigError(

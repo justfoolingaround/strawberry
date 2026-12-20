@@ -11,6 +11,8 @@ dependencies = [
     "websockets>=13",
     "click>=8.5.0",
     "pydantic>=2.13.5",
+    "argon2-cffi>=25.1.0",
+    "itsdangerous>=2.2.0",
 ]
 
 [project.scripts]

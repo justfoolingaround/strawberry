@@ -42,7 +42,6 @@ wire:
   video_extension: true
   rich_extension: true
   # region: rotterdam           # unset: the region Discord marks optimal
-  # ffmpeg_args: ["-profile:v", "high"]
   # payload_types: {av1: 96}
 
 voice:                          # only `strawberry-cli` uses these

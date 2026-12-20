@@ -7,30 +7,32 @@ starts working.
 """
 
 import re
-import shutil
-import subprocess
-import time
-from typing import Annotated, ClassVar, override
+import sys
+from collections.abc import Mapping
+from functools import cache
+from typing import Annotated, ClassVar, Protocol, Self, cast, override
 from urllib.parse import parse_qs, urlparse
 
+import yt_dlp
 from av.container import InputContainer
-from pydantic import (
-    BaseModel,
-    BeforeValidator,
-    Field,
-    JsonValue,
-    ValidationError,
+from pydantic import BaseModel, BeforeValidator, JsonValue, ValidationError
+from tenacity import (
+    RetryCallState,
+    Retrying,
+    retry_if_exception,
+    stop_after_attempt,
+    wait_fixed,
 )
+from yt_dlp.utils import YoutubeDLError
 
 from strawberry.common.logs import get_logger
-from strawberry.common.models import Frozen
 from strawberry.core.media.source.pyav_source import PyAVSource
 from strawberry.core.media.source.resolve.constants import (
     HIGHEST,
     PLAYLIST_LIMIT,
-    RESOLVE_TIMEOUT_SECONDS,
     URL,
 )
+from strawberry.core.media.source.resolve.listing import ListedVideo, Listing
 from strawberry.core.media.source.source import (
     NoSuchStream,
     Opened,
@@ -54,6 +56,90 @@ def format_for(max_height: int = HIGHEST) -> str:
 
 
 FORMAT = format_for(HIGHEST)
+
+
+def _worth_resolving_again(failure: BaseException) -> bool:
+    """A stream that will not open may open from a fresh resolve; none will not."""
+    return isinstance(failure, SourceUnavailable) and not isinstance(
+        failure, NoSuchStream
+    )
+
+
+class _Session(Protocol):
+    """The part of `yt_dlp.YoutubeDL` used here (the library ships no types)."""
+
+    def __enter__(self) -> Self: ...
+
+    def __exit__(self, *exc: object) -> None: ...
+
+    def extract_info(self, url: str, *, download: bool) -> object: ...
+
+
+class _Chatter:
+    """yt-dlp's own messages, kept out of the terminal and into our log."""
+
+    def debug(self, msg: str) -> None:
+        logger.trace("yt-dlp: {}", _brief(msg))
+
+    def info(self, msg: str) -> None:
+        logger.debug("yt-dlp: {}", _brief(msg))
+
+    def warning(self, msg: str) -> None:
+        logger.debug("yt-dlp warned: {}", _brief(msg))
+
+    def error(self, msg: str) -> None:
+        logger.debug("yt-dlp failed: {}", _brief(msg))
+
+
+class _ParsedOptions(Protocol):
+    @property
+    def ydl_opts(self) -> Mapping[str, object]: ...
+
+
+class _Factory(Protocol):
+    def __call__(self, params: Mapping[str, object], /) -> _Session: ...
+
+
+@cache
+def _configured() -> Mapping[str, object]:
+    """The options yt-dlp's command line would run with here.
+
+    The command line reads the user's own config (`~/.config/yt-dlp/config`:
+    which YouTube clients to use, which JavaScript runtime, cookies, a proxy) and
+    the library does not. Those settings decide whether a URL it hands out will
+    open, so they are read the same way the command line reads them.
+    """
+    saved = sys.argv
+    sys.argv = [sys.argv[0]]  # nothing of ours is a yt-dlp option
+    try:
+        parsed = cast("_ParsedOptions", yt_dlp.parse_options())
+    finally:
+        sys.argv = saved
+    return parsed.ydl_opts
+
+
+def _extract(url: str, options: Mapping[str, object]) -> object:
+    """What yt-dlp knows about `url`, or `ResolveFailed` with its own reason.
+
+    Run as the command line runs `--print`: `download=True` with `simulate`, so
+    nothing is fetched. `download=False` is a different path in yt-dlp that skips
+    checking the chosen formats, and it hands out YouTube URLs that 403 about
+    half the time.
+    """
+    configured = _configured()
+    ours = {
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "logger": _Chatter(),
+        "simulate": True,
+    }
+    factory = cast("_Factory", cast("object", yt_dlp.YoutubeDL))
+    try:
+        with factory({**configured, **ours, **options}) as session:
+            return session.extract_info(url, download=True)
+    except YoutubeDLError as exc:
+        raise ResolveFailed(_reason(str(exc))) from None
 
 
 class ResolveFailed(NoSuchStream):
@@ -82,23 +168,6 @@ def _reason(stderr: str) -> str:
                 message = tail or rest.strip()
             return message
     return stderr.strip().splitlines()[-1] if stderr.strip() else "unknown error"
-
-
-class ListedVideo(Frozen):
-    """One video of a listing: where its page is, and what it is called."""
-
-    url: str
-    title: str | None = None
-    duration: float | None = None
-
-
-class Listing(Frozen):
-    title: str | None
-    videos: tuple[ListedVideo, ...]
-    truncated: Annotated[
-        bool,
-        Field(description="the playlist had more than `limit`; these are the first"),
-    ] = False
 
 
 def _text_or_nothing(value: object) -> object:
@@ -141,6 +210,22 @@ class FlatListing(BaseModel):
     ] = None
 
 
+class Rendition(BaseModel):
+    """One file yt-dlp chose: a picture, or a sound."""
+
+    url: Text = None
+
+
+class Resolved(BaseModel):
+    """What yt-dlp answers for one video with a format selected."""
+
+    title: Text = None
+    url: Text = None
+    requested_formats: Annotated[
+        list[Rendition] | None, BeforeValidator(_list_or_nothing)
+    ] = None
+
+
 def is_playlist_url(url: str) -> bool:
     """A link that is a playlist and not a video."""
     parts = urlparse(url)
@@ -154,29 +239,16 @@ def list_videos(
     url: str, *, limit: int = PLAYLIST_LIMIT, playlist: bool = True
 ) -> Listing:
     """The videos a playlist link names, without resolving any of them."""
-    if not shutil.which("yt-dlp"):
-        raise ResolveFailed(
-            "yt-dlp is not installed or not on PATH (pip install yt-dlp)"
-        )
-    proc = subprocess.run(
-        [
-            "yt-dlp",
-            "--yes-playlist" if playlist else "--no-playlist",
-            "--flat-playlist",
-            "--dump-single-json",
-            "--no-warnings",
-            "--playlist-end",
-            str(limit + 1),
-            "--",
-            url,
-        ],
-        capture_output=True,
-        timeout=RESOLVE_TIMEOUT_SECONDS,
+    answer = _extract(
+        url,
+        {
+            "noplaylist": not playlist,
+            "extract_flat": "in_playlist",
+            "playlistend": limit + 1,
+        },
     )
-    if proc.returncode != 0:
-        raise ResolveFailed(_reason(proc.stderr.decode("utf-8", "replace")))
     try:
-        flat = FlatListing.model_validate_json(proc.stdout.decode("utf-8", "replace"))
+        flat = FlatListing.model_validate(answer)
     except ValidationError as exc:
         raise ResolveFailed("yt-dlp gave an answer that is not a listing") from exc
     if flat.entries is None:
@@ -217,73 +289,52 @@ class YouTubeDLPSource(Source):
     @staticmethod
     def invoke(query: str, max_height: int = HIGHEST) -> "dict[str, str] | None":
         """Resolve `query` to direct media URLs: {video, audio?, title?}."""
-        if not shutil.which("yt-dlp"):
-            raise ResolveFailed(
-                "yt-dlp is not installed or not on PATH (pip install yt-dlp)"
-            )
-
-        proc = subprocess.run(
-            [
-                "yt-dlp",
-                "--no-playlist",
-                "--no-warnings",
-                "--print",
-                "title",
-                "--print",
-                "urls",
-                "--format",
-                format_for(max_height),
-                "--",
-                query,
-            ],
-            capture_output=True,
-            timeout=RESOLVE_TIMEOUT_SECONDS,
-        )
-        if proc.returncode != 0:
-            raise ResolveFailed(_reason(proc.stderr.decode("utf-8", "replace")))
-
-        lines = [
-            line.strip()
-            for line in proc.stdout.decode("utf-8", "replace").splitlines()
-            if line.strip()
+        answer = _extract(query, {"noplaylist": True, "format": format_for(max_height)})
+        try:
+            resolved = Resolved.model_validate(answer)
+        except ValidationError as exc:
+            raise ResolveFailed("yt-dlp gave an answer that is not a video") from exc
+        files = resolved.requested_formats or [Rendition(url=resolved.url)]
+        urls = [
+            f.url for f in files if f.url and f.url.startswith(("http://", "https://"))
         ]
-        urls = [line for line in lines if line.startswith(("http://", "https://"))]
         if not urls:
             return None
-
         media = {"video": urls[0]}
         if len(urls) > 1:
             media["audio"] = urls[1]
-        title = next((line for line in lines if line not in urls), None)
-        if title:
-            media["title"] = title
+        if resolved.title:
+            media["title"] = resolved.title
         return media
 
     @override
     def acquire(self) -> Opened:
         """Resolve and prove it opens, retrying with a fresh resolve."""
-        last = "unknown"
-        for attempt in range(1, self.ATTEMPTS + 1):
-            try:
-                return self._acquire_once()
-            except NoSuchStream:
-                raise
-            except SourceUnavailable as exc:
-                last = str(exc)
-                if attempt < self.ATTEMPTS:
-                    logger.warning(
-                        "yt-dlp gave a stream that will not open ({}); "
-                        + "resolving again in {:.0f}s ({}/{})",
-                        last,
-                        self.RETRY_SECONDS,
-                        attempt,
-                        self.ATTEMPTS,
-                    )
-                    time.sleep(self.RETRY_SECONDS)
+        retrying = Retrying(
+            retry=retry_if_exception(_worth_resolving_again),
+            stop=stop_after_attempt(self.ATTEMPTS),
+            wait=wait_fixed(self.RETRY_SECONDS),
+            before_sleep=self._log_retry,
+            retry_error_callback=self._give_up,
+        )
+        return retrying(self._acquire_once)
 
+    def _log_retry(self, state: RetryCallState) -> None:
+        failure = state.outcome.exception() if state.outcome else None
+        logger.warning(
+            "yt-dlp gave a stream that will not open ({}); "
+            + "resolving again in {:.0f}s ({}/{})",
+            failure,
+            self.RETRY_SECONDS,
+            state.attempt_number,
+            self.ATTEMPTS,
+        )
+
+    def _give_up(self, state: RetryCallState) -> Opened:
+        failure = state.outcome.exception() if state.outcome else None
         raise SourceUnavailable(
             f"yt-dlp gave {self.ATTEMPTS} streams for {self.query!r} and none "
-            + f"would open - last error: {last}"
+            + f"would open - last error: {failure}"
         )
 
     def _acquire_once(self) -> Opened:

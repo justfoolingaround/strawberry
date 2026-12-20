@@ -8,9 +8,9 @@ itself: the cover art an audio file carries, or a frame of a video.
 import io
 
 import av
+from av import VideoStream
 from av.container import InputContainer
 from av.stream import Disposition
-from av.video.stream import VideoStream
 from PIL import Image
 
 from strawberry.app.library.constants import OPEN_TIMEOUT, QUALITY, WIDTH

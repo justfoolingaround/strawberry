@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import av
 import av.filter
-from av.video.frame import VideoFrame
+from av import VideoFrame
 
 
 class Fitter:

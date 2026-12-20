@@ -80,13 +80,6 @@ _OPTIONS = (
         + "wire.video_extension).",
     ),
     click.option(
-        "--ffmpeg-arg",
-        "ffmpeg_args",
-        multiple=True,
-        help="Extra encoder argument, repeatable. Quote each: "
-        + '--ffmpeg-arg "-profile:v 2".',
-    ),
-    click.option(
         "--preview/--no-preview",
         default=True,
         help="Upload the stream preview image (Go Live only).",

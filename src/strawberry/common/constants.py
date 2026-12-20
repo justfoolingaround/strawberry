@@ -43,8 +43,13 @@ HIDDEN_EXTRAS = frozenset({"component", "external", "fields"})
 
 IPV4_PATTERN = r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"
 
+IPV4_MAPPED_PREFIX = "::ffff:"
+
+IPV4_MAPPED_PATTERN = rf"(?<![\w:])::[fF]{{4}}:{IPV4_PATTERN}"
+
 IPV6_PATTERN = (
     r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![\w:])"
+    r"|(?<![\w:])::(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{1,4}(?![\w:])"
     r"|(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,7}:"
     r"(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?(?![\w:])"
 )

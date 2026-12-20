@@ -7,6 +7,7 @@ from http import HTTPStatus
 from typing import Annotated, cast
 
 import aiohttp
+from tenacity import AsyncRetrying, RetryError, wait_exponential
 
 from strawberry.common.logs import Log, get_logger
 from strawberry.common.net.websocket import JsonMessage, SocketReader, WebSocket
@@ -392,20 +393,26 @@ class DiscordGateway:
             self._ready_data = self.loop.create_future()
 
     async def _reconnect(self, *, resume: bool) -> None:
-        delay = RECONNECT_DELAY
-        while not self._closing:
-            url = self.resume_url if resume and self.resume_url else self._url
-            try:
-                assert self._connect is not None and url is not None
-                self.ws = await self._connect(url)
-            except Exception as exc:
-                self.logger.warning("gateway reconnect failed: {!r}; retrying", exc)
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, RECONNECT_DELAY_MAX)
-                continue
-            self.reconnects += 1
-            self._resuming = resume
+        if self._closing:
             return
+        retrying = AsyncRetrying(
+            wait=wait_exponential(multiplier=RECONNECT_DELAY, max=RECONNECT_DELAY_MAX),
+            stop=lambda _: self._closing,
+            before_sleep=lambda state: self.logger.warning(
+                "gateway reconnect failed: {!r}; retrying",
+                state.outcome.exception() if state.outcome else None,
+            ),
+        )
+        url = self.resume_url if resume and self.resume_url else self._url
+        try:
+            async for attempt in retrying:
+                with attempt:
+                    assert self._connect is not None and url is not None
+                    self.ws = await self._connect(url)
+        except RetryError:
+            return  # closing: nothing to reconnect to
+        self.reconnects += 1
+        self._resuming = resume
 
     async def _handle_message(self, message: JsonMessage) -> None:
         data = _parse_event(message.json())

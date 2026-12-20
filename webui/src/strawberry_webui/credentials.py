@@ -2,38 +2,30 @@
 
 A password that changes whenever the server restarts, or sessions that die with
 it, make a container unusable. So: the password is stored only as a salted
-scrypt hash (a generated one is shown once and persisted as a hash), and the key
+argon2 hash (a generated one is shown once and persisted as a hash), and the key
 that signs session cookies lives in the state folder, readable by the owner only.
 """
 
-import base64
-import hashlib
-import hmac
 import json
 import os
 import secrets
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import ClassVar, Literal, NamedTuple, cast
+from typing import ClassVar, Literal, cast
 
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from strawberry.app.log import get_logger
 from strawberry_webui.constants import (
     GENERATED_PASSWORD_BYTES,
     HASH_PREFIX,
-    HASH_SEPARATOR,
     PASSWORD_FILE_NAME,
     PRIVATE_DIR_MODE,
     PRIVATE_FILE_MODE,
     REVOKED_FILE_NAME,
-    SCRYPT_BLOCK_SIZE,
-    SCRYPT_COST,
-    SCRYPT_KEY_BYTES,
-    SCRYPT_MEMORY_BYTES,
-    SCRYPT_PARALLELISM,
-    SCRYPT_SALT_BYTES,
     SESSION_KEY_BYTES,
     SESSION_KEY_FILE_NAME,
 )
@@ -43,79 +35,23 @@ logger = get_logger("credentials")
 type Origin = Literal["hash", "file", "config", "stored", "generated"]
 
 
-class _Parts(NamedTuple):
-    cost: int
-    block: int
-    parallel: int
-    salt: bytes
-    key: bytes
-
-
-def _derive(password: str, salt: bytes, cost: int, block: int, parallel: int) -> bytes:
-    return hashlib.scrypt(
-        password.encode(),
-        salt=salt,
-        n=cost,
-        r=block,
-        p=parallel,
-        maxmem=SCRYPT_MEMORY_BYTES,
-        dklen=SCRYPT_KEY_BYTES,
-    )
-
-
-def _b64(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).decode().rstrip("=")
-
-
-def _unb64(text: str) -> bytes:
-    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+_HASHER = PasswordHasher()
 
 
 def hash_password(password: str) -> str:
-    """`scrypt$cost$block$parallel$salt$key`, everything needed to check it."""
-    salt = secrets.token_bytes(SCRYPT_SALT_BYTES)
-    key = _derive(password, salt, SCRYPT_COST, SCRYPT_BLOCK_SIZE, SCRYPT_PARALLELISM)
-    return HASH_SEPARATOR.join(
-        (
-            HASH_PREFIX,
-            str(SCRYPT_COST),
-            str(SCRYPT_BLOCK_SIZE),
-            str(SCRYPT_PARALLELISM),
-            _b64(salt),
-            _b64(key),
-        )
-    )
-
-
-def parse_hash(encoded: str) -> _Parts | None:
-    pieces = encoded.split(HASH_SEPARATOR)
-    if len(pieces) != 6 or pieces[0] != HASH_PREFIX:
-        return None
-    try:
-        return _Parts(
-            int(pieces[1]),
-            int(pieces[2]),
-            int(pieces[3]),
-            _unb64(pieces[4]),
-            _unb64(pieces[5]),
-        )
-    except ValueError:
-        return None
+    """An argon2id hash, with its salt and cost inside it."""
+    return _HASHER.hash(password)
 
 
 def is_hash(text: str) -> bool:
-    return parse_hash(text) is not None
+    return text.startswith(HASH_PREFIX)
 
 
 def verify_password(encoded: str, password: str) -> bool:
-    parts = parse_hash(encoded)
-    if parts is None:
-        return False
     try:
-        key = _derive(password, parts.salt, parts.cost, parts.block, parts.parallel)
-    except ValueError:
+        return _HASHER.verify(encoded, password)
+    except (VerificationError, InvalidHashError):
         return False
-    return hmac.compare_digest(key, parts.key)
 
 
 class Credential(BaseModel):
@@ -184,15 +120,15 @@ def load_session_key(state_dir: Path) -> bytes:
     """The key that signs session cookies, made on first use and then kept."""
     path = state_dir / SESSION_KEY_FILE_NAME
     try:
-        key = _unb64(path.read_text().strip())
-        if len(key) >= SESSION_KEY_BYTES:
-            return key
-    except (OSError, ValueError):
-        pass
-    key = secrets.token_bytes(SESSION_KEY_BYTES)
-    write_private(path, _b64(key) + "\n")
+        kept = path.read_text().strip()
+    except OSError:
+        kept = ""
+    if len(kept) >= SESSION_KEY_BYTES:
+        return kept.encode()
+    made = secrets.token_urlsafe(SESSION_KEY_BYTES)
+    write_private(path, made + "\n")
     logger.info("made a new session signing key in {}", path)
-    return key
+    return made.encode()
 
 
 class Revocations:
@@ -222,12 +158,13 @@ class Revocations:
     def add(self, nonce: str, expires: float) -> None:
         now = self._clock()
         self._until[nonce] = expires
-        self._until = {k: v for k, v in self._until.items() if v > now}
+        self._until = {k: v for k, v in self._until.items() if v >= now}
         if self._path is not None:
             write_private(self._path, json.dumps(self._until))
 
     def __contains__(self, nonce: str) -> bool:
-        return self._until.get(nonce, 0.0) > self._clock()
+        until = self._until.get(nonce)
+        return until is not None and until >= self._clock()
 
 
 def revocations_in(state_dir: Path) -> Revocations:

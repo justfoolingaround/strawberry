@@ -233,6 +233,8 @@ class BaseConnection:
         self.secret_key = None
         self.nonce = INITIAL_LITE_NONCE
         self._nonce_lock: threading.Lock = threading.Lock()
+        self.send_order: threading.Lock = threading.Lock()
+        self._sending_epoch: object = object()
 
         choice = (video_codec or "").strip().lower()
         self.requested_codec = None if choice in ("", "auto") else resolve_codec(choice)
@@ -416,12 +418,24 @@ class BaseConnection:
         sender = self.audio_sender if media == "audio" else self.video_sender
         sender.begin_run(run_start)
 
+    def order_next_frames(self) -> None:
+        """Frames from here are the first under a new DAVE key: a transport
+        that reorders media must deliver them in the order they were sent."""
+
+    def _note_epoch(self) -> None:
+        epoch = self._dave_epoch()
+        if epoch != self._sending_epoch:
+            self._sending_epoch = epoch
+            self.order_next_frames()
+
     def send_audio_frame(self, frame: FrameData, pts: float | None = None) -> None:
         """One Opus packet, `pts` seconds into the run."""
+        self._note_epoch()
         self.audio_sender.send(self, frame, pts)
 
     def send_video_frame(self, frame: Frame, pts: float | None = None) -> None:
         """Packetize and send one encoded video frame."""
+        self._note_epoch()
         if self.video_sender.is_keyframe(frame):
             self.keyframe = frame
             self.keyframe_epoch = self._dave_epoch()

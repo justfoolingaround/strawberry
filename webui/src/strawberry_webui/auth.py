@@ -3,8 +3,8 @@
 Deliberately small: the server fronts an account that can speak in Discord, so
 the part that matters is that it fails closed (no password configured means it
 does not start), that guessing is slow, and that a login survives a restart: the
-cookie carries its own expiry and signature, the signing key is kept in the
-state folder, and a logout is remembered there too.
+cookie carries its own expiry and signature (itsdangerous does the signing), the
+signing key is kept in the state folder, and a logout is remembered there too.
 """
 
 import hashlib
@@ -13,7 +13,9 @@ import secrets
 import time
 from collections import defaultdict
 from collections.abc import Callable
-from typing import final
+from typing import cast, final
+
+from itsdangerous import BadData, URLSafeSerializer
 
 from strawberry_webui.constants import (
     LOCKOUT_SECONDS,
@@ -21,7 +23,7 @@ from strawberry_webui.constants import (
     SESSION_KEY_BYTES,
     SESSION_NONCE_BYTES,
     SESSION_SECONDS,
-    TOKEN_VERSION,
+    SESSION_TOKEN_SALT,
 )
 from strawberry_webui.credentials import (
     Revocations,
@@ -29,8 +31,6 @@ from strawberry_webui.credentials import (
     is_hash,
     verify_password,
 )
-
-TOKEN_PARTS = 4
 
 
 @final
@@ -51,8 +51,11 @@ class Authenticator:
             raise ValueError("a password is required")
         self._hashed: str = password if is_hash(password) else hash_password(password)
         secret = key if key is not None else secrets.token_bytes(SESSION_KEY_BYTES)
-        self._signing_key: bytes = hmac.digest(
-            secret, self._hashed.encode(), hashlib.sha256
+        # bound to the password, so changing it ends every login
+        self._signer: URLSafeSerializer = URLSafeSerializer(
+            hmac.digest(secret, self._hashed.encode(), hashlib.sha256),
+            salt=SESSION_TOKEN_SALT,
+            signer_kwargs={"digest_method": hashlib.sha256},
         )
         self._revoked: Revocations = (
             revocations if revocations is not None else Revocations(None, clock)
@@ -79,27 +82,26 @@ class Authenticator:
         _ = self._failures.pop(who, None)
         return self._issue()
 
-    def _sign(self, body: str) -> str:
-        digest = hmac.digest(self._signing_key, body.encode(), hashlib.sha256)
-        return digest.hex()
-
     def _issue(self) -> str:
         expires = int(self._clock() + self.session_seconds)
-        body = f"{TOKEN_VERSION}.{expires}.{secrets.token_hex(SESSION_NONCE_BYTES)}"
-        return f"{body}.{self._sign(body)}"
+        nonce = secrets.token_hex(SESSION_NONCE_BYTES)
+        return self._signer.dumps([expires, nonce])
 
     def _read(self, token: str) -> tuple[int, str] | None:
         """(expiry, nonce) of a token that was signed by this server."""
-        pieces = token.split(".")
-        if len(pieces) != TOKEN_PARTS or pieces[0] != TOKEN_VERSION:
-            return None
-        body = ".".join(pieces[:3])
-        if not hmac.compare_digest(self._sign(body), pieces[3]):
-            return None
         try:
-            return int(pieces[1]), pieces[2]
-        except ValueError:
+            body = cast("object", self._signer.loads(token))
+        except BadData:
             return None
+        if not isinstance(body, list):
+            return None
+        fields = cast("list[object]", body)
+        if len(fields) != 2:
+            return None
+        expires, nonce = fields
+        if isinstance(expires, int) and isinstance(nonce, str):
+            return expires, nonce
+        return None
 
     def valid(self, token: str | None) -> bool:
         if not token:

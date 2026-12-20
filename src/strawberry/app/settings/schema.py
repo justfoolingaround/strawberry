@@ -5,9 +5,14 @@ is an error with a path in it and not a setting that silently does nothing.
 """
 
 from pathlib import Path
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, ClassVar, Literal, override
 
 from pydantic import ConfigDict, Field, SecretStr, field_validator
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 from strawberry.app.models import Settings
 from strawberry.app.settings.constants import (
@@ -20,6 +25,8 @@ from strawberry.app.settings.constants import (
     DEFAULT_SESSION_DAYS,
     DEFAULT_STALL_AFTER_SECONDS,
     DEFAULT_UPNEXT_SECONDS,
+    ENV_NESTING,
+    ENV_PREFIX,
     MAX_PORT,
     MAX_PREFETCH_SECONDS,
 )
@@ -32,6 +39,12 @@ class Section(Frozen):
 
 class Stream(Settings):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
+
+    @field_validator("fps", mode="before")
+    @classmethod
+    def _fps_from_text(cls, value: object) -> object:
+        """`STRAWBERRY_STREAM__FPS=30` arrives as text."""
+        return int(value) if isinstance(value, str) and value.isdigit() else value
 
 
 class Web(Section):
@@ -125,9 +138,6 @@ class Wire(Section):
     region: Annotated[
         str | None, Field(description="a voice region; unset is Discord's optimal")
     ] = None
-    ffmpeg_args: Annotated[
-        tuple[str, ...], Field(description="extra encoder arguments")
-    ] = ()
     payload_types: dict[str, int] = Field(
         default_factory=dict, description="override a codec's payload type"
     )
@@ -149,7 +159,31 @@ class Logging(Section):
     ] = False
 
 
-class Configuration(Section):
+class Configuration(BaseSettings):
+    """The settings, read from a file and `STRAWBERRY_*` variables (`__` nests:
+    `STRAWBERRY_WEB__PORT` is `web.port`); the variables win."""
+
+    model_config: ClassVar[SettingsConfigDict] = SettingsConfigDict(
+        frozen=True,
+        extra="forbid",
+        env_prefix=ENV_PREFIX,
+        env_nested_delimiter=ENV_NESTING,
+        env_ignore_empty=True,
+    )
+
+    @classmethod
+    @override
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """The environment first, then what the file gave (as init values)."""
+        return (env_settings, init_settings)
+
     token: Annotated[
         SecretStr | None,
         Field(description="the Discord user token; or set STRAWBERRY_TOKEN"),

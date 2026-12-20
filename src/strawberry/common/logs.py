@@ -31,6 +31,8 @@ from strawberry.common.constants import (
     EXTERNAL_MINIMUM_LEVEL,
     FILE_FORMAT,
     HIDDEN_EXTRAS,
+    IPV4_MAPPED_PATTERN,
+    IPV4_MAPPED_PREFIX,
     IPV4_PATTERN,
     IPV6_PATTERN,
     LEVELS_BY_VERBOSITY,
@@ -53,7 +55,7 @@ if TYPE_CHECKING:
 type Log = Logger
 
 _TOKEN = re.compile("|".join(TOKEN_PATTERNS))
-_ADDRESS = re.compile(f"{IPV4_PATTERN}|{IPV6_PATTERN}")
+_ADDRESS = re.compile(f"{IPV4_MAPPED_PATTERN}|{IPV4_PATTERN}|{IPV6_PATTERN}")
 _SALT = secrets.token_bytes(ADDRESS_SALT_BYTES)
 _show_addresses = False
 
@@ -124,9 +126,12 @@ def configure_logging(settings: LogSettings) -> None:
 
 
 def _address_tag(match: re.Match[str]) -> str:
-    address = match.group(0)
+    written = match.group(0)
+    address = written
+    if address.lower().startswith(IPV4_MAPPED_PREFIX):
+        address = address[len(IPV4_MAPPED_PREFIX) :]
     if address in UNMASKED_ADDRESSES or address.startswith("127."):
-        return address
+        return written
     digest = hashlib.sha256(_SALT + address.encode()).hexdigest()
     return f"[ip {digest[: ADDRESS_TAG_BYTES * 2]}]"
 

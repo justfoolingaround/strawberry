@@ -1,5 +1,10 @@
-"""Where a track's frames go: DAVE encryption, then the connection."""
+"""Where a track's frames go: DAVE encryption, then the connection.
 
+Encrypting and submitting are one step under `send_order`: DAVE numbers a
+frame when it is encrypted, so two threads must not interleave the two.
+"""
+
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import Protocol, final, override
@@ -40,6 +45,7 @@ class SendConnection(Protocol):
     def video_ssrc(self) -> int: ...
 
     video_frame_interval: float
+    send_order: threading.Lock
 
     def snapshot(self) -> ConnectionSnapshot: ...
 
@@ -86,12 +92,13 @@ class AccessUnitSink(MediaSink[list[bytes]]):
     @override
     def send(self, payload: list[bytes], pts: float) -> None:
         self.conn.note_encoded_frame("video")
-        encrypted = self.conn.dave_manager.encrypt_frame(
-            davey.MediaType.video,
-            self.conn.video_codec.davey_codec,
-            AccessUnit(tuple(payload)).to_annex_b(),
-        )
-        self.conn.send_video_frame(AccessUnit.from_annex_b(encrypted), pts)
+        with self.conn.send_order:
+            encrypted = self.conn.dave_manager.encrypt_frame(
+                davey.MediaType.video,
+                self.conn.video_codec.davey_codec,
+                AccessUnit(tuple(payload)).to_annex_b(),
+            )
+            self.conn.send_video_frame(AccessUnit.from_annex_b(encrypted), pts)
 
 
 @final
@@ -101,10 +108,11 @@ class FrameSink(MediaSink[bytes]):
     @override
     def send(self, payload: bytes, pts: float) -> None:
         self.conn.note_encoded_frame("video")
-        encrypted = self.conn.dave_manager.encrypt_frame(
-            davey.MediaType.video, self.conn.video_codec.davey_codec, payload
-        )
-        self.conn.send_video_frame(FrameData(encrypted, plain=payload), pts)
+        with self.conn.send_order:
+            encrypted = self.conn.dave_manager.encrypt_frame(
+                davey.MediaType.video, self.conn.video_codec.davey_codec, payload
+            )
+            self.conn.send_video_frame(FrameData(encrypted, plain=payload), pts)
 
 
 @final
@@ -114,7 +122,8 @@ class AudioSink(MediaSink[bytes]):
     @override
     def send(self, payload: bytes, pts: float) -> None:
         self.conn.note_encoded_frame("audio")
-        encrypted = self.conn.dave_manager.encrypt_frame(
-            davey.MediaType.audio, davey.Codec.opus, payload
-        )
-        self.conn.send_audio_frame(FrameData(encrypted), pts)
+        with self.conn.send_order:
+            encrypted = self.conn.dave_manager.encrypt_frame(
+                davey.MediaType.audio, davey.Codec.opus, payload
+            )
+            self.conn.send_audio_frame(FrameData(encrypted), pts)

@@ -12,16 +12,20 @@ dependencies = [
     # In-process video encode/decode. Optional at runtime: the ffmpeg source
     # is the fallback and --no-pyav forces it, so a build without av still
     # works. It is ~1.8x the ffmpeg CLI's encode throughput at 1080p.
-    "av>=13.0.0",
+    "av>=19.0.2,<19.1",
     "click>=8.5.0",
     "davey>=0.1.6",
     "loguru>=0.8.0",
     "pillow>=13.0.0",
+    "psutil>=7.2.2",
     "pydantic>=2.13.5",
+    "pydantic-settings>=2.16.4",
     "pynacl>=1.5.0",
     "pyyaml>=6.0.5",
     "skia-python>=144.1",
+    "tenacity>=9.2.1",
     "uvloop>=0.23.0",
+    "yt-dlp[curl-cffi,default]>=2026.12.18.232715.dev0",
 ]
 
 [tool.uv.workspace]
@@ -38,16 +42,20 @@ target-version = "py312"
 select = ["E", "W", "F", "I", "UP", "B", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
-"workspace/tests/*" = ["E501", "E402", "RUF012", "RUF059"]
+"tests/*" = ["E501", "E402", "RUF012", "RUF059"]
 
 [tool.pytest.ini_options]
 # the gateway and streamer tests are `async def`; without this pytest reports
 # them as failures instead of running them
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 # four workers, a test file to a worker: the end-to-end tests encode video, and
 # more workers than that starve each other of CPU and time out
 addopts = "-n 4 --dist loadfile"
+testpaths = ["tests"]
 markers = ["real_time: waits on real time, so media time must not be sped up"]
+timeout = 120
+
 
 [tool.basedpyright]
 include = ["src", "webui/src", "cli/src"]
@@ -70,12 +78,21 @@ strawberry-cli = { workspace = true }
 apps = ["strawberry-webui", "strawberry-cli"]
 dev = [
     "basedpyright>=1.40.2",
+    "coverage>=7.18.0",
     "cryptography>=51.0.1",
     "httpx>=0.29.0",
+    "hypothesis>=6.177.1",
     "import-linter>=2.18",
+    "mutmut>=3.10.0",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "pytest-randomly>=5.1.0",
+    "pytest-timeout>=2.4.0",
     "pytest-xdist>=3.9.0",
     "ruff",
+    "syrupy>=7.0.4",
+    "time-machine>=3.6.0",
     "types-pyyaml>=6.0.12.20261217",
+    "vulture>=2.16",
 ]

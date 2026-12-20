@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator
 from typing import final
 
 import av
-from av.video.frame import VideoFrame
+from av import VideoFrame
 
 from strawberry.common.logs import get_logger
 from strawberry.core.media.codecs.specs import VideoCodec
@@ -114,10 +114,8 @@ class SlateSource:
         codec: VideoCodec,
         *,
         profile: str | None = None,
-        extra_args: tuple[str, ...] = (),
         plan: StreamPlan | None = None,
     ) -> "SlateSource":
-        _ = extra_args
         self._codec = codec
         self.profile = profile
         if plan is not None:

@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Protocol
 
-from av.packet import Packet
+from av import Packet
 from av.stream import Stream
 
 from strawberry.core.media.frames import Timed, VideoPayload
@@ -79,7 +79,6 @@ class MediaSource(Protocol):
         codec: VideoCodec,
         *,
         profile: str | None = None,
-        extra_args: tuple[str, ...] = (),
         plan: StreamPlan | None = None,
     ) -> object: ...
     def seek(self, seconds: float) -> float: ...

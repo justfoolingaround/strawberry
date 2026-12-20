@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from typing import Annotated, Literal
 
 import skia
-from av.video.frame import VideoFrame
+from av import VideoFrame
 from PIL import ImageFont
 
 from strawberry.app.screens.constants import (

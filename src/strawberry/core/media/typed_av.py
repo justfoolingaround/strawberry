@@ -2,10 +2,7 @@
 
 from typing import Protocol, cast
 
-from av.audio.codeccontext import AudioCodecContext
-from av.audio.frame import AudioFrame
-from av.video.codeccontext import VideoCodecContext
-from av.video.frame import VideoFrame
+from av import AudioCodecContext, AudioFrame, VideoCodecContext, VideoFrame
 from PIL import Image
 
 from strawberry.core.media.source.types import Decoder, Encoder

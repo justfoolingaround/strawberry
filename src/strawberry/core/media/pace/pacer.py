@@ -14,7 +14,14 @@ from strawberry.core.media.pace.constants import MIN_SLEEP
 
 @final
 class Pacer:
-    """Paces video at `interval` seconds per packet; everything else is immediate."""
+    """Paces video at `interval` seconds per packet; everything else is immediate.
+
+    One exception keeps DAVE's nonces in order. A receiver accepts frames
+    that arrive a little out of order, but only after its first frame: if
+    that is a later nonce, every earlier one is rejected. So after `arm_order`
+    (and at the start) audio queues behind the video already submitted, until
+    that video has gone out; from then on audio is immediate again.
+    """
 
     loop: asyncio.AbstractEventLoop
     interval: float
@@ -36,6 +43,7 @@ class Pacer:
         self._transmit = transmit
         self._queue: deque[tuple[float, bytes]] = deque()
         self._next_at = 0.0
+        self._ordered = True
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
@@ -55,8 +63,23 @@ class Pacer:
         """Queue a packet for sending. Safe from any thread."""
         _ = self.loop.call_soon_threadsafe(self._enqueue, packet, media)
 
+    def arm_order(self) -> None:
+        """The next frames are the first under a new key: send in submit order.
+
+        Safe from any thread; it takes effect in order with the packets."""
+        _ = self.loop.call_soon_threadsafe(self._arm)
+
+    def _arm(self) -> None:
+        self._ordered = True
+
     def _enqueue(self, packet: bytes, media: Media | None) -> None:
+        if media == "audio" and self._ordered and self._queue:
+            self._queue.append((self.loop.time(), packet))
+            self._wake.set()
+            return
         if media != "video":
+            if media == "audio":
+                self._ordered = False
             self._transmit(packet)
             return
         now = self.loop.time()
@@ -80,3 +103,5 @@ class Pacer:
                 await asyncio.sleep(delay)
             _ = self._queue.popleft()
             self._transmit(packet)
+            if not self._queue:
+                self._ordered = False

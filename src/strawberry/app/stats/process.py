@@ -1,30 +1,30 @@
 """What this process costs: CPU, memory, threads, and how late the loop runs."""
 
 import asyncio
-import os
 import threading
 import time
 from collections.abc import Callable
-from pathlib import Path
+from typing import cast
+
+import psutil
 
 from strawberry.app.stats.constants import (
     BYTES_PER_MEGABYTE,
     LAG_INTERVAL_SECONDS,
     MILLISECONDS,
-    PAGE_SIZE_FALLBACK,
     PERCENT,
-    STATM_PATH,
 )
 from strawberry.app.stats.models import ProcessOut
+
+_SELF = psutil.Process()
 
 
 def _resident_megabytes() -> float | None:
     try:
-        pages = int(Path(STATM_PATH).read_text().split()[1])
-    except (OSError, IndexError, ValueError):
+        resident = int(cast("int", _SELF.memory_info().rss))
+        return resident / BYTES_PER_MEGABYTE
+    except psutil.Error:
         return None
-    page = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else PAGE_SIZE_FALLBACK
-    return pages * page / BYTES_PER_MEGABYTE
 
 
 class LoopLag:

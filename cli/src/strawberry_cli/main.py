@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 import faulthandler
 import io
-import shlex
 from pathlib import Path
 
 import click
@@ -24,12 +23,6 @@ from strawberry_cli.options import command_options
 logger = get_logger("cli")
 
 
-def split_ffmpeg_args(values: tuple[str, ...]) -> tuple[str, ...]:
-    """Each --ffmpeg-arg is quoted on the command line (it starts with a dash),
-    so unpack it here rather than making callers repeat the option."""
-    return tuple(piece for value in values for piece in shlex.split(value))
-
-
 def parse_payload_types(overrides: tuple[str, ...]) -> dict[str, int]:
     found: dict[str, int] = {}
     for override in overrides:
@@ -47,7 +40,6 @@ def effective_wire(
     rtx: bool | None,
     video_extension: bool | None,
     region: str | None,
-    ffmpeg_args: tuple[str, ...],
     payload_types: tuple[str, ...],
     no_rich_extension: bool,
 ) -> Wire:
@@ -57,7 +49,6 @@ def effective_wire(
         "video_extension": video_extension,
         "region": region,
         "rich_extension": False if no_rich_extension else None,
-        "ffmpeg_args": split_ffmpeg_args(ffmpeg_args) or None,
     }
     update: dict[str, object] = {k: v for k, v in chosen.items() if v is not None}
     if payload_types:
@@ -96,7 +87,6 @@ def build_request(
             "ytdlp": use_ytdlp,
             "rtx": wire.rtx,
             "video_extension": wire.video_extension,
-            "ffmpeg_args": wire.ffmpeg_args,
             "preview": preview,
             "dump_rtp": dump_rtp,
             "channel_id": channel,
@@ -122,7 +112,6 @@ def main(
     profile: str | None,
     codec: str | None,
     video_extension: bool | None,
-    ffmpeg_args: tuple[str, ...],
     preview: bool,
     dump_rtp: bool,
     payload_types: tuple[str, ...],
@@ -154,7 +143,6 @@ def main(
         rtx=rtx,
         video_extension=video_extension,
         region=region,
-        ffmpeg_args=ffmpeg_args,
         payload_types=payload_types,
         no_rich_extension=no_rich_rtp_extension,
     )

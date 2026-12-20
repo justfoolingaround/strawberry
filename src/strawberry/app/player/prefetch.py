@@ -39,6 +39,13 @@ class Prefetch:
             max_height=self._max_height(),
         )
 
+    def ready(self, item_id: str) -> bool:
+        """The item is already opened and waiting for its turn."""
+        if self._ahead is None or self._ahead[0] != item_id:
+            return False
+        task = self._ahead[1]
+        return task.done() and not task.cancelled() and task.exception() is None
+
     def opening(self) -> "asyncio.Task[Source] | None":
         """The source being opened ahead, if one is."""
         return self._ahead[1] if self._ahead is not None else None

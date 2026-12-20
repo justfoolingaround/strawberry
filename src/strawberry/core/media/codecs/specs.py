@@ -34,35 +34,8 @@ class NalSpec:
 
 
 @dataclass(frozen=True)
-class WireSpec:
-    """A codec as Discord and RTP see it."""
-
-    name: str
-    payload_type: int
-    rtx_payload_type: int
-    priority: int
-    davey_codec: "davey.Codec"
-    nal: "NalSpec | None"
-
-
-@dataclass(frozen=True)
-class EncoderSpec:
-    """A codec as ffmpeg encodes it."""
-
-    encoder: str
-    encoder_args: tuple[str, ...]
-    container: str
-    bitrate_args: tuple[str, ...]
-    quality: "dict[str, str]"
-    profiles: "dict[str, dict[str, str]]"
-    default_profile: str
-    keyint: int
-    variants: "dict[str, tuple[str, tuple[str, ...]]]"
-
-
-@dataclass(frozen=True)
 class VideoCodec:
-    """One video codec: its wire spec and encoder spec, flattened."""
+    """One video codec: how it travels (payload types, NAL layout) and is encoded."""
 
     name: str
     payload_type: int
@@ -71,7 +44,6 @@ class VideoCodec:
     encoder_args: tuple[str, ...]
     davey_codec: "davey.Codec"
     nal: "NalSpec | None" = None
-    container: str = "h264"
     priority: int = 1000
     bitrate_args: tuple[str, ...] = ("-b:v", "-maxrate", "-bufsize")
     quality: "dict[str, str]" = field(default_factory=dict)
@@ -80,42 +52,6 @@ class VideoCodec:
         "balanced"
     )
     keyint: int = 60
-    variants: "dict[str, tuple[str, tuple[str, ...]]]" = field(default_factory=dict)
-
-    @property
-    def wire(self) -> "WireSpec":
-        """What negotiation and RTP need: independent of how frames are encoded."""
-        return WireSpec(
-            self.name,
-            self.payload_type,
-            self.rtx_payload_type,
-            self.priority,
-            self.davey_codec,
-            self.nal,
-        )
-
-    @property
-    def encoding(self) -> "EncoderSpec":
-        """What ffmpeg needs: independent of how frames travel."""
-        return EncoderSpec(
-            self.encoder,
-            self.encoder_args,
-            self.container,
-            self.bitrate_args,
-            self.quality,
-            self.profiles,
-            self.default_profile,
-            self.keyint,
-            self.variants,
-        )
-
-    def encoder_for(self, profile: str) -> "tuple[str, tuple[str, ...]]":
-        if profile in ("", "software"):
-            return self.encoder, self.encoder_args
-        try:
-            return self.variants[profile]
-        except KeyError:
-            raise ValueError(f"{self.name} has no {profile} encoder") from None
 
 
 VIDEO_CODECS: dict[str, VideoCodec] = {
@@ -128,8 +64,6 @@ VIDEO_CODECS: dict[str, VideoCodec] = {
         encoder_args=(
             "-profile:v",
             "baseline",
-            "-bsf:v",
-            "h264_metadata=aud=insert",
             "-pix_fmt",
             "yuv420p",
             "-bf",
@@ -144,7 +78,6 @@ VIDEO_CODECS: dict[str, VideoCodec] = {
             "zerolatency",
         ),
         davey_codec=davey.Codec.h264,
-        container="h264",
         quality={
             "b": "0",
             "crf": "23",
@@ -167,25 +100,6 @@ VIDEO_CODECS: dict[str, VideoCodec] = {
             parameter_set_types=frozenset({7, 8}),
             keyframe_types=frozenset({5}),
         ),
-        variants={
-            "nvenc": (
-                "h264_nvenc",
-                (
-                    "-profile:v",
-                    "baseline",
-                    "-aud",
-                    "1",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-preset",
-                    "p4",
-                    "-spatial-aq",
-                    "0",
-                    "-temporal-aq",
-                    "0",
-                ),
-            ),
-        },
     ),
     "H265": VideoCodec(
         name="H265",
@@ -194,8 +108,6 @@ VIDEO_CODECS: dict[str, VideoCodec] = {
         priority=2000,
         encoder="libx265",
         encoder_args=(
-            "-bsf:v",
-            "hevc_metadata=aud=insert",
             "-pix_fmt",
             "yuv420p",
             "-bf",
@@ -214,7 +126,6 @@ VIDEO_CODECS: dict[str, VideoCodec] = {
             "fast": {"preset": "ultrafast", "crf": "30"},
         },
         davey_codec=davey.Codec.h265,
-        container="hevc",
         nal=NalSpec(
             shift=1,
             mask=0x3F,
@@ -224,25 +135,6 @@ VIDEO_CODECS: dict[str, VideoCodec] = {
             parameter_set_types=frozenset({32, 33, 34}),
             keyframe_types=frozenset(range(16, 22)),
         ),
-        variants={
-            "nvenc": (
-                "hevc_nvenc",
-                (
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-aud",
-                    "1",
-                    "-preset",
-                    "p4",
-                    "-spatial-aq",
-                    "0",
-                    "-temporal-aq",
-                    "0",
-                    "-tag:v",
-                    "hvc1",
-                ),
-            ),
-        },
     ),
     "VP8": VideoCodec(
         name="VP8",
@@ -270,7 +162,6 @@ VIDEO_CODECS: dict[str, VideoCodec] = {
             "fast": {"b": "{bitrate_bps}", "crf": "40", "cpu-used": "16"},
         },
         davey_codec=davey.Codec.vp8,
-        container="ivf",
         quality={
             "b": "0",
             "cq-level": "30",
@@ -312,7 +203,6 @@ VIDEO_CODECS: dict[str, VideoCodec] = {
             "fast": {"cpu-used": "8", "crf": "36"},
         },
         davey_codec=davey.Codec.vp9,
-        container="ivf",
         quality={
             "b": "0",
             "cq-level": "30",
@@ -352,7 +242,6 @@ VIDEO_CODECS: dict[str, VideoCodec] = {
             "fast": {"preset": "12", "crf": "42"},
         },
         davey_codec=davey.Codec.av1,
-        container="ivf",
         nal=None,
     ),
 }
@@ -398,10 +287,8 @@ def codec_for_davey(codec: "davey.Codec") -> VideoCodec:
 __all__ = [
     "OPUS_PAYLOAD_TYPE",
     "VIDEO_CODECS",
-    "EncoderSpec",
     "NalSpec",
     "VideoCodec",
-    "WireSpec",
     "codec_for_davey",
     "nal_type",
     "register_codec",

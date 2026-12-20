@@ -72,6 +72,7 @@ from strawberry.app.screens.status import (
 from strawberry.app.session.channels import Channels
 from strawberry.app.settings.schema import Tuning, Wire
 from strawberry.app.stats.collect import StatsCollector
+from strawberry.app.stats.health import Health, HealthWatch
 from strawberry.app.stats.models import StatsOut
 from strawberry.common.logs import context, get_logger
 from strawberry.core.media.codecs.specs import VIDEO_CODECS
@@ -176,6 +177,7 @@ class Controller:
         self._trail: StateTrail = StateTrail()
         self._reviews: set[Review] = set()
         self._closed: Annotated[bool, "close() was called: the loops stop"] = False
+        self._health: HealthWatch = HealthWatch(self._clock)
         self._stats: StatsCollector = StatsCollector()
         self._stalls: int = 0
         self._rev = 0
@@ -204,6 +206,7 @@ class Controller:
                 _ = task.cancel()
         await self._cancel_runner()
         await self._stages.close()
+        await self._intake.close()
         for task in (self._ticker, self._supervisor):
             if task is not None:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -281,6 +284,26 @@ class Controller:
             preview=self._stages.stage is not None
             and self._stages.stage.playback.preview is not None
             and self._stages.stage.playback.preview.supported,
+            up_next_ready=self._up_next_ready(),
+            health=self._stream_health(playback),
+        )
+
+    def _up_next_ready(self) -> bool | None:
+        upcoming = self.playlist.peek()
+        return None if upcoming is None else self._ahead.ready(upcoming.item.id)
+
+    def _stream_health(self, playback: Playback | None) -> Health | None:
+        if playback is None or self._status not in ("playing", "paused"):
+            self._health.forget()
+            return None
+        measured = playback.stats()
+        beat = measured.connection.heartbeat if measured.connection else None
+        return self._health.read(
+            ready=self._ready.is_set(),
+            buffering=playback.stalled,
+            drops=measured.dropped_video + measured.slips,
+            heartbeat_ms=beat.last_ms if beat else None,
+            missed_heartbeats=(beat.sent - beat.acked) if beat else 0,
         )
 
     def _buffer_reading(self, playback: Playback) -> Buffering | None:
@@ -666,10 +689,12 @@ class Controller:
                 await self._enqueue_playlist(url, request)
                 return self.state()
             if entry.ytdlp and not entry.titled:
-                entry = await self._intake.named(entry)
+                entry = await self._intake.quick_name(entry)
         else:
             assert request.file is not None
-            entry = self._intake.file(request.file, request.title)
+            entry = await self._intake.measured(
+                self._intake.file(request.file, request.title)
+            )
         self.playlist.add(entry, front=request.play_next)
         self._notice(
             "success",
@@ -680,7 +705,27 @@ class Controller:
         )
         self._publish()
         self._kick()
+        if entry.ytdlp and not entry.titled:
+            self._background(self._learn_name(entry))
         return self.state()
+
+    async def _learn_name(self, entry: Entry) -> None:
+        """Queue first, name later: a link is added at once under its address and
+        takes its title and length when yt-dlp has read the page."""
+        learned = await self._intake.named(entry)
+        if not learned.titled:
+            return
+        item = learned.item
+        if not self.playlist.describe(item.id, item.title, item.duration):
+            current = self._current
+            if current is None or current.id != item.id or self._entry is None:
+                return
+            if self._entry.titled:
+                return
+            self._current = current.model_copy(
+                update={"title": item.title, "duration": item.duration}
+            )
+        self._publish()
 
     async def _enqueue_playlist(self, url: str, request: EnqueueRequest) -> None:
         entries, listing = await self._intake.playlist_pages(url)

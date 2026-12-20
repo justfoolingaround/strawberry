@@ -86,9 +86,9 @@ class VP9Packetizer(VpxPacketizer):
     def is_inter_frame(frame: bytes) -> bool:
         """frame_type from the VP9 uncompressed header."""
         first = frame[0]
-        if ((first >> 4) & 0b11) < 3:
-            return bool((first >> 2) & 1)
-        return bool((frame[1] >> 6) & 1)
+        profile = ((first >> 4) & 1) << 1 | ((first >> 5) & 1)
+        # profile 3 has a reserved bit ahead of show_existing_frame and frame_type
+        return bool((first >> (1 if profile == 3 else 2)) & 1)
 
     @override
     def with_descriptors(self, frame: FrameData, slices: list[bytes]) -> list[bytes]:

@@ -43,7 +43,6 @@ async def play_once(token: str, request: StreamRequest) -> None:
                 rtx=request.rtx,
                 preview=_preview_image() if request.preview else None,
                 video_extension=request.video_extension,
-                ffmpeg_args=request.ffmpeg_args,
                 dump_rtp=request.dump_rtp,
             )
         elif request.mode == "camera":

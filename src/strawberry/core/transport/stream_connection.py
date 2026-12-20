@@ -13,6 +13,11 @@ from typing import Annotated, Unpack, cast, override
 
 import aiohttp
 import davey
+from tenacity import (
+    AsyncRetrying,
+    RetryError,
+    wait_fixed,
+)
 
 from strawberry.common.logs import Log, get_logger
 from strawberry.common.net.websocket import SocketReader
@@ -392,31 +397,36 @@ class StreamConnection(BaseConnection):
         self._ws_ready.clear()
         if self.heartbeat_task is not None:
             _ = self.heartbeat_task.cancel()
-        for attempt in range(1, RESUME_ATTEMPTS + 1):
-            if self._closed:
-                return False
-            try:
-                self.ws = await self._reconnect()
-                await self.ws.send_json(
-                    {
-                        "op": VoiceOpCodes.RESUME,
-                        "d": {**self._resume_info, "seq_ack": self.ws_sequence},
-                    }
-                )
-            except Exception as exc:
-                self.logger.warning(
-                    "voice resume attempt {}/{} failed: {!r}",
-                    attempt,
-                    RESUME_ATTEMPTS,
-                    exc,
-                )
-                await asyncio.sleep(RESUME_DELAY)
-                continue
-            self.resumes += 1
-            self._ws_ready.set()
-            self.logger.info("voice websocket reopened, resuming (attempt {})", attempt)
-            return True
-        return False
+        if self._closed:
+            return False
+        retrying = AsyncRetrying(
+            stop=lambda state: self._closed or state.attempt_number >= RESUME_ATTEMPTS,
+            wait=wait_fixed(RESUME_DELAY),
+            before_sleep=lambda state: self.logger.warning(
+                "voice resume attempt {}/{} failed: {!r}",
+                state.attempt_number,
+                RESUME_ATTEMPTS,
+                state.outcome.exception() if state.outcome else None,
+            ),
+        )
+        tries = 0
+        try:
+            async for attempt in retrying:
+                with attempt:
+                    self.ws = await self._reconnect()
+                    await self.ws.send_json(
+                        {
+                            "op": VoiceOpCodes.RESUME,
+                            "d": {**self._resume_info, "seq_ack": self.ws_sequence},
+                        }
+                    )
+                tries = attempt.retry_state.attempt_number
+        except RetryError:
+            return False
+        self.resumes += 1
+        self._ws_ready.set()
+        self.logger.info("voice websocket reopened, resuming (attempt {})", tries)
+        return True
 
     async def _on_message(self, msg: WireMessage) -> None:
         try:
@@ -707,6 +717,10 @@ class StreamConnection(BaseConnection):
             return
 
         self.pacer.submit(packet, media)
+
+    @override
+    def order_next_frames(self) -> None:
+        self.pacer.arm_order()
 
     def set_video_bitrate(self, bitrate: int) -> None:
         """Derive the packet interval from the video bitrate we encode at."""

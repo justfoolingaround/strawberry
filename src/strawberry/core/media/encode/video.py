@@ -7,8 +7,8 @@ import os
 from typing import cast
 
 import av
+from av import VideoCodecContext
 from av.rational import AVRational
-from av.video.codeccontext import VideoCodecContext
 
 from strawberry.core.media.codecs.specs import VideoCodec
 from strawberry.core.media.containers.annexb import split_annex_b

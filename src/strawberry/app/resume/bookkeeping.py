@@ -138,6 +138,7 @@ class Bookkeeping:
                 title=p.title,
                 kind="file" if p.kind == "file" else "url",
                 detail=p.detail,
+                source=p.detail,
                 channel=(
                     f"{p.guild_name} · {p.channel_name}"
                     if p.guild_name and p.channel_name

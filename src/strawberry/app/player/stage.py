@@ -106,7 +106,6 @@ class StageManager:
                     codec=settings.codec,
                     rtx=self._wire.rtx,
                     video_extension=self._wire.video_extension,
-                    ffmpeg_args=self._wire.ffmpeg_args,
                     repeat=False,
                     audio=True,
                     plan=plan,

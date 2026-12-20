@@ -45,10 +45,13 @@ class Playlist:
     def peek(self) -> Entry | None:
         return self._entries[0] if self._entries else None
 
-    def retitle(self, item_id: str, title: str) -> bool:
+    def describe(self, item_id: str, title: str, duration: float | None) -> bool:
+        """Give a queued item the name and length its page turned out to have."""
         for index, entry in enumerate(self._entries):
             if entry.item.id == item_id and not entry.titled:
-                item = entry.item.model_copy(update={"title": title})
+                item = entry.item.model_copy(
+                    update={"title": title, "duration": duration}
+                )
                 self._entries[index] = entry.model_copy(
                     update={"item": item, "titled": True}
                 )

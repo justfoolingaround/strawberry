@@ -27,6 +27,12 @@ class Item(BaseModel):
         str,
         Field(description="what to show under the title: the relative path or the URL"),
     ]
+    duration: Annotated[
+        float | None,
+        Field(
+            description="seconds, when known: files when queued, links when looked up"
+        ),
+    ] = None
 
 
 class Channel(BaseModel):
@@ -97,6 +103,13 @@ class PlayedOut(BaseModel):
     title: str
     kind: Literal["file", "url"]
     detail: str
+    source: Annotated[
+        str,
+        Field(
+            description="what to queue it again from: the link, or the path in the "
+            + "media folder; empty when it cannot be queued again"
+        ),
+    ] = ""
     channel: str | None
     started_at: float
     seconds: float | None
@@ -157,6 +170,14 @@ class State(BaseModel):
         bool,
         Field(description="the stream can be watched from the browser"),
     ] = False
+    up_next_ready: Annotated[
+        bool | None,
+        Field(description="the next item is already opened; null with nothing queued"),
+    ] = None
+    health: Annotated[
+        Literal["smooth", "catching_up", "poor"] | None,
+        Field(description="how the stream is holding up; null when not streaming"),
+    ] = None
 
 
 class ChannelOut(BaseModel):

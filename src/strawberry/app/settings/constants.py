@@ -8,8 +8,6 @@ ENV_PREFIX = "STRAWBERRY_"
 
 ENV_NESTING = "__"
 
-NOT_SETTINGS = frozenset({"CONFIG"})
-
 DEFAULT_CONFIG_FILES = ("strawberry.yaml", "strawberry.yml")
 
 DEFAULT_HOST = "127.0.0.1"
