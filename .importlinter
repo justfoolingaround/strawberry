@@ -1,16 +1,18 @@
 [importlinter]
 root_packages =
     strawberry
+    strawberry.ext
     strawberry_webui
     strawberry_cli
 include_external_packages = False
 
 [importlinter:contract:direction]
-name = ui -> app -> core -> common
+name = ui -> app -> ext -> core -> common
 type = layers
 layers =
     strawberry_webui | strawberry_cli
     strawberry.app
+    strawberry.ext.api : strawberry.ext.registry : strawberry.ext.youtube : strawberry.ext.twitch : strawberry.ext.yt_dlp : strawberry.ext.web : strawberry.ext.webtorrent
     strawberry.core
     strawberry.common
 
@@ -21,17 +23,21 @@ source_modules =
     strawberry.common
 forbidden_modules =
     strawberry.core
+    strawberry.ext.api
+    strawberry.ext.registry
     strawberry.app
     strawberry_webui
     strawberry_cli
 
 [importlinter:contract:ui-talks-to-app]
-name = the user interfaces reach core only through app
+name = the user interfaces reach core and extensions only through app
 type = forbidden
 source_modules =
     strawberry_webui
     strawberry_cli
 forbidden_modules =
     strawberry.core
+    strawberry.ext.api
+    strawberry.ext.registry
     strawberry.common
 allow_indirect_imports = True
