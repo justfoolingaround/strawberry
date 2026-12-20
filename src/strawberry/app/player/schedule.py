@@ -50,9 +50,7 @@ def earliest(*delays: float | None) -> float | None:
 
 
 class Review:
-    """Calls `review` soon after a nudge and again when the delay it returned
-    runs out. `review` returns that delay, or None when only an event can
-    change anything."""
+    """Calls `review` soon after a nudge, and again when its returned delay runs out."""
 
     def __init__(
         self, loop: asyncio.AbstractEventLoop, review: Callable[[], float | None]

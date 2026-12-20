@@ -46,7 +46,7 @@ def saved_item(entry: Entry, title: str | None = None) -> SavedItem:
         kind=entry.item.kind,
         detail=entry.item.detail,
         target=entry.target,
-        ytdlp=entry.ytdlp,
+        resolve=entry.resolve,
         titled=entry.titled,
     )
 
@@ -61,6 +61,9 @@ class Bookkeeping:
         self._ledger = ledger
         self._snapshot = snapshot
         self._write_handle: asyncio.TimerHandle | None = None
+        self.incognito: Annotated[
+            bool, "nothing watched is written: no plays, and a session with no queue"
+        ] = False
         self.resumable: Annotated[
             Resumable | None,
             "the last session, when it could be picked up and is not yet",
@@ -112,14 +115,15 @@ class Bookkeeping:
             return
         playing = (
             saved_item(snapshot.playing, snapshot.playing_title)
-            if snapshot.playing is not None
+            if snapshot.playing is not None and not self.incognito
             else None
         )
+        waiting = [] if self.incognito else snapshot.waiting
         try:
             self._ledger.snapshot(
                 playing,
                 snapshot.position if playing else 0.0,
-                [saved_item(entry) for entry in snapshot.waiting],
+                [saved_item(entry) for entry in waiting],
                 SavedPlayer(
                     settings=snapshot.settings_json,
                     floor=snapshot.quality_floor,
@@ -128,6 +132,13 @@ class Bookkeeping:
             )
         except Exception:
             logger.exception("could not record the session")
+
+    def forget(self, kind: str, detail: str) -> int:
+        """Remove one thing from the history; how many plays went."""
+        return 0 if self._ledger is None else self._ledger.forget(kind, detail)
+
+    def forget_all(self) -> int:
+        return 0 if self._ledger is None else self._ledger.forget_all()
 
     def history(self, limit: int) -> list[PlayedOut]:
         """What was played lately, newest first."""
@@ -152,7 +163,7 @@ class Bookkeeping:
         ]
 
     def play_started(self, entry: Entry, channel: SavedChannel | None) -> int | None:
-        if self._ledger is None:
+        if self._ledger is None or self.incognito:
             return None
         try:
             return self._ledger.play_started(saved_item(entry), channel)

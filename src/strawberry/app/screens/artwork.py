@@ -84,4 +84,4 @@ class Artwork:
 def file_to_take_it_from(entry: Entry) -> str | None:
     """A file's path. A resolved link's address is not kept once it is
     playing, so those have none."""
-    return None if entry.ytdlp else entry.target
+    return None if entry.resolve else entry.target

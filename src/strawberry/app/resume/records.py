@@ -32,7 +32,7 @@ class SavedItem(Frozen):
     kind: str
     detail: str
     target: str
-    ytdlp: bool
+    resolve: bool
     titled: bool
 
 

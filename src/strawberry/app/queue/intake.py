@@ -9,8 +9,6 @@ from http import HTTPStatus
 from typing import final
 from urllib.parse import urlparse
 
-import aiohttp
-
 from strawberry.app.errors import CommandError
 from strawberry.app.library.files import MediaFolder, OutsideMediaRoot
 from strawberry.app.models import Item
@@ -18,65 +16,59 @@ from strawberry.app.queue.constants import (
     DIRECT_SUFFIXES,
     NETWORK_SCHEMES,
     QUICK_NAME_SECONDS,
-    QUICK_PLAYLIST_SECONDS,
-    QUICK_REQUEST_SECONDS,
     TITLE_LOOKUP_SECONDS,
 )
 from strawberry.app.queue.playlist import Entry, Playlist
-from strawberry.core.media.source import (
-    SourceUnavailable,
-    container_seconds,
-    is_playlist_url,
-    list_videos,
-)
-from strawberry.core.media.source.resolve.innertube import (
-    InnerTube,
-    playlist_id_of,
-    video_id_of,
-)
-from strawberry.core.media.source.resolve.listing import Listing
+from strawberry.core.media.source import container_seconds
+from strawberry.core.media.source.resolve.constants import PLAYLIST_LIMIT
+from strawberry.ext.api import ExtensionError, Listing, MediaInfo
+from strawberry.ext.registry import Extensions
 
 
 @final
 class Intake:
-    def __init__(self, playlist: Playlist, media: MediaFolder | None) -> None:
+    def __init__(
+        self, playlist: Playlist, media: MediaFolder | None, extensions: Extensions
+    ) -> None:
         self._playlist = playlist
         self._media = media
-        self._session: aiohttp.ClientSession | None = None
+        self._extensions = extensions
 
-    def _quick(self) -> InnerTube:
-        """YouTube's quick route, over one session kept until `close`."""
-        if self._session is None:
-            self._session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=QUICK_REQUEST_SECONDS)
-            )
-        return InnerTube(self._session)
-
-    async def close(self) -> None:
-        if self._session is not None:
-            await self._session.close()
-            self._session = None
-
-    @staticmethod
-    def is_playlist(entry: Entry, url: str, asked_for_playlist: bool) -> bool:
-        return entry.ytdlp and (asked_for_playlist or is_playlist_url(url))
+    async def is_playlist(
+        self, entry: Entry, url: str, asked_for_playlist: bool
+    ) -> bool:
+        """The link names several things, and the person wants them all (they
+        said so, or it can only mean that)."""
+        if not entry.resolve:
+            return False
+        return asked_for_playlist or await self._extensions.multiple(url)
 
     def link(self, url: str, title: str | None) -> Entry:
         parsed = urlparse(url)
-        if parsed.scheme not in NETWORK_SCHEMES or not parsed.netloc:
+        owner = self._extensions.blocked(url)
+        if owner is not None:
+            raise CommandError(
+                f"{owner.name} is an adult source, and adult sources are turned off",
+                HTTPStatus.FORBIDDEN,
+            )
+        webpage = parsed.scheme in NETWORK_SCHEMES and bool(parsed.netloc)
+        if not webpage and self._extensions.claim(url) is None:
             raise CommandError(
                 "only http and https URLs can be played",
                 HTTPStatus.UNPROCESSABLE_ENTITY,
             )
-        opens_directly = parsed.path.lower().endswith(DIRECT_SUFFIXES)
+        opens_directly = webpage and parsed.path.lower().endswith(DIRECT_SUFFIXES)
+        claimed = self._extensions.claim(url)
         item = Item(
             id=self._playlist.new_id(),
-            title=title or parsed.path.rsplit("/", 1)[-1] or parsed.netloc,
+            title=title or parsed.path.rsplit("/", 1)[-1] or parsed.netloc or url,
             kind="url",
             detail=url,
+            site=claimed.name if claimed is not None else None,
+            adult=claimed.adult if claimed is not None else False,
         )
         return Entry(
-            item=item, target=url, ytdlp=not opens_directly, titled=bool(title)
+            item=item, target=url, resolve=not opens_directly, titled=bool(title)
         )
 
     def file(self, relative: str, title: str | None) -> Entry:
@@ -92,7 +84,7 @@ class Intake:
             kind="file",
             detail=self._media.relative(path),
         )
-        return Entry(item=item, target=str(path), ytdlp=False, titled=bool(title))
+        return Entry(item=item, target=str(path), resolve=False, titled=bool(title))
 
     async def measured(self, entry: Entry) -> Entry:
         """A file's length, read from the file."""
@@ -102,71 +94,67 @@ class Intake:
         item = entry.item.model_copy(update={"duration": seconds})
         return entry.model_copy(update={"item": item})
 
-    async def quick_name(self, entry: Entry) -> Entry:
-        """A YouTube link's title and length from the quick route, if it answers
-        at once; any other link, or no answer, comes back as it was."""
-        video_id = video_id_of(entry.target)
-        if video_id is None:
-            return entry
+    async def _facts(
+        self, entry: Entry, seconds: float, *, quick: bool = False
+    ) -> MediaInfo | None:
+        ask = self._extensions.peek if quick else self._extensions.metadata
         try:
-            facts = await asyncio.wait_for(
-                self._quick().video(video_id), QUICK_NAME_SECONDS
-            )
-        except (TimeoutError, aiohttp.ClientError):
-            return entry
-        if facts is None:
+            return await asyncio.wait_for(ask(entry.target), seconds)
+        except TimeoutError:
+            return None
+
+    @staticmethod
+    def _described(entry: Entry, facts: MediaInfo | None) -> Entry:
+        if facts is None or not facts.title:
             return entry
         item = entry.item.model_copy(
-            update={"title": facts.title, "duration": facts.duration}
+            update={
+                "title": facts.title,
+                "duration": facts.duration,
+                "channel": facts.channel,
+            }
         )
         return entry.model_copy(update={"item": item, "titled": True})
 
-    async def named(self, entry: Entry) -> Entry:
-        """What a pasted page is called and how long it runs, if it will say."""
-        try:
-            listing = await asyncio.wait_for(
-                asyncio.to_thread(list_videos, entry.target, limit=1, playlist=False),
-                TITLE_LOOKUP_SECONDS,
-            )
-        except (TimeoutError, SourceUnavailable, OSError):
+    @staticmethod
+    def with_duration(entry: Entry, duration: float | None) -> Entry:
+        """An entry given the length its listing already knew."""
+        if duration is None:
             return entry
-        video = listing.videos[0] if listing.videos else None
-        title = video.title if video else None
-        if not title or video is None:
-            return entry
-        return Entry(
-            item=entry.item.model_copy(
-                update={"title": title, "duration": video.duration}
-            ),
-            target=entry.target,
-            ytdlp=entry.ytdlp,
-            titled=True,
+        item = entry.item.model_copy(update={"duration": duration})
+        return entry.model_copy(update={"item": item})
+
+    async def quick_name(self, entry: Entry) -> Entry:
+        """A link's title and length if its extension answers at once; no answer
+        comes back as it was."""
+        return self._described(
+            entry, await self._facts(entry, QUICK_NAME_SECONDS, quick=True)
         )
 
-    async def _quick_listing(self, url: str) -> Listing | None:
-        playlist_id = playlist_id_of(url)
-        if playlist_id is None:
-            return None
-        try:
-            return await asyncio.wait_for(
-                self._quick().playlist(playlist_id), QUICK_PLAYLIST_SECONDS
-            )
-        except (TimeoutError, aiohttp.ClientError):
-            return None
+    async def named(self, entry: Entry) -> Entry:
+        """What a pasted page is called and how long it runs, if it will say."""
+        return self._described(entry, await self._facts(entry, TITLE_LOOKUP_SECONDS))
 
-    async def playlist_pages(self, url: str) -> tuple[list[Entry], Listing]:
-        """List a playlist and make an entry per video, by page."""
+    async def listing(self, url: str) -> Listing:
+        """What a link that names several things holds."""
         try:
-            listing = await self._quick_listing(url)
-            if listing is None:
-                listing = await asyncio.to_thread(list_videos, url)
-        except SourceUnavailable as exc:
+            found = await self._extensions.listing(url, limit=PLAYLIST_LIMIT)
+        except ExtensionError as exc:
             raise CommandError(str(exc), HTTPStatus.UNPROCESSABLE_ENTITY) from exc
         except Exception as exc:
             raise CommandError(
-                f"could not read the playlist: {exc}", HTTPStatus.BAD_GATEWAY
+                f"could not read the link: {exc}", HTTPStatus.BAD_GATEWAY
             ) from exc
-        entries = [
+        if found is None or not found.videos:
+            raise CommandError(
+                "the link has nothing that can be played",
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+            )
+        return found
+
+    def entries_of(self, listing: Listing) -> list[Entry]:
+        """A queue entry for each thing a listing holds."""
+        return [
             Entry(
                 item=Item(
                     id=self._playlist.new_id(),
@@ -176,14 +164,13 @@ class Intake:
                     duration=video.duration,
                 ),
                 target=video.url,
-                ytdlp=True,
+                resolve=True,
                 titled=bool(video.title),
             )
             for video in listing.videos
         ]
-        if not entries:
-            raise CommandError(
-                "the playlist has no videos that can be played",
-                HTTPStatus.UNPROCESSABLE_ENTITY,
-            )
-        return entries, listing
+
+    async def playlist_pages(self, url: str) -> tuple[list[Entry], Listing]:
+        """List a link's contents and make an entry for each."""
+        found = await self.listing(url)
+        return self.entries_of(found), found

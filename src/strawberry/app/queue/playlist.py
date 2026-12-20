@@ -12,10 +12,14 @@ class Entry(Frozen):
 
     item: Item
     target: str
-    ytdlp: bool
+    resolve: bool
     titled: Annotated[
         bool, "whether the title came from the person: if not, the source may name it"
     ] = False
+
+    @property
+    def auto(self) -> bool:
+        return self.item.auto
 
 
 @final
@@ -36,7 +40,13 @@ class Playlist:
     def items(self) -> list[Item]:
         return [entry.item for entry in self._entries]
 
+    def _drop_guesses(self) -> None:
+        """Anything added replaces autoplay's guess of what is next: there is at
+        most one guess, and never one in front of what a person chose."""
+        self._entries = [e for e in self._entries if not e.auto]
+
     def add(self, entry: Entry, *, front: bool = False) -> None:
+        self._drop_guesses()
         if front:
             self._entries.insert(0, entry)
         else:
@@ -59,6 +69,7 @@ class Playlist:
         return False
 
     def add_many(self, entries: list[Entry], *, front: bool = False) -> None:
+        self._drop_guesses()
         if front:
             self._entries[0:0] = entries
         else:

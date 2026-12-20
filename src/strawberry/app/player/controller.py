@@ -24,13 +24,17 @@ from strawberry.app.models import (
     BufferingOut,
     Channel,
     Directory,
+    EnqueueManyRequest,
     EnqueueRequest,
     Item,
+    ListingEntry,
+    ListingOut,
     PlayedOut,
     Settings,
     SettingsUpdate,
     State,
     Status,
+    SubtitleChoice,
 )
 from strawberry.app.player.commands import async_command, command
 from strawberry.app.player.constants import (
@@ -56,6 +60,7 @@ from strawberry.app.quality.plan import (
     settings_plan,
     stage_key,
 )
+from strawberry.app.queue.autoplay import Autoplay
 from strawberry.app.queue.intake import Intake
 from strawberry.app.queue.playlist import Entry, Playlist
 from strawberry.app.resume.bookkeeping import Bookkeeping, PlayerSnapshot
@@ -74,7 +79,8 @@ from strawberry.app.settings.schema import Tuning, Wire
 from strawberry.app.stats.collect import StatsCollector
 from strawberry.app.stats.health import Health, HealthWatch
 from strawberry.app.stats.models import StatsOut
-from strawberry.common.logs import context, get_logger
+from strawberry.app.subtitles import CurrentSubtitles, SubtitleUnavailable
+from strawberry.common.logs import context, get_logger, hidden, playing, set_private
 from strawberry.core.media.codecs.specs import VIDEO_CODECS
 from strawberry.core.media.source import (
     Source,
@@ -84,6 +90,7 @@ from strawberry.core.media.source import (
 from strawberry.core.playback import Playback
 from strawberry.core.signaling.constants import CLOSE_CODE_MEANINGS, FATAL_CLOSE_CODES
 from strawberry.core.signaling.gateway import GatewayClosed
+from strawberry.ext.registry import Extensions, load_extensions
 
 logger = get_logger("webui.controller")
 
@@ -113,7 +120,11 @@ class Controller:
         settings: Settings | None = None,
         tuning: Tuning | None = None,
         wire: Wire | None = None,
+        extensions: Extensions | None = None,
     ) -> None:
+        self.extensions: Extensions = (
+            extensions if extensions is not None else load_extensions()
+        )
         self.tuning: Tuning = tuning if tuning is not None else Tuning()
         self._wire: Wire = wire if wire is not None else Wire()
         self._factory = client_factory
@@ -125,13 +136,21 @@ class Controller:
             set[str], "items to hold paused as they start: that is how they were left"
         ] = set()
         self._book = Bookkeeping(ledger, self._snapshot)
+        if ledger is not None:
+            self.extensions.keep_settings_in(ledger)
         self._entry_start = 0.0
         self.media: MediaFolder | None = media
         self._clock = clock
+        self._address: str | None = None
 
         self.playlist = Playlist()
-        self._intake = Intake(self.playlist, media)
+        self._intake = Intake(self.playlist, media, self.extensions)
+        self._autoplay = Autoplay(self.extensions, self._intake)
+        self._subtitles = CurrentSubtitles(
+            lambda: self._publish(), self._redraw_buffered
+        )
         self.settings = settings.model_copy() if settings is not None else Settings()
+        self.extensions.adult = self.settings.adult != "off"
         self._client: Strawberry | None = None
         self._voice: VoiceSession | None = None
         self._channel: Channel | None = None
@@ -151,7 +170,7 @@ class Controller:
             wire=self._wire,
         )
         self._tasks: set[asyncio.Task[None]] = set()
-        self._ahead = Prefetch(lambda: max_height(self.settings))
+        self._ahead = Prefetch(lambda: max_height(self.settings), self.extensions)
         self._floor: Annotated[
             tuple[int, int, int] | None,
             "what 'auto' resolution has grown to; reset on leaving or a new choice",
@@ -206,7 +225,7 @@ class Controller:
                 _ = task.cancel()
         await self._cancel_runner()
         await self._stages.close()
-        await self._intake.close()
+        await self.extensions.close()
         for task in (self._ticker, self._supervisor):
             if task is not None:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -285,8 +304,20 @@ class Controller:
             and self._stages.stage.playback.preview is not None
             and self._stages.stage.playback.preview.supported,
             up_next_ready=self._up_next_ready(),
+            subtitles=self._subtitles.view(),
             health=self._stream_health(playback),
+            behind_live=self._behind_live(playback, position),
         )
+
+    def _behind_live(self, playback: Playback | None, position: float) -> float | None:
+        """How far behind its broadcaster a live stream is, when it says."""
+        address = self._address
+        if playback is None or playback.seekable or not playback.started:
+            return None
+        if address is None:
+            return None
+        captured = self.extensions.captured_at(address, position)
+        return None if captured is None else max(0.0, self._clock() - captured)
 
     def _up_next_ready(self) -> bool | None:
         upcoming = self.playlist.peek()
@@ -453,6 +484,26 @@ class Controller:
             paused=self._paused,
         )
 
+    @command
+    def forget_play(self, kind: str, detail: str) -> int:
+        """Take one thing out of the history, every time it was played."""
+        return self._book.forget(kind, detail)
+
+    @command
+    def clear_history(self) -> int:
+        return self._book.forget_all()
+
+    def _allow_adult(self, mode: str) -> None:
+        self.extensions.adult = mode != "off"
+        logger.info("adult sources {}", "off" if mode == "off" else f"on ({mode})")
+
+    def _go_incognito(self, on: bool) -> None:
+        """Start or stop leaving no trace: the log, the history and the saved queue."""
+        set_private(on)
+        self._book.incognito = on
+        logger.info("incognito {}", "on" if on else "off")
+        self._book.write_now()
+
     def history(self, limit: int = 50) -> list[PlayedOut]:
         return self._book.history(limit)
 
@@ -508,6 +559,9 @@ class Controller:
         if saved.player is not None:
             try:
                 self.settings = Settings.model_validate_json(saved.player.settings)
+                set_private(self.settings.incognito)
+                self.extensions.adult = self.settings.adult != "off"
+                self._book.incognito = self.settings.incognito
             except ValueError:
                 logger.warning("the saved settings are not usable; keeping these")
         _ = await self.join(saved.channel.channel_id, saved.channel.guild_id)
@@ -522,7 +576,7 @@ class Controller:
                 detail=item.detail,
             )
             return Entry(
-                item=shown, target=item.target, ytdlp=item.ytdlp, titled=item.titled
+                item=shown, target=item.target, resolve=item.resolve, titled=item.titled
             )
 
         waiting = len(self.playlist) > 0
@@ -628,7 +682,31 @@ class Controller:
             keep_open=(
                 before.keep_open if update.keep_open is None else update.keep_open
             ),
+            autoplay=(before.autoplay if update.autoplay is None else update.autoplay),
+            adult=update.adult or before.adult,
+            incognito=(
+                before.incognito if update.incognito is None else update.incognito
+            ),
+            subtitles=update.subtitles or before.subtitles,
+            subtitle_languages=(
+                before.subtitle_languages
+                if update.subtitle_languages is None
+                else update.subtitle_languages
+            ),
         )
+        if (self.settings.subtitles, self.settings.subtitle_languages) != (
+            before.subtitles,
+            before.subtitle_languages,
+        ):
+            self._subtitles.settings_changed(self.settings)
+        if self.settings.adult != before.adult:
+            self._allow_adult(self.settings.adult)
+        if self.settings.incognito != before.incognito:
+            self._go_incognito(self.settings.incognito)
+        if self.settings.autoplay != before.autoplay:
+            logger.info("autoplay {}", "on" if self.settings.autoplay else "off")
+            if self._entry is not None:
+                self._line_up_next(self._entry)
         if (settings_plan(self.settings), stage_key(self.settings)) != (
             settings_plan(before),
             stage_key(before),
@@ -643,6 +721,43 @@ class Controller:
             self._background(self._close_stage_and_publish())
         self._publish()
         return self.state()
+
+    @command
+    def set_subtitles(self, choice: SubtitleChoice) -> State:
+        """Show a track of the item playing; "auto" and "off" are also kept as the
+        default for the items after it."""
+        try:
+            self._subtitles.choose(
+                self._entry.item.id if self._entry is not None else None, choice.track
+            )
+        except SubtitleUnavailable as exc:
+            raise CommandError(str(exc), HTTPStatus.CONFLICT) from None
+        if choice.track in ("auto", "off") and choice.track != self.settings.subtitles:
+            self.settings = self.settings.model_copy(update={"subtitles": choice.track})
+        self._publish()
+        return self.state()
+
+    def _redraw_buffered(self) -> None:
+        """The subtitles on screen changed: frames already made have the old ones."""
+        playback = self._playback
+        if playback is not None and playback.refresh() is not None:
+            logger.info("subtitles changed: making the picture again from here")
+
+    def _line_up_next(self, entry: Entry) -> None:
+        """If autoplay is on and nothing is queued, ask what follows `entry`."""
+        if not self.settings.autoplay or len(self.playlist):
+            return
+        self._background(self._queue_follow_up(entry))
+
+    async def _queue_follow_up(self, entry: Entry) -> None:
+        with context(item=entry.item.title, item_id=entry.item.id):
+            found = await self._autoplay.after(entry)
+            # Someone may have queued something, or turned autoplay off, while
+            # the source was being asked.
+            if found is None or len(self.playlist) or not self.settings.autoplay:
+                return
+            self.playlist.add(found)
+            self._publish()
 
     def _background(self, work: Coroutine[object, object, None]) -> None:
         """Run `work` with nobody awaiting it, keeping it from being collected."""
@@ -685,10 +800,10 @@ class Controller:
         if request.url is not None:
             url = request.url.strip()
             entry = self._intake.link(url, request.title)
-            if self._intake.is_playlist(entry, url, request.playlist):
+            if await self._intake.is_playlist(entry, url, request.playlist):
                 await self._enqueue_playlist(url, request)
                 return self.state()
-            if entry.ytdlp and not entry.titled:
+            if entry.resolve and not entry.titled:
                 entry = await self._intake.quick_name(entry)
         else:
             assert request.file is not None
@@ -705,8 +820,47 @@ class Controller:
         )
         self._publish()
         self._kick()
-        if entry.ytdlp and not entry.titled:
+        if entry.resolve and not entry.titled:
             self._background(self._learn_name(entry))
+        return self.state()
+
+    async def listing(self, url: str) -> ListingOut:
+        """What a link holds, for the person to choose from; one thing is said so."""
+        url = url.strip()
+        entry = self._intake.link(url, None)
+        if not await self._intake.is_playlist(entry, url, False):
+            return ListingOut(multiple=False)
+        found = await self._intake.listing(url)
+        return ListingOut(
+            multiple=True,
+            title=found.title,
+            truncated=found.truncated,
+            entries=[
+                ListingEntry(url=v.url, title=v.title, duration=v.duration)
+                for v in found.videos
+            ],
+        )
+
+    @async_command
+    async def enqueue_many(self, request: EnqueueManyRequest) -> State:
+        """Queue what was picked from a listing, in order, as one notice."""
+        entries = [
+            self._intake.with_duration(
+                self._intake.link(chosen.url.strip(), chosen.title), chosen.duration
+            )
+            for chosen in request.items
+        ]
+        self.playlist.add_many(entries, front=request.play_next)
+        count = len(entries)
+        self._notice(
+            "success",
+            request.title or entries[0].item.title,
+            kind="playlist",
+            title=f"Added {count} item{'s' if count != 1 else ''} to the queue",
+            count=count,
+        )
+        self._publish()
+        self._kick()
         return self.state()
 
     async def _learn_name(self, entry: Entry) -> None:
@@ -798,6 +952,15 @@ class Controller:
         return self.state()
 
     @async_command
+    async def to_live_edge(self) -> State:
+        """Rejoin a live stream at its newest moment."""
+        playback = self._require_playback()
+        if playback.seekable:
+            raise CommandError("only a live stream has a live edge")
+        self._interrupt_current("live_edge")
+        return self.state()
+
+    @async_command
     async def skip(self) -> State:
         if self._runner is None:
             raise CommandError("nothing is playing")
@@ -869,7 +1032,7 @@ class Controller:
                 self._entry_start = start
                 if entry is None or self._voice is None:
                     break
-                with context(
+                with playing(
                     item=entry.item.title,
                     item_id=entry.item.id,
                     channel=self._channel.channel_id if self._channel else "-",
@@ -928,6 +1091,9 @@ class Controller:
         source = await self._open_item(entry)
         if source is None:
             return None
+        self._address = source.opened.video
+        self._line_up_next(entry)
+        await self._subtitles.attach(entry, source, self.settings)
         if not entry.titled and source.title:
             self._current = entry.item.model_copy(update={"title": source.title})
         if self._video_mode():
@@ -948,10 +1114,12 @@ class Controller:
                 reason = await self._play_audio(voice, source, ended, entry)
             else:
                 reason = await self._play_on_stage(stage, source, ended, entry, start)
-            logger.info("{}: {}", entry.item.title, reason)
+            logger.info("{}: {}", hidden(entry.item.title), reason)
             how = REASONS.get(reason, reason)
             if reason == "restage":
                 return self._last_position
+            if reason == "live_edge":
+                return 0.0
         except asyncio.CancelledError:
             how = "stopped"
             raise
@@ -962,7 +1130,9 @@ class Controller:
             self._play_ended(play, how)
             self._interrupt = None
             self._playback = None
+            self._address = None
             self._current = self._entry = None
+            self._subtitles.detach()
             source.discard()
             if stage is not None and self._stages.stage is stage:
                 self._back_to_slate(stage)
@@ -1028,6 +1198,8 @@ class Controller:
         return True
 
     def _back_to_slate(self, stage: Stage) -> None:
+        if stage.playback.controls.paused:
+            stage.playback.resume()
         self._slate_kind, self._slate_detail = "idle", ""
         stage.art.show(self._slate_message())
         stage.playback.play_source(stage.slate)
@@ -1288,8 +1460,8 @@ class _StageUnavailable(Exception):
 
 
 def _opening_phase(entry: Entry) -> str:
-    if entry.ytdlp:
-        return "Resolving the link with yt-dlp..."
+    if entry.resolve:
+        return "Looking the link up..."
     if entry.item.kind == "file":
         return "Opening the file..."
     return "Opening the link..."

@@ -6,7 +6,9 @@ contract, so they live apart from the controller that fills them in.
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue
+
+from strawberry.ext.api import Icon
 
 Mode = Literal["go_live", "camera", "audio"]
 Status = Literal["idle", "connecting", "playing", "paused", "error"]
@@ -33,6 +35,23 @@ class Item(BaseModel):
             description="seconds, when known: files when queued, links when looked up"
         ),
     ] = None
+    auto: Annotated[
+        bool,
+        Field(
+            description="queued by autoplay, not by a person: it gives way to theirs"
+        ),
+    ] = False
+    channel: Annotated[
+        str | None,
+        Field(description="who made it (a channel, an uploader), once looked up"),
+    ] = None
+    site: Annotated[
+        str | None,
+        Field(description="the name of the place it is from, like 'YouTube'"),
+    ] = None
+    adult: Annotated[
+        bool, Field(description="from an adult source: thumbnails may be blurred")
+    ] = False
 
 
 class Channel(BaseModel):
@@ -55,6 +74,56 @@ class Settings(BaseModel):
         bool,
         Field(description="keep the stream open"),
     ] = True
+    adult: Annotated[
+        Literal["off", "blur", "show"],
+        Field(
+            description=(
+                "adult sources: 'off' hides them everywhere and refuses their links,"
+                + " 'blur' blurs their thumbnails, 'show' does not"
+            )
+        ),
+    ] = "off"
+    incognito: Annotated[
+        bool,
+        Field(
+            description=(
+                "leave no trace on this machine: nothing goes in the history,"
+                + " the saved session holds no queue, and titles stay out of the log"
+            )
+        ),
+    ] = False
+    autoplay: Annotated[
+        bool,
+        Field(
+            description=(
+                "when the queue runs out, play what the source offers next"
+                + " (the next episode, YouTube's up next)"
+            )
+        ),
+    ] = False
+    subtitles: Annotated[
+        Literal["auto", "off"],
+        Field(
+            description=(
+                "'auto' shows the track in the first of `subtitle_languages`"
+                + " that the item has; 'off' shows none"
+            )
+        ),
+    ] = "auto"
+    subtitle_languages: Annotated[
+        list[str],
+        Field(description="languages shown automatically, best first"),
+    ] = ["en"]
+
+
+class ExtensionSettingsChange(BaseModel):
+    values: Annotated[
+        dict[str, JsonValue],
+        Field(
+            description="the fields to set; one left out keeps its value (a secret "
+            + "too), and null clears a secret"
+        ),
+    ]
 
 
 class SettingsUpdate(BaseModel):
@@ -64,6 +133,11 @@ class SettingsUpdate(BaseModel):
     resolution: Resolution | None = None
     fps: FrameRate | None = None
     keep_open: bool | None = None
+    adult: Literal["off", "blur", "show"] | None = None
+    incognito: bool | None = None
+    autoplay: bool | None = None
+    subtitles: Literal["auto", "off"] | None = None
+    subtitle_languages: list[str] | None = None
 
 
 class BufferingOut(BaseModel):
@@ -97,6 +171,15 @@ class ResumeOut(BaseModel):
     position: float = 0.0
 
 
+class ForgetPlay(BaseModel):
+    kind: Literal["file", "url"]
+    detail: Annotated[str, Field(description="the `detail` of the row to forget")]
+
+
+class Forgotten(BaseModel):
+    removed: Annotated[int, Field(description="plays taken out of the history")]
+
+
 class PlayedOut(BaseModel):
     """One row of the report of what was played."""
 
@@ -119,6 +202,31 @@ class PlayedOut(BaseModel):
             description="finished, skipped, stopped, failed, reopened or interrupted"
         ),
     ]
+
+
+class SubtitleTrackOut(BaseModel):
+    """One subtitle track on offer for the item playing."""
+
+    id: str
+    label: str
+    language: Annotated[str | None, Field(description="ISO code, e.g. en or pt-br")]
+    forced: bool
+    default: bool
+
+
+class SubtitlesOut(BaseModel):
+    """What can be shown for the item playing, and what is."""
+
+    tracks: list[SubtitleTrackOut]
+    selected: Annotated[str | None, Field(description="the id of the track on screen")]
+    mode: Annotated[
+        str, Field(description="'auto', 'off' or the id of the track asked for")
+    ]
+    loading: Annotated[bool, Field(description="the chosen track is still being read")]
+
+
+class SubtitleChoice(BaseModel):
+    track: Annotated[str, Field(description="'auto', 'off' or a track id")]
 
 
 class State(BaseModel):
@@ -160,6 +268,10 @@ class State(BaseModel):
         ResumeOut | None,
         Field(description="set when not in a channel but the last session could be"),
     ] = None
+    subtitles: Annotated[
+        SubtitlesOut | None,
+        Field(description="set while something is playing"),
+    ] = None
     queue: list[Item]
     error: str | None = None
     live: Annotated[
@@ -177,6 +289,13 @@ class State(BaseModel):
     health: Annotated[
         Literal["smooth", "catching_up", "poor"] | None,
         Field(description="how the stream is holding up; null when not streaming"),
+    ] = None
+    behind_live: Annotated[
+        float | None,
+        Field(
+            description="seconds between when the broadcaster captured what is "
+            + "being sent and now; null unless a live stream says when it captured"
+        ),
     ] = None
 
 
@@ -236,6 +355,41 @@ class EnqueueRequest(BaseModel):
     ] = False
 
 
+class ListingEntry(BaseModel):
+    """One thing inside a link that holds several, playable on its own."""
+
+    url: str
+    title: str | None = None
+    duration: float | None = None
+
+
+class ListingOut(BaseModel):
+    """What a link holds. `multiple` false: it is one thing, add it is."""
+
+    multiple: bool
+    title: str | None = None
+    entries: list[ListingEntry] = []
+    truncated: Annotated[
+        bool, Field(description="there were more than the first `entries`")
+    ] = False
+
+
+class ChosenItem(BaseModel):
+    url: str = Field(max_length=2048)
+    title: str | None = Field(default=None, max_length=200)
+    duration: float | None = Field(default=None, ge=0)
+
+
+class EnqueueManyRequest(BaseModel):
+    """The entries picked from a `ListingOut`, in the order to play them."""
+
+    items: list[ChosenItem] = Field(min_length=1, max_length=500)
+    play_next: bool = False
+    title: str | None = Field(
+        default=None, max_length=200, description="what they were picked from"
+    )
+
+
 class MoveRequest(BaseModel):
     to: int = Field(ge=0)
 
@@ -269,6 +423,16 @@ class CodecInfo(BaseModel):
     name: str
 
 
+class SearchSourceOut(BaseModel):
+    """A place a search can look, as a client offers it."""
+
+    id: str
+    label: str
+    hint: str
+    adult: bool = False
+    icon: Icon | None = None
+
+
 class Info(BaseModel):
     codecs: list[str]
     modes: list[Mode]
@@ -276,5 +440,6 @@ class Info(BaseModel):
     resolutions: list[str] = []
     frame_rates: list[int | str] = []
     media_browsing: bool
+    search: list[SearchSourceOut] = []
     version: str
     developer_tools: bool = False

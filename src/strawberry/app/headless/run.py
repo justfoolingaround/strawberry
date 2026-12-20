@@ -4,8 +4,10 @@ from importlib import resources
 
 from strawberry.app.headless.request import StreamRequest
 from strawberry.app.log import get_logger
+from strawberry.app.sources import extension_resolver
 from strawberry.core.facade import Strawberry, open_source
 from strawberry.core.media.source import SourceUnavailable
+from strawberry.ext.registry import load_extensions
 
 logger = get_logger("headless")
 
@@ -22,9 +24,14 @@ def _preview_image() -> bytes:
 
 
 async def play_once(token: str, request: StreamRequest) -> None:
+    extensions = load_extensions()
     try:
-        source = open_source(request.source, ytdlp=request.ytdlp)
+        source = open_source(
+            request.source,
+            resolver=extension_resolver(extensions) if request.resolve else None,
+        )
     except SourceUnavailable as exc:
+        await extensions.close()
         raise SourceRefused(str(exc)) from exc
     async with Strawberry(token) as client:
         guild_id = request.guild_id or await client.guild_of(request.channel_id)

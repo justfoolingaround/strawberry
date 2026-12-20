@@ -2,7 +2,7 @@
 
 WRITE_DELAY_SECONDS = 1.0
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 
 SCHEMA_V1 = """
 CREATE TABLE session (
@@ -57,6 +57,21 @@ CREATE TABLE player (
 );
 """
 
-MIGRATIONS = (SCHEMA_V1, SCHEMA_V2)
+SCHEMA_V3 = """
+-- the flag meant "yt-dlp resolves this link"; it now means "an extension looks
+-- this link up" (any extension, not only yt-dlp), and is named for that
+ALTER TABLE playing RENAME COLUMN ytdlp TO resolve;
+ALTER TABLE queue RENAME COLUMN ytdlp TO resolve;
+"""
 
-ITEM = "item_id, title, kind, detail, target, ytdlp, titled"
+SCHEMA_V4 = """
+-- what was set for each extension, as JSON: kept across sessions, never cleared
+CREATE TABLE extension_settings (
+    id       TEXT PRIMARY KEY,
+    settings TEXT NOT NULL
+);
+"""
+
+MIGRATIONS = (SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4)
+
+ITEM = "item_id, title, kind, detail, target, resolve, titled"

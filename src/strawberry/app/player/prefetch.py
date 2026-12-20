@@ -1,5 +1,5 @@
 """Opening the next item before its turn, so the hand-over does not wait on
-yt-dlp."""
+looking its link up."""
 
 import asyncio
 from collections.abc import Callable
@@ -8,17 +8,20 @@ from typing import Annotated, final
 from strawberry.app.models import Settings
 from strawberry.app.player.stage import Stage
 from strawberry.app.queue.playlist import Entry
-from strawberry.common.logs import context, get_logger
+from strawberry.app.sources import extension_resolver
+from strawberry.common.logs import context, get_logger, hidden
 from strawberry.core.facade import open_source
-from strawberry.core.media.source import Source
+from strawberry.core.media.source import Resolver, Source
+from strawberry.ext.registry import Extensions
 
 logger = get_logger("webui.controller")
 
 
 @final
 class Prefetch:
-    def __init__(self, max_height: Callable[[], int]) -> None:
+    def __init__(self, max_height: Callable[[], int], extensions: Extensions) -> None:
         self._max_height = max_height
+        self._extensions = extensions
         self._ahead: Annotated[
             tuple[str, asyncio.Task[Source]] | None,
             "the item being opened ahead of its turn: (item id, task)",
@@ -35,9 +38,14 @@ class Prefetch:
         return await asyncio.to_thread(
             open_source,
             entry.target,
-            ytdlp=entry.ytdlp,
+            resolver=self._resolver(entry),
             max_height=self._max_height(),
         )
+
+    def _resolver(self, entry: Entry) -> Resolver | None:
+        """How to look the item's link up, if it is a link to look up. Built on
+        the event loop's thread: the lookups run there."""
+        return extension_resolver(self._extensions) if entry.resolve else None
 
     def ready(self, item_id: str) -> bool:
         """The item is already opened and waiting for its turn."""
@@ -65,17 +73,25 @@ class Prefetch:
             if self._ahead[0] == next_entry.item.id:
                 return
             self.drop()
-        logger.info("opening the next item ahead: {}", next_entry.item.title)
+        logger.info("opening the next item ahead: {}", hidden(next_entry.item.title))
         with context(item=next_entry.item.title, item_id=next_entry.item.id):
             opening = asyncio.ensure_future(
-                asyncio.to_thread(self._open, next_entry, stage, settings)
+                asyncio.to_thread(
+                    self._open, next_entry, self._resolver(next_entry), stage, settings
+                )
             )
         self._ahead = (next_entry.item.id, opening)
 
-    def _open(self, entry: Entry, stage: Stage | None, settings: Settings) -> Source:
+    def _open(
+        self,
+        entry: Entry,
+        resolver: Resolver | None,
+        stage: Stage | None,
+        settings: Settings,
+    ) -> Source:
         """Open the item and, when the stream it will play on is known, start."""
         source = open_source(
-            entry.target, ytdlp=entry.ytdlp, max_height=self._max_height()
+            entry.target, resolver=resolver, max_height=self._max_height()
         )
         if stage is not None and stage.playback.codec is not None:
             _ = source.configure(

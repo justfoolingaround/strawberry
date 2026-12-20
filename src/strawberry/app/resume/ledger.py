@@ -3,9 +3,11 @@
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple, Protocol, cast
+
+from pydantic import JsonValue, TypeAdapter
 
 from strawberry.app.resume.constants import ITEM, MIGRATIONS, SCHEMA_VERSION
 from strawberry.app.resume.records import (
@@ -15,6 +17,11 @@ from strawberry.app.resume.records import (
     SavedItem,
     SavedPlayer,
 )
+from strawberry.common.logs import get_logger
+
+logger = get_logger("ledger")
+
+_SETTINGS: TypeAdapter[dict[str, JsonValue]] = TypeAdapter(dict[str, JsonValue])
 
 
 class _Fetching(Protocol):
@@ -60,7 +67,7 @@ class _QueuedRow(NamedTuple):
     kind: str
     detail: str
     target: str
-    ytdlp: int
+    resolve: int
     titled: int
 
 
@@ -70,7 +77,7 @@ class _PlayingRow(NamedTuple):
     kind: str
     detail: str
     target: str
-    ytdlp: int
+    resolve: int
     titled: int
     position: float
 
@@ -100,7 +107,7 @@ def _cells(item: SavedItem) -> tuple[object, ...]:
         item.kind,
         item.detail,
         item.target,
-        int(item.ytdlp),
+        int(item.resolve),
         int(item.titled),
     )
 
@@ -138,6 +145,34 @@ class Ledger:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+    def stored(self, extension_id: str) -> Mapping[str, object] | None:
+        """What was last set for an extension; None if nothing, or unreadable."""
+        with self._lock:
+            row = cast(
+                "_Fetching",
+                self._db.execute(
+                    "SELECT settings FROM extension_settings WHERE id = ?",
+                    (extension_id,),
+                ),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            return _SETTINGS.validate_json(str(row[0]))
+        except ValueError:
+            logger.warning("the kept settings of {} are unreadable", extension_id)
+            return None
+
+    def store(self, extension_id: str, values: Mapping[str, JsonValue]) -> None:
+        """Keep what is set for an extension, in place of what was."""
+        text = _SETTINGS.dump_json(dict(values)).decode()
+        with self._lock, self._db:
+            _ = self._db.execute(
+                "INSERT OR REPLACE INTO extension_settings (id, settings) "
+                + "VALUES (?, ?)",
+                (extension_id, text),
+            )
 
     def _forget_what_was_playing(self) -> None:
         """Clear the queue, the item and the player's settings. Runs inside the
@@ -278,6 +313,21 @@ class Ledger:
                 "UPDATE plays SET ended_at = ?, seconds = ?, reason = ? WHERE id = ?",
                 (stamp, max(0.0, seconds), reason, play_id),
             )
+
+    def forget(self, kind: str, detail: str) -> int:
+        """Drop every play of one thing (a file, or anything that is not a file)."""
+        with self._lock, self._db:
+            cursor = self._db.execute(
+                "DELETE FROM plays WHERE (kind = 'file') = ? AND detail = ?",
+                (kind == "file", detail),
+            )
+        return max(0, cursor.rowcount)
+
+    def forget_all(self) -> int:
+        """Empty the report of what was played."""
+        with self._lock, self._db:
+            cursor = self._db.execute("DELETE FROM plays")
+        return max(0, cursor.rowcount)
 
     def history(self, limit: int = 50) -> list[Played]:
         """The most recent plays, newest first."""

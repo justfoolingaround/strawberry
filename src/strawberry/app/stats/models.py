@@ -67,8 +67,27 @@ class StreamOut(BaseModel):
     codec: str | None
 
 
+class ThreadOut(BaseModel):
+    name: str
+    cpu_percent: Annotated[
+        float, Field(description="share of ONE core, like cpu_percent")
+    ]
+
+
 class ProcessOut(BaseModel):
-    cpu_percent: float = 0.0
+    cpu_percent: Annotated[
+        float, Field(description="100 is one whole core, so it can pass 100")
+    ] = 0.0
+    cores: Annotated[
+        list[float],
+        Field(
+            description="load of each core of the whole machine, not just this process"
+        ),
+    ] = []
+    busiest_threads: Annotated[
+        list[ThreadOut],
+        Field(description="what makes up cpu_percent, busiest first"),
+    ] = []
     memory_mb: float | None = None
     threads: int = 0
     loop_lag_ms: Annotated[

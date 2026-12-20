@@ -6,7 +6,12 @@ CANCEL_SECONDS = 8.0
 
 BUFFERING_REFRESH = 0.5
 
-REASONS = {"finished": "finished", "skip": "skipped", "restage": "reopened"}
+REASONS = {
+    "finished": "finished",
+    "skip": "skipped",
+    "restage": "reopened",
+    "live_edge": "rejoined live",
+}
 
 RESUME_REWIND_SECONDS = 2.0
 

@@ -84,7 +84,7 @@ def build_request(
             "mode": mode or "stream",
             "codec": (codec or configuration.stream.codec).upper(),
             "profile": (profile or configuration.stream.profile).lower(),
-            "ytdlp": use_ytdlp,
+            "resolve": use_ytdlp,
             "rtx": wire.rtx,
             "video_extension": wire.video_extension,
             "preview": preview,

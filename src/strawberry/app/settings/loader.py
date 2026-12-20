@@ -51,10 +51,7 @@ def _expanded(node: object, env: Mapping[str, str]) -> object:
 
 
 def _read(path: Path) -> dict[str, Never]:
-    """The file's settings, with references to the environment filled in.
-
-    Typed `Never` so they can be handed on as values to validate: what is in
-    them is for `Configuration` to check, not for the type checker."""
+    """The file's settings, with references to the environment filled in."""
     try:
         raw = cast("object", yaml.safe_load(path.read_text()))
     except (OSError, yaml.YAMLError) as exc:
@@ -105,9 +102,7 @@ def _problems(error: ValidationError) -> str:
 
 
 def load_configuration(path: Path | None = None) -> tuple[Configuration, Path | None]:
-    """The configuration and the file it came from (None: environment only).
-
-    Later wins: the file, then `STRAWBERRY_*` variables."""
+    """The configuration and the file it came from (None: environment only)."""
     source = _locate(path)
     if source is not None and not source.is_file():
         raise ConfigError(f"no config file at {source}")

@@ -4,12 +4,14 @@ import io
 import math
 import os
 import threading
+import unicodedata
 from dataclasses import dataclass, field, replace
-from typing import Annotated, Literal
+from typing import Annotated, Literal, final
 
 import skia
 from av import VideoFrame
 from PIL import ImageFont
+from skia import textlayout
 
 from strawberry.app.screens.constants import (
     ACCENT,
@@ -76,6 +78,90 @@ def _font_bytes(font: ImageFont.FreeTypeFont) -> bytes | None:
     return None
 
 
+UNBOUNDED = 100_000.0
+"""A width no line reaches: measuring, not wrapping."""
+
+SYSTEM_FAMILY = "sans-serif"
+"""What text the bundled font cannot draw is asked of the system for."""
+
+CUT_MARKS = frozenset({"Mn", "Mc", "Me", "Cf"})
+"""Characters that cannot stand without the one before them."""
+
+
+@final
+class _Lettering:
+    """Draws text. What the bundled font covers is drawn with it, so Latin looks the
+    same on any host; anything else goes to Skia's paragraph engine, which shapes
+    scripts like Devanagari and borrows an installed font for each character."""
+
+    def __init__(self, face: skia.Typeface) -> None:
+        self._face: skia.Typeface = face
+        self._fonts: dict[int, skia.Font] = {}
+        self._system: textlayout.FontCollection = textlayout.FontCollection()
+        self._system.setDefaultFontManager(skia.FontMgr.RefDefault())
+        self._unicode: skia.Unicode = skia.Unicode.ICU_Make()
+
+    def _font(self, size: int) -> skia.Font:
+        font = self._fonts.get(size)
+        if font is None:
+            font = self._fonts[size] = skia.Font(self._face, size)
+            font.setSubpixel(True)
+        return font
+
+    def _covered(self, text: str, size: int) -> bool:
+        return 0 not in self._font(size).textToGlyphs(text)
+
+    def _paragraph(self, text: str, size: int, colour: Colour) -> textlayout.Paragraph:
+        style = textlayout.TextStyle()
+        style.setFontSize(size)
+        style.setColor(skia.Color(*colour))
+        style.setFontFamilies([SYSTEM_FAMILY])
+        layout = textlayout.ParagraphStyle()
+        layout.setTextStyle(style)
+        builder = textlayout.ParagraphBuilder.make(layout, self._system, self._unicode)
+        builder.pushStyle(style)
+        builder.addText(text)
+        paragraph = builder.Build()
+        paragraph.layout(UNBOUNDED)
+        return paragraph
+
+    def width(self, text: str, size: int) -> float:
+        if self._covered(text, size):
+            return self._font(size).measureText(text)
+        return self._paragraph(text, size, TEXT).LongestLine
+
+    def fit(self, text: str, size: int, width: float) -> str:
+        """`text`, cut with an ellipsis if it would run past `width`."""
+        if self.width(text, size) <= width:
+            return text
+        while text and self.width(text + "…", size) > width:
+            text = text[:-1]
+        text = text.rstrip(" .")
+        while text and unicodedata.category(text[-1]) in CUT_MARKS:
+            text = text[:-1]
+        return text.rstrip(" .") + "…"
+
+    def draw(
+        self,
+        canvas: skia.Canvas,
+        text: str,
+        x: float,
+        top: float,
+        size: int,
+        colour: Colour,
+    ) -> int:
+        """Draw `text` with its top edge at `top`; returns the y just below it."""
+        if self._covered(text, size):
+            metrics = self._font(size).getMetrics()
+            canvas.drawString(
+                text, x, top - metrics.fAscent, self._font(size), _paint(colour)
+            )
+            return round(top + metrics.fDescent - metrics.fAscent)
+        paragraph = self._paragraph(text, size, colour)
+        paragraph.paint(canvas, x, top)
+        return round(top + paragraph.Height)
+
+
 @dataclass
 class SlateArt:
     """Thread-safe: `show` runs on the event loop, `draw` on the sender thread."""
@@ -85,8 +171,7 @@ class SlateArt:
     _changed_at: float | None = None
     _previous: skia.Image | None = None
     _base: _Cache = field(default_factory=_Cache)
-    _face: skia.Typeface = field(default_factory=_typeface)
-    _fonts: dict[int, skia.Font] = field(default_factory=dict)
+    _lettering: _Lettering = field(default_factory=lambda: _Lettering(_typeface()))
 
     def show(self, message: Message) -> None:
         with self._lock:
@@ -125,13 +210,6 @@ class SlateArt:
         _animate(canvas, message, elapsed, width, height)
         return _frame(surface, width, height)
 
-    def _font(self, size: int) -> skia.Font:
-        font = self._fonts.get(size)
-        if font is None:
-            font = self._fonts[size] = skia.Font(self._face, size)
-            font.setSubpixel(True)
-        return font
-
     def _render_base(self, message: Message, width: int, height: int) -> skia.Image:
         key = (replace(message, progress=None), width, height)
         if self._base.key == key and self._base.image is not None:
@@ -149,13 +227,16 @@ class SlateArt:
         left = margin + px(40)
         spins = message.kind in SPINNING
         room = width - left - margin - (px(190) if spins else 0)
-        head, body, small = self._font(px(58)), self._font(px(30)), self._font(px(28))
+        write = self._lettering
+        head, body, small = px(58), px(30), px(28)
         top = start = px(200)
-        top = _text(canvas, _fit(message.headline, head, room), left, top, head, TEXT)
+        top = write.draw(
+            canvas, write.fit(message.headline, head, room), left, top, head, TEXT
+        )
         if message.detail:
-            top = _text(
+            top = write.draw(
                 canvas,
-                _fit(message.detail, body, room),
+                write.fit(message.detail, body, room),
                 left,
                 top + px(14),
                 body,
@@ -163,31 +244,29 @@ class SlateArt:
             )
         if message.facts:
             top += px(26)
-            fact_font = self._font(px(26))
+            fact_size = px(26)
             for fact in message.facts:
-                top = _text(
-                    canvas, _fit(fact, fact_font, room), left, top, fact_font, TEXT
+                top = write.draw(
+                    canvas, write.fit(fact, fact_size, room), left, top, fact_size, TEXT
                 )
                 top += px(8)
         if message.upcoming:
             top += px(46)
-            label = self._font(px(20))
-            top = _text(canvas, "UP NEXT", left, top, label, accent) + px(10)
+            top = write.draw(canvas, "UP NEXT", left, top, px(20), accent) + px(10)
             for number, title in enumerate(message.upcoming[:3], 1):
-                line = _fit(f"{number}.  {title}", small, room)
-                top = _text(canvas, line, left, top, small, TEXT) + px(8)
+                line = write.fit(f"{number}.  {title}", small, room)
+                top = write.draw(canvas, line, left, top, small, TEXT) + px(8)
             hidden = message.queued - min(len(message.upcoming), 3)
             if hidden > 0:
-                more = self._font(px(22))
-                top = _text(
-                    canvas, f"and {hidden} more", left, top + px(2), more, MUTED
+                top = write.draw(
+                    canvas, f"and {hidden} more", left, top + px(2), px(22), MUTED
                 )
         bar = skia.Rect.MakeLTRB(margin, start, margin + px(8), top)
         canvas.drawRoundRect(bar, px(4), px(4), _paint(accent))
         footer = "strawberry"
         if message.channel:
             footer += f"   -   {message.channel}"
-        _ = _text(canvas, footer, margin, height - px(70), self._font(px(22)), MUTED)
+        _ = write.draw(canvas, footer, margin, height - px(70), px(22), MUTED)
         image = surface.makeImageSnapshot()
         self._base = _Cache(key, image)
         return image
@@ -215,29 +294,6 @@ def _fade(alpha: float) -> skia.Paint:
     paint = skia.Paint()
     paint.setAlphaf(alpha)
     return paint
-
-
-def _text(
-    canvas: skia.Canvas,
-    text: str,
-    x: float,
-    top: float,
-    font: skia.Font,
-    colour: Colour,
-) -> int:
-    """Draw `text` with its top edge at `top`; returns the y just below it."""
-    metrics = font.getMetrics()
-    canvas.drawString(text, x, top - metrics.fAscent, font, _paint(colour))
-    return round(top + metrics.fDescent - metrics.fAscent)
-
-
-def _fit(text: str, font: skia.Font, width: float) -> str:
-    """`text`, cut with an ellipsis if it would run past `width`."""
-    if font.measureText(text) <= width:
-        return text
-    while text and font.measureText(text + "…") > width:
-        text = text[:-1]
-    return text.rstrip(" .") + "…"
 
 
 def _ease(t: float) -> float:

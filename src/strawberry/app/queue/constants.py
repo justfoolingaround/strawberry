@@ -15,3 +15,11 @@ DIRECT_SUFFIXES = (
 )  # fmt: skip
 
 NETWORK_SCHEMES = ("http", "https")
+
+AUTOPLAY_LOOKUP_SECONDS = 60.0
+"""How long to wait for a source to name what follows (a torrent's file list can
+take most of a minute); the queue is not waiting, the current item is playing."""
+
+AUTOPLAY_REMEMBERED = 50
+"""How many autoplayed links are remembered, so two videos that each offer the
+other do not play forever."""

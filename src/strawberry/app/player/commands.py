@@ -8,7 +8,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel
 
-from strawberry.common.logs import get_logger
+from strawberry.common.logs import get_logger, is_private
 
 logger = get_logger("command")
 
@@ -49,6 +49,9 @@ def _record(
         for key, value in bound.items()
         if key != "self" and value is not None
     ]
+    if is_private():
+        logger.info("{} (arguments hidden)", name)
+        return
     logger.info("{} {}", name, " ".join(asked) if asked else "(no arguments)")
 
 

@@ -14,7 +14,7 @@ class StreamRequest(Frozen):
     mode: HeadlessMode = "stream"
     codec: str = "H264"
     profile: str | None = "balanced"
-    ytdlp: bool = False
+    resolve: bool = False
     rtx: bool = False
     video_extension: bool = True
     preview: Annotated[bool, Field(description="upload the Go Live preview")] = True
