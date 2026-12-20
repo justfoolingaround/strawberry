@@ -55,14 +55,14 @@ export function reportError(e: unknown): void {
   if (message !== null) toast(message, "error");
 }
 
-/** Like `act`, but the failure comes back instead of being toasted, for a form
- * that shows it next to the field. */
-export async function tryAct(call: () => Promise<State>): Promise<string | null> {
+/** Null means success, undefined means the login screen took over. */
+export async function tryAct(call: () => Promise<State>): Promise<string | null | undefined> {
   try {
     setState(await call());
     return null;
   } catch (e) {
-    return failureOf(e);
+    const message = failureOf(e);
+    return message === null ? undefined : message || "The request failed.";
   }
 }
 

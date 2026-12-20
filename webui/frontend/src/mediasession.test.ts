@@ -5,7 +5,16 @@ import type { State } from "./types";
 const base = {
   status: "playing",
   channel: { guild_id: "1", channel_id: "9", guild_name: "Friends", channel_name: "Movie night" },
-  current: { id: "q1", title: "Heat", kind: "file", detail: "heat.mkv", duration: 10200 },
+  current: {
+    auto: false,
+    id: "q1",
+    title: "Heat",
+    kind: "file",
+    detail: "heat.mkv",
+    duration: 10200,
+    channel: null,
+    site: null,
+  },
   seekable: true,
   duration: 10200,
 } as unknown as State;

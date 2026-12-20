@@ -126,8 +126,34 @@ describe("single source of tokens", () => {
     const widths = [...layout.matchAll(/@container app \(min-width: (\d+)px\)/g)].map((m) => Number(m[1]));
     expect(widths).toEqual([WINDOW_MIN.medium, WINDOW_MIN.expanded, WINDOW_MIN.large]);
   });
-  it("never sets type smaller than label medium (12px)", () => {
-    const sizes = [...css.matchAll(/--md-sys-typescale-[\w-]+-size: (\d+)px/g)].map((m) => Number(m[1]));
-    expect(Math.min(...sizes)).toBeGreaterThanOrEqual(12);
+  it("never draws type smaller than label medium (12px), even on a phone", () => {
+    const scale =
+      Number(/@media \(max-width: \d+px\) \{\s*:root \{ font-size: ([\d.]+)%; \}/.exec(css)?.[1]) / 100;
+    expect(scale).toBeGreaterThan(0.8);
+    expect(scale).toBeLessThan(1);
+    const sizes = [...css.matchAll(/--md-sys-typescale-[\w-]+-size: ([^;]+);/g)].map((m) => m[1] ?? "");
+    expect(sizes).toHaveLength(14);
+    const drawn = (value: string, root: number) => {
+      const parts = [...value.matchAll(/([\d.]+)(rem|px)/g)].map(
+        ([, n, unit]) => Number(n) * (unit === "rem" ? root : 1),
+      );
+      return value.startsWith("max(") ? Math.max(...parts) : Math.min(...parts);
+    };
+    for (const root of [16, 16 * scale])
+      expect(Math.min(...sizes.map((v) => drawn(v, root))), `root ${root}`).toBe(12);
+  });
+  it("scales sizes with the root but keeps the touch target and hairlines in px", () => {
+    const value = (name: string) => new RegExp(`--${name}: ([^;]+);`).exec(css)?.[1];
+    expect([value("md-comp-target"), value("md-comp-outline"), value("md-comp-focus-ring")]).toEqual([
+      "48px",
+      "1px",
+      "3px",
+    ]);
+    expect([value("md-sys-space-4"), value("md-comp-li"), value("md-sys-shape-corner-large")]).toEqual([
+      "1rem",
+      "3.5rem",
+      "1rem",
+    ]);
+    expect(css.slice(css.indexOf(":root {"), css.indexOf("@media")).match(/: \d+px;/g)).toHaveLength(8);
   });
 });

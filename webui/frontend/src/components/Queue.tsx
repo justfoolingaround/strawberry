@@ -1,7 +1,7 @@
 import type { TargetedPointerEvent } from "preact";
 import { useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { runtimeOf, runtimeText, sourceLabel } from "../describe";
+import { blurred, queueBadge, runtimeOf, runtimeText, sourceLabel } from "../describe";
 import { formatLength } from "../format";
 import { act, state } from "../session";
 import { moveTarget, reorderIndex } from "../time";
@@ -46,6 +46,7 @@ function Row({
   const [dx, setDx] = useState(0);
   const [swiping, setSwiping] = useState(false);
   const [gone, setGone] = useState(false);
+  const badge = queueBadge(item);
   const up = moveTarget(index, -1, count);
   const down = moveTarget(index, 1, count);
 
@@ -108,11 +109,11 @@ function Row({
         <Icon name="delete" />
       </span>
       <div class={`qrow-front${swiping ? " swiping" : ""}`} style={{ transform: `translateX(${dx}px)` }}>
-        <Artwork class="thumb" />
+        <Artwork class="thumb" blur={blurred(item, state.value)} />
         <div class="li-text">
           <span class="qrow-title md-body-large">{item.title}</span>
           <span class="li-supporting md-body-medium">
-            {sourceLabel(item)}
+            {badge && <span class="count">{badge}</span>} {sourceLabel(item)}
             {item.duration !== null && ` · ${formatLength(item.duration)}`}
           </span>
           {ready !== null && (
@@ -194,6 +195,7 @@ export function QueueList() {
           )}
         </div>
         <MenuButton
+          align="end"
           label="Queue"
           entries={[{ label: "Clear queue", icon: "delete", danger: true, onSelect: () => setConfirm(true) }]}
           render={(props) => (

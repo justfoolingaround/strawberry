@@ -11,7 +11,9 @@ interface TextFieldProps {
   supporting?: string;
   leading?: IconName;
   type?: "text" | "url" | "password";
-  inputMode?: "url" | "text";
+  inputMode?: "url" | "text" | "numeric" | "decimal";
+  /** a unit shown after the value, like "seconds" */
+  suffix?: string;
   placeholder?: string;
   autoFocus?: boolean;
   autoComplete?: string;
@@ -28,6 +30,7 @@ export function TextField({
   leading,
   type = "text",
   inputMode,
+  suffix,
   placeholder,
   autoFocus,
   autoComplete,
@@ -56,6 +59,11 @@ export function TextField({
           onInput={(e) => onInput(e.currentTarget.value)}
         />
         <label for={id}>{label}</label>
+        {suffix && (
+          <span class="field-suffix md-body-medium" aria-hidden="true">
+            {suffix}
+          </span>
+        )}
         {error && <Icon name="error" class="field-error-icon" />}
       </div>
       {note && (

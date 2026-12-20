@@ -1,9 +1,17 @@
 """The queue: adding, removing and reordering."""
 
-from fastapi import APIRouter
+from typing import Annotated
+
+from fastapi import APIRouter, Query
 from fastapi.params import Depends as DependsMarker
 
-from strawberry.app.models import EnqueueRequest, MoveRequest, State
+from strawberry.app.models import (
+    EnqueueManyRequest,
+    EnqueueRequest,
+    ListingOut,
+    MoveRequest,
+    State,
+)
 from strawberry.app.player.controller import Controller
 
 
@@ -13,6 +21,16 @@ def queue_routes(controller: Controller, guard: DependsMarker) -> APIRouter:
     @router.post("/api/queue")
     async def enqueue(body: EnqueueRequest) -> State:
         return await controller.enqueue(body)
+
+    @router.post("/api/queue/many")
+    async def enqueue_many(body: EnqueueManyRequest) -> State:
+        return await controller.enqueue_many(body)
+
+    @router.get("/api/listing")
+    async def listing(
+        url: Annotated[str, Query(min_length=1, max_length=2048)],
+    ) -> ListingOut:
+        return await controller.listing(url)
 
     @router.post("/api/queue/clear")
     async def clear() -> State:

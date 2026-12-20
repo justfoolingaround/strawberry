@@ -6,17 +6,30 @@ from fastapi import APIRouter, HTTPException
 from fastapi.params import Depends as DependsMarker
 
 from strawberry.app.library.files import MediaFolder
-from strawberry.app.models import Directory, Info, Listing, PlayedOut, State
+from strawberry.app.models import (
+    Directory,
+    ForgetPlay,
+    Forgotten,
+    Info,
+    Listing,
+    PlayedOut,
+    State,
+)
 from strawberry.app.player.controller import Controller
 from strawberry.app.quality.constants import FRAME_RATES, MODES, PROFILES, RESOLUTIONS
 from strawberry.app.quality.plan import codec_names
+from strawberry.app.search.service import Search
 from strawberry.app.stats.models import StatsOut
 from strawberry_webui import __version__
 from strawberry_webui.routes.constants import HISTORY_PAGE
 
 
 def view_routes(
-    controller: Controller, guard: DependsMarker, *, developer_tools: bool = False
+    controller: Controller,
+    search: Search,
+    guard: DependsMarker,
+    *,
+    developer_tools: bool = False,
 ) -> APIRouter:
     router = APIRouter(dependencies=[guard])
 
@@ -29,6 +42,7 @@ def view_routes(
             resolutions=["auto", *RESOLUTIONS],
             frame_rates=list(FRAME_RATES),
             media_browsing=controller.media is not None,
+            search=search.sources(),
             version=__version__,
             developer_tools=developer_tools,
         )
@@ -59,5 +73,14 @@ def view_routes(
     async def history(limit: int = HISTORY_PAGE) -> list[PlayedOut]:
         """What was played lately, newest first, and how each ended."""
         return controller.history(limit)
+
+    @router.post("/api/history/forget")
+    async def forget(body: ForgetPlay) -> Forgotten:
+        """Take one thing out of the history: every play of it."""
+        return Forgotten(removed=controller.forget_play(body.kind, body.detail))
+
+    @router.delete("/api/history")
+    async def clear_history() -> Forgotten:
+        return Forgotten(removed=controller.clear_history())
 
     return router

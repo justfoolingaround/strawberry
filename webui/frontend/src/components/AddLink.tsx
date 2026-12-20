@@ -1,10 +1,10 @@
 import { useSignalEffect } from "@preact/signals";
 import { useRef, useState } from "preact/hooks";
-import { api } from "../api";
-import { checkUrl, isVideoInPlaylist, linkNote } from "../link";
+import { addLink } from "../addLink";
+import { checkUrl, isVideoInPlaylist, linkNote, playlistUrl } from "../link";
 import { focusAdd } from "../nav";
-import { tryAct } from "../session";
-import { Chip, Icon, IconButton } from "./ui";
+import { reportError } from "../session";
+import { Chip, Icon, IconButton, Loading } from "./ui";
 
 /** How long the sheet takes to open before the cursor can land in the field. */
 const FOCUS_DELAY_MS = 60;
@@ -31,6 +31,7 @@ function useAddLink(input: { readonly current: HTMLInputElement | null }) {
   const choosePlaylist = isVideoInPlaylist(url);
 
   const edit = (text: string) => {
+    setWhole(false);
     setUrl(text);
     setFailed(null);
   };
@@ -49,14 +50,20 @@ function useAddLink(input: { readonly current: HTMLInputElement | null }) {
     if (check !== "valid" || busy) return;
     setBusy(true);
     setFailed(null);
-    const error = await tryAct(() =>
-      api.enqueue({ url: url.trim(), play_next: next, playlist: choosePlaylist && whole }),
-    );
-    setBusy(false);
-    if (error) return setFailed(error);
-    setUrl("");
-    setNext(false);
-    setWhole(false);
+    try {
+      const ok = await addLink(choosePlaylist && whole ? playlistUrl(url.trim()) : url.trim(), {
+        playNext: next,
+      });
+      if (!ok) return;
+      input.current?.focus();
+      setUrl("");
+      setNext(false);
+      setWhole(false);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setBusy(false);
+    }
   };
   return { url, edit, next, setNext, whole, setWhole, busy, failed, check, choosePlaylist, paste, submit };
 }
@@ -77,6 +84,7 @@ function Trailing(props: {
         tone="filled"
         type="submit"
         disabled={!props.ready || props.busy}
+        aria-busy={props.busy}
       />
     );
   }
@@ -86,9 +94,7 @@ function Trailing(props: {
   ) : null;
 }
 
-/** The one way to add a link: paste it here and press Enter. Nothing else has
- * to be opened first; the choices (play next, a whole playlist) appear only
- * once there is a link to choose about. */
+/** Paste a link and choose its queue position. */
 export function AddLink() {
   const input = useRef<HTMLInputElement>(null);
   const add = useAddLink(input);
@@ -101,13 +107,14 @@ export function AddLink() {
   return (
     <form class="addlink" onSubmit={add.submit} noValidate>
       <div class={`addbar${bad ? " invalid" : ""}`}>
-        <Icon name="link" class="addbar-icon" />
+        {add.busy ? <Loading small label="Reading the link…" /> : <Icon name="link" class="addbar-icon" />}
         <input
           ref={input}
           type="url"
           inputMode="url"
           autoComplete="off"
           value={add.url}
+          readOnly={add.busy}
           placeholder="Paste a link to add it"
           aria-label="Link to add"
           aria-invalid={invalid || undefined}
@@ -133,7 +140,7 @@ export function AddLink() {
           </Chip>
           {add.choosePlaylist && (
             <Chip icon="library_music" selected={add.whole} onClick={() => add.setWhole(!add.whole)}>
-              Whole playlist
+              Choose from playlist
             </Chip>
           )}
         </div>

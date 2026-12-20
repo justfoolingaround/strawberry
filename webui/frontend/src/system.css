@@ -28,6 +28,27 @@ button:disabled { cursor: default; }
 ul { list-style: none; margin: 0; padding: 0; }
 img { max-width: 100%; }
 
+/* Scrollbars: a slim rounded thumb on no track, in the theme's colours, brighter
+   under the pointer and primary while dragged. Chromium and Safari take the
+   ::-webkit rules (scrollbar-color would switch them off); Firefox the standard ones. */
+html {
+  --scroll-thumb: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 38%, transparent);
+  --scroll-thumb-hover: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 70%, transparent);
+}
+::-webkit-scrollbar { width: var(--md-comp-scrollbar); height: var(--md-comp-scrollbar); }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; }
+::-webkit-scrollbar-thumb {
+  min-height: var(--md-comp-scrollbar-thumb-min); min-width: var(--md-comp-scrollbar-thumb-min);
+  border: var(--md-comp-scrollbar-inset) solid transparent; background-clip: padding-box;
+  border-radius: var(--md-sys-shape-corner-full); background-color: var(--scroll-thumb);
+}
+::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-thumb-hover); }
+::-webkit-scrollbar-thumb:active { background-color: var(--md-sys-color-primary); }
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
+}
+
 :focus-visible {
   outline: var(--md-comp-focus-ring) solid var(--md-sys-color-secondary);
   outline-offset: var(--md-comp-outline-focus);

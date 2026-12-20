@@ -49,7 +49,13 @@ export function MenuButton({
   label,
   entries,
   render,
+  align = "start",
+  placement = "below",
 }: {
+  /** which edge of the trigger the menu lines up with: `end` for a trigger at the right edge */
+  align?: "start" | "end";
+  /** `above` for a trigger near the bottom of the screen */
+  placement?: "below" | "above";
   label: string;
   entries: MenuEntry[];
   render: (props: TriggerProps) => ComponentChildren;
@@ -81,7 +87,11 @@ export function MenuButton({
     <div class="menu-anchor" ref={root}>
       {render({ onClick: () => setOpen((o) => !o), "aria-haspopup": "menu", "aria-expanded": open })}
       {open && (
-        <div class="menu" role="menu" aria-label={label}>
+        <div
+          class={clsx("menu", align === "end" && "menu-end", placement === "above" && "menu-above")}
+          role="menu"
+          aria-label={label}
+        >
           {entries.map((m, i) => (
             <button
               key={m.label}

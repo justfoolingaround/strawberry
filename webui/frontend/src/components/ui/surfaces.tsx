@@ -1,13 +1,24 @@
 import clsx from "clsx";
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { IconButton } from "./buttons";
 import { Icon, type IconName } from "./icons";
 
-/** A modal surface on the platform's own `<dialog>`: focus is trapped, Escape
- * closes, the page behind is inert. Content is mounted only while open, so a
- * form starts fresh every time. */
-function Modal({
+/** Restore focus if the browser lost the opener when dialog contents unmounted. */
+export function showDialog<T extends object>(
+  dialog: Pick<HTMLDialogElement, "showModal" | "close">,
+  page: { readonly activeElement: T | null; readonly body: T },
+) {
+  const opener = page.activeElement;
+  dialog.showModal();
+  return () => {
+    dialog.close();
+    if (opener instanceof HTMLElement && page.activeElement === page.body) opener.focus();
+  };
+}
+
+/** Mount content only while open so each form starts fresh. */
+export function Modal({
   open,
   onClose,
   className,
@@ -21,14 +32,12 @@ function Modal({
   children: ComponentChildren;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const d = ref.current;
-    if (!d) return;
-    if (open && !d.open) d.showModal();
-    else if (!open && d.open) d.close();
+    if (d && open) return showDialog(d, document);
+    return;
   }, [open]);
 
-  // a press on the backdrop (the dialog element itself, outside its content) closes it
   const latest = useRef(onClose);
   latest.current = onClose;
   useEffect(() => {

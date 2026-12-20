@@ -133,6 +133,12 @@
 @keyframes pulse { 50% { opacity: 0.5; } }
 @media (prefers-reduced-motion: reduce) { .slider-track.busy .slider-rail { animation: none; } }
 .slider-times { display: flex; justify-content: space-between; color: var(--md-sys-color-on-surface-variant); font-variant-numeric: tabular-nums; }
+/* a live item's place: a text button that rejoins the live edge */
+.slider-live {
+  border: 0; background: none; font: inherit; color: var(--md-sys-color-primary);
+  padding: 0 var(--md-sys-space-2); border-radius: var(--md-sys-shape-corner-full);
+  min-height: var(--md-comp-target); margin-block: calc((var(--md-comp-target) - 1lh) / -2);
+}
 
 
 /* -- queue -------------------------------------------------------------------- */
@@ -193,8 +199,12 @@
 .mini .li-supporting { overflow-wrap: anywhere; }
 .frame[data-screen="settings"] { --snack-bottom: calc(var(--md-comp-nav-bar) + var(--md-comp-mini) + env(safe-area-inset-bottom) + var(--md-sys-space-4)); }
 
+/* every screen under the top bar scrolls on its own: `.main` clips what overflows it */
+.screen { height: 100%; overflow-y: auto; padding: var(--md-sys-space-2) var(--margin) var(--md-sys-space-8); max-width: var(--md-comp-content-max); margin-inline: auto; }
+
 /* -- settings ----------------------------------------------------------------- */
-.settings { height: 100%; overflow-y: auto; padding: var(--md-sys-space-2) var(--margin) var(--md-sys-space-8); max-width: var(--md-comp-content-max); margin-inline: auto; display: block; }
+.settings-columns { display: block; }
+.group-note { padding-inline-end: var(--md-sys-space-3); }
 .group { break-inside: avoid; margin-bottom: var(--md-sys-space-6); }
 .group-head { display: flex; align-items: center; justify-content: space-between; min-height: var(--md-comp-target); padding-inline: var(--md-sys-space-4) var(--md-sys-space-1); color: var(--md-sys-color-on-surface-variant); }
 .group-body { --field-bg: var(--md-sys-color-surface-container); display: flex; flex-direction: column; background: var(--md-sys-color-surface-container); border-radius: var(--md-sys-shape-corner-extra-large); padding: var(--md-sys-space-3) var(--md-sys-space-4); gap: var(--md-sys-space-2); }
@@ -264,7 +274,7 @@
   .pane-queue .queue-head { position: sticky; top: 0; z-index: 1; background: var(--md-sys-color-surface-container-low); }
   .pane-queue { display: flex; flex-direction: column; }
   .pane-queue .queue { flex: 1; }
-  .settings { column-count: 2; column-gap: var(--md-sys-space-6); max-width: var(--md-comp-content-max); }
+  .settings-columns { column-count: 2; column-gap: var(--md-sys-space-6); }
   .sheet {
     margin: 0 0 0 auto; width: var(--md-comp-sheet-side); max-height: 100dvh; height: 100dvh;
     border-radius: var(--md-sys-shape-corner-extra-large) 0 0 var(--md-sys-shape-corner-extra-large);
@@ -277,7 +287,8 @@
 @container app (min-width: 1200px) {
   .pane-queue { width: calc(var(--md-comp-queue-pane) + var(--md-sys-space-8)); }
   .now { max-width: calc(var(--md-comp-hero-max-large) + var(--md-sys-space-9)); }
-  .settings { column-count: 3; max-width: calc(var(--md-comp-content-max) + var(--md-comp-sheet-side)); }
+  .settings { max-width: calc(var(--md-comp-content-max) + var(--md-comp-sheet-side)); }
+  .settings-columns { column-count: 3; }
 }
 
 /* -- statistics --------------------------------------------------------------- */
@@ -290,7 +301,7 @@
 .spark polyline { stroke: var(--md-sys-color-primary); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .stat.warn .spark polyline { stroke: var(--md-sys-color-error); }
 
-.stats { display: flex; flex-direction: column; gap: var(--md-sys-space-3); padding: 0 var(--margin) var(--md-sys-space-4); }
+.stats { display: flex; flex-direction: column; gap: var(--md-sys-space-3); }
 .stat-health { margin: 0; color: var(--md-sys-color-primary); }
 .stat-health.bad { color: var(--md-sys-color-error); }
 .stat-section { border-radius: var(--md-sys-shape-corner-large); background: var(--md-sys-color-surface-container); }
@@ -340,7 +351,6 @@
 .idle-heading { color: var(--md-sys-color-on-surface-variant); padding-inline: var(--md-sys-space-1); margin-bottom: var(--md-sys-space-1); }
 
 /* -- the library -------------------------------------------------------------- */
-.library-screen { height: 100%; overflow-y: auto; padding: var(--md-sys-space-2) var(--margin) var(--md-sys-space-8); max-width: var(--md-comp-content-max); margin-inline: auto; }
 
 /* -- how the stream is holding up: one readout in the status slot ------------- */
 .conn.state { min-height: var(--md-comp-target); padding-inline: var(--md-sys-space-2); border-radius: var(--md-sys-shape-corner-full); }
@@ -348,3 +358,8 @@
 .health-catching_up { color: var(--md-ext-color-warning); }
 .health-poor { color: var(--md-sys-color-error); }
 .qsheet.open ~ .qsheet-add { display: none; }
+
+/* -- an extension's settings, in a dialog ------------------------------------ */
+.ext-form { display: flex; flex-direction: column; gap: var(--md-sys-space-4); }
+.ext-secret { display: flex; flex-direction: column; align-items: flex-start; gap: var(--md-sys-space-2); }
+.ext-secret .field { align-self: stretch; }

@@ -84,15 +84,18 @@ export function Artwork({
   name,
   class: cls,
   src,
+  blur,
 }: {
   name?: string | undefined;
   class?: string;
   src?: string | null;
+  /** hide the picture behind a blur: it is from an adult source */
+  blur?: boolean;
 }) {
   const [shape, setShape] = useState<"square" | "wide">("square");
   return (
     <span
-      class={clsx("artwork", cls)}
+      class={clsx("artwork", cls, blur && "artwork-blur")}
       data-shape={src ? shape : "square"}
       style={name ? { viewTransitionName: name } : undefined}
       aria-hidden="true"
@@ -132,5 +135,26 @@ export function Group({
       </div>
       <div class="group-body">{children}</div>
     </section>
+  );
+}
+
+/** One setting: its name, what it does, and the control. */
+export function Setting({
+  label,
+  supporting,
+  children,
+}: {
+  label: string;
+  supporting: string;
+  children: ComponentChildren;
+}) {
+  return (
+    <div class="setting">
+      <div class="setting-text">
+        <span class="md-title-medium">{label}</span>
+        <span class="md-body-medium li-supporting">{supporting}</span>
+      </div>
+      {children}
+    </div>
   );
 }

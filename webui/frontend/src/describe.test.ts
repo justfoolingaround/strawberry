@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   announcementFor,
+  blurred,
   distinctPlays,
+  queueBadge,
   resumeText,
   runtimeOf,
   runtimeText,
+  sourceLabel,
   statusOf,
   subtitleOf,
 } from "./describe";
-import type { Played, State } from "./types";
+import type { Item, Played, State } from "./types";
 
 describe("resumeText", () => {
   it("says where, what, how far in, and how many more", () => {
@@ -27,6 +30,7 @@ describe("resumeText", () => {
 });
 
 const item = (duration: number | null) => ({
+  auto: false,
   id: "q",
   title: "t",
   kind: "file" as const,
@@ -104,11 +108,15 @@ describe("the line under the title", () => {
   });
   it("names where the playing item is from", () => {
     const current = {
+      auto: false,
       id: "q",
       title: "Heat",
       kind: "file",
       detail: "Movies/Heat.mkv",
       duration: null,
+      channel: null,
+      site: null,
+      adult: false,
     } as const;
     expect(subtitleOf({ ...base, status: "playing", current })).toBe("Movies");
   });
@@ -116,7 +124,19 @@ describe("the line under the title", () => {
     expect(subtitleOf(base)).toMatch(/Paste a link/);
     const queued: typeof base = {
       ...base,
-      queue: [{ id: "q", title: "t", kind: "url", detail: "u", duration: null }],
+      queue: [
+        {
+          auto: false,
+          id: "q",
+          title: "t",
+          kind: "url",
+          detail: "u",
+          duration: null,
+          channel: null,
+          site: null,
+          adult: false,
+        },
+      ],
     } as const;
     expect(subtitleOf(queued)).toBe("Press play to start the queue");
   });
@@ -128,7 +148,7 @@ describe("what a screen reader is told", () => {
       status: "playing",
       phase: null,
       error: null,
-      current: { id: "q1", title: "Heat", kind: "file", detail: "heat.mkv", duration: 60 },
+      current: { auto: false, id: "q1", title: "Heat", kind: "file", detail: "heat.mkv", duration: 60 },
       ...over,
     }) as State;
   const heard = { track: "q1", status: "playing" };
@@ -147,5 +167,53 @@ describe("what a screen reader is told", () => {
     expect(announcementFor(playing({ status: "connecting", phase: "Joining" }), heard)).toBe("Joining");
     expect(announcementFor(playing({ status: "connecting" }), heard)).toBe("Connecting");
     expect(announcementFor(playing({ status: "error", error: "No route" }), heard)).toBe("Error: No route");
+  });
+});
+
+it("labels only items chosen by autoplay", () => {
+  expect(queueBadge({ auto: true })).toBe("Autoplay");
+  expect(queueBadge({ auto: false })).toBeNull();
+});
+
+describe("where an item is from", () => {
+  const link = (over: Partial<Item>): Item => ({
+    id: "q1",
+    title: "t",
+    kind: "url",
+    detail: "https://www.youtube.com/watch?v=x",
+    duration: null,
+    auto: false,
+    channel: null,
+    site: null,
+    adult: false,
+    ...over,
+  });
+  it.each([
+    [{ channel: "Pyrocynical", site: "YouTube" }, "Pyrocynical · YouTube"],
+    [{ site: "YouTube" }, "YouTube"],
+    [{}, "youtube.com"],
+    [{ channel: "Pyrocynical" }, "Pyrocynical · youtube.com"],
+    [{ detail: "not a link" }, "Link"],
+  ])("%j is %s", (over, shown) => {
+    expect(sourceLabel(link(over))).toBe(shown);
+  });
+  it("shows a file as its folder", () => {
+    expect(sourceLabel(link({ kind: "file", detail: "Movies/Heat.mkv", site: "YouTube" }))).toBe("Movies");
+  });
+});
+
+describe("when a picture is blurred", () => {
+  const withMode = (adult: "off" | "blur" | "show") => ({ settings: { adult } }) as unknown as State;
+  it.each([
+    [true, "blur", true],
+    [true, "show", false],
+    [true, "off", false],
+    [false, "blur", false],
+  ] as const)("an adult item is %s with the setting at %s: %s", (adult, mode, hidden) => {
+    expect(blurred({ adult }, withMode(mode))).toBe(hidden);
+  });
+  it("is not for nothing playing, or before the state is known", () => {
+    expect(blurred(null, withMode("blur"))).toBe(false);
+    expect(blurred({ adult: true }, null)).toBe(false);
   });
 });

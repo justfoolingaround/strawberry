@@ -9,7 +9,7 @@ export function LibraryScreen() {
   return (
     <section class="screen library-screen" aria-label="Library">
       <Group title="Recently played">
-        <Recents empty="Nothing has been played yet." />
+        <Recents empty="Nothing has been played yet." clearable />
       </Group>
       {browsing && (
         <Group title="Files">

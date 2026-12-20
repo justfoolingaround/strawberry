@@ -2,19 +2,33 @@ import { formatLength } from "./format";
 import { formatTime, MS_PER_SECOND } from "./time";
 import type { Health, Item, Played, Resume, State, WsStatus } from "./types";
 
-/** What to show under a title: where it comes from, never a raw URL. A link is
- * its site ("youtube.com"); a file is the folder it is in. */
-export function sourceLabel(item: Item): string {
-  if (item.kind === "url") {
-    try {
-      return new URL(item.detail).hostname.replace(/^www\./, "") || "Link";
-    } catch {
-      return "Link";
-    }
+/** Whether a picture from this item is hidden behind a blur: it is from an adult
+ * source, and the setting asks for blurring. */
+export function blurred(item: Pick<Item, "adult"> | null | undefined, s: State | null): boolean {
+  return Boolean(item?.adult) && s?.settings.adult === "blur";
+}
+
+function hostOf(link: string): string | null {
+  try {
+    return new URL(link).hostname.replace(/^www\./, "") || null;
+  } catch {
+    return null;
   }
+}
+
+/** What to show under a title: where it comes from, never a raw URL. A link is
+ * "Channel · Site" ("Pyrocynical · YouTube"), the site alone when the channel is
+ * not known, or its host for a site nothing names; a file is the folder it is in. */
+export function sourceLabel(item: Item): string {
+  if (item.kind === "url")
+    return [item.channel, item.site ?? hostOf(item.detail)].filter(Boolean).join(" · ") || "Link";
   const folders = item.detail.split("/").filter(Boolean);
   folders.pop(); // the file's own name is the title
   return folders.length ? folders.join(" / ") : "Media library";
+}
+
+export function queueBadge(item: Pick<Item, "auto">) {
+  return item.auto ? "Autoplay" : null;
 }
 
 export interface Connection {

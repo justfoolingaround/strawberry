@@ -12,6 +12,16 @@ export function Icon({ name, class: cls }: { name: IconName; class?: string }) {
   );
 }
 
+/** An icon an extension brought: its path data, in the box it was drawn for. The
+ * server only sends path commands, and it is painted in the page's own colour. */
+export function Glyph({ icon, class: cls }: { icon: { path: string; viewbox: string }; class?: string }) {
+  return (
+    <svg class={clsx("icon", cls)} viewBox={icon.viewbox} aria-hidden="true" focusable="false">
+      <path d={icon.path} />
+    </svg>
+  );
+}
+
 /** Circular indeterminate progress. `label` is what a screen reader hears. */
 export function Loading({ label, small }: { label?: string; small?: boolean }) {
   return (

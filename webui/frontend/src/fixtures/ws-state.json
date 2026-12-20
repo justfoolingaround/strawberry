@@ -18,14 +18,23 @@
       "profile": "fast",
       "resolution": "240p",
       "fps": 15,
-      "keep_open": true
+      "autoplay": false,
+      "keep_open": true,
+      "subtitles": "auto",
+      "subtitle_languages": ["en"],
+      "incognito": false,
+      "adult": "off"
     },
     "current": {
+      "auto": false,
       "id": "q3",
       "title": "Heat",
       "kind": "file",
       "detail": "Movies/Heat.mp4",
-      "duration": 40.0
+      "duration": 40.0,
+      "channel": null,
+      "site": null,
+      "adult": false
     },
     "position": 5.795526986666826,
     "position_at": 1797683918.6273937,
@@ -36,17 +45,43 @@
     "resume": null,
     "queue": [
       {
+        "auto": false,
         "id": "q4",
         "title": "Alien",
         "kind": "file",
         "detail": "Movies/Alien.mp4",
-        "duration": 20.0
+        "duration": 20.0,
+        "channel": null,
+        "site": null,
+        "adult": false
       }
     ],
     "error": null,
     "live": true,
     "preview": true,
     "up_next_ready": false,
-    "health": "smooth"
+    "health": "smooth",
+    "behind_live": null,
+    "subtitles": {
+      "tracks": [
+        {
+          "id": "sidecar-1",
+          "label": "English",
+          "language": "en",
+          "forced": false,
+          "default": false
+        },
+        {
+          "id": "sidecar-2",
+          "label": "Russian",
+          "language": "ru",
+          "forced": false,
+          "default": false
+        }
+      ],
+      "selected": "sidecar-1",
+      "mode": "auto",
+      "loading": false
+    }
   }
 }

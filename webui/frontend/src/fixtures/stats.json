@@ -60,6 +60,17 @@
     "cpu_percent": 8.9,
     "memory_mb": 235.6640625,
     "threads": 6,
-    "loop_lag_ms": 0.0
+    "loop_lag_ms": 0.0,
+    "cores": [12.0, 34.5, 8.0, 90.1],
+    "busiest_threads": [
+      {
+        "name": "encoder",
+        "cpu_percent": 62.0
+      },
+      {
+        "name": "python3",
+        "cpu_percent": 18.5
+      }
+    ]
   }
 }

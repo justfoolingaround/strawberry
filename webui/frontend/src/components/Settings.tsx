@@ -1,36 +1,33 @@
-import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { sentence } from "../format";
 import { developerTools, setDeveloperTools } from "../nav";
-import { act, info, logout, state } from "../session";
+import { act, info, logout, reportError, state } from "../session";
 import { codecLabel, modeLabel, parseFrameRate, rateLabel, resolutionLabel } from "../settings";
 import { setTheme, type Theme, theme } from "../theme";
 import { notifications, setNotifications, toast } from "../toasts";
 import type { SettingsUpdate } from "../types";
+import { ExtensionsGroup } from "./Extensions";
 import type { Option } from "./ui";
-import { Button, Dialog, Group, Icon, IconButton, Loading, Segmented, Select, SwitchRow } from "./ui";
+import {
+  Button,
+  Choice,
+  Dialog,
+  Group,
+  Icon,
+  IconButton,
+  Loading,
+  Segmented,
+  Select,
+  Setting,
+  SwitchRow,
+} from "./ui";
 
-/** One setting: its name, what it does, and the control. */
-function Setting({
-  label,
-  supporting,
-  children,
-}: {
-  label: string;
-  supporting: string;
-  children: ComponentChildren;
-}) {
-  return (
-    <div class="setting">
-      <div class="setting-text">
-        <span class="md-title-medium">{label}</span>
-        <span class="md-body-medium li-supporting">{supporting}</span>
-      </div>
-      {children}
-    </div>
-  );
-}
+const ADULT_OPTIONS: Option<NonNullable<SettingsUpdate["adult"]>>[] = [
+  { value: "off", label: "Off", icon: "visibility_off" },
+  { value: "blur", label: "Blurred", icon: "blur_on" },
+  { value: "show", label: "Shown", icon: "visibility" },
+];
 
 const LOOKS: Option<Theme>[] = [
   { value: "auto", label: "Auto", icon: "brightness_auto" },
@@ -39,20 +36,8 @@ const LOOKS: Option<Theme>[] = [
   { value: "amoled", label: "AMOLED", icon: "contrast" },
 ];
 
-/** Up to this many choices sit side by side; more go in a dropdown. */
-const SEGMENTED_MAX = 4;
 /** How long "Restarting the stream…" stays up. */
 const RESTART_NOTE_MS = 4000;
-
-/** Segmented buttons for a few options, a dropdown for many. */
-function Choice<T extends string>(props: {
-  label: string;
-  value: T;
-  options: Option<T>[];
-  onChange: (v: T) => void;
-}) {
-  return props.options.length <= SEGMENTED_MAX ? <Segmented {...props} /> : <Select {...props} />;
-}
 
 const asOptions = <T extends string>(values: readonly T[], label: (v: T) => string): Option<T>[] =>
   values.map((v) => ({ value: v, label: label(v) }));
@@ -92,113 +77,152 @@ export function Settings() {
   };
 
   return (
-    <section class="settings" aria-label="Settings">
-      <Group
-        title="Stream quality"
-        action={<IconButton icon="info" label="About stream quality" onClick={() => setAbout(true)} />}
-      >
-        <Setting label="Resolution" supporting="Auto uses the best the video has, up to 1080p.">
-          <Select
-            label="Resolution"
-            value={st.resolution}
-            options={resolutions}
-            onChange={(v) => change({ resolution: v }, "quality")}
-          />
-        </Setting>
-        <Setting label="Frame rate" supporting="Auto follows the video, up to 60.">
-          <Select label="Frame rate" value={String(st.fps)} options={rates} onChange={pickRate} />
-        </Setting>
-        {restarting?.startsWith("Changing") && (
-          <p class="note md-body-medium" role="status">
-            <Loading small /> {restarting}…
-          </p>
-        )}
-      </Group>
-
-      <Group title="Stream">
-        <Setting label="Mode" supporting="Share as a Go Live stream, as a camera, or play sound only.">
-          <Segmented
-            label="Mode"
-            value={st.mode}
-            options={modes}
-            onChange={(v) => change({ mode: v }, "restart")}
-          />
-        </Setting>
-        <Setting label="Codec" supporting="The video format. Auto lets Strawberry choose.">
-          <Choice
-            label="Codec"
-            value={st.codec}
-            options={codecs}
-            onChange={(v) => change({ codec: v }, "restart")}
-          />
-        </Setting>
-        <Setting label="Profile" supporting="Fast uses the least processing; High looks best.">
-          <Segmented
-            label="Profile"
-            value={st.profile}
-            options={profiles}
-            onChange={(v) => change({ profile: v }, "restart")}
-          />
-        </Setting>
-        <p class="note md-body-medium" role="status">
-          {restarting?.startsWith("Restarting") ? (
-            <>
+    <section class="screen settings" aria-label="Settings">
+      <div class="settings-columns">
+        <Group
+          title="Stream quality"
+          action={<IconButton icon="info" label="About stream quality" onClick={() => setAbout(true)} />}
+        >
+          <Setting label="Resolution" supporting="Auto uses the best the video has, up to 1080p.">
+            <Select
+              label="Resolution"
+              value={st.resolution}
+              options={resolutions}
+              onChange={(v) => change({ resolution: v }, "quality")}
+            />
+          </Setting>
+          <Setting label="Frame rate" supporting="Auto follows the video, up to 60.">
+            <Select label="Frame rate" value={String(st.fps)} options={rates} onChange={pickRate} />
+          </Setting>
+          {restarting?.startsWith("Changing") && (
+            <p class="note md-body-medium" role="status">
               <Loading small /> {restarting}…
-            </>
-          ) : (
-            <>
-              <Icon name="info" /> Changing the mode, codec or profile restarts the stream once.
-            </>
+            </p>
           )}
-        </p>
-        <SwitchRow
-          checked={st.keep_open}
-          onChange={(on) => change({ keep_open: on }, "none")}
-          label="Keep the stream open when idle"
-          supporting="Viewers see a status screen between videos instead of the stream ending."
-        />
-      </Group>
+        </Group>
 
-      <Group title="Appearance">
-        <Setting label="Theme" supporting="AMOLED is pure black. Kept on this device.">
-          <Segmented<Theme> label="Theme" value={theme.value} options={LOOKS} onChange={setTheme} />
-        </Setting>
-      </Group>
-
-      <Group title="Notifications">
-        <SwitchRow
-          checked={notifications.value}
-          onChange={setNotifications}
-          label="Show notifications"
-          supporting="“Up next”, “Added to the queue” and similar. Errors still show in the player. Kept on this device."
-        />
-      </Group>
-
-      {info.value?.developer_tools && (
-        <Group title="Developer">
+        <Group title="Stream">
+          <Setting label="Mode" supporting="Share as a Go Live stream, as a camera, or play sound only.">
+            <Segmented
+              label="Mode"
+              value={st.mode}
+              options={modes}
+              onChange={(v) => change({ mode: v }, "restart")}
+            />
+          </Setting>
+          <Setting label="Codec" supporting="The video format. Auto lets Strawberry choose.">
+            <Choice
+              label="Codec"
+              value={st.codec}
+              options={codecs}
+              onChange={(v) => change({ codec: v }, "restart")}
+            />
+          </Setting>
+          <Setting label="Profile" supporting="Fast uses the least processing; High looks best.">
+            <Segmented
+              label="Profile"
+              value={st.profile}
+              options={profiles}
+              onChange={(v) => change({ profile: v }, "restart")}
+            />
+          </Setting>
+          <p class="note md-body-medium" role="status">
+            {restarting?.startsWith("Restarting") ? (
+              <>
+                <Loading small /> {restarting}…
+              </>
+            ) : (
+              <>
+                <Icon name="info" /> Changing the mode, codec or profile restarts the stream once.
+              </>
+            )}
+          </p>
           <SwitchRow
-            checked={developerTools.value}
-            onChange={setDeveloperTools}
-            label="Developer tools"
-            supporting="Adds a Statistics screen: latency, frames sent and dropped, retransmissions and what the server costs. Kept on this device."
+            checked={st.keep_open}
+            onChange={(on) => change({ keep_open: on }, "none")}
+            label="Keep the stream open when idle"
+            supporting="Viewers see a status screen between videos instead of the stream ending."
           />
         </Group>
-      )}
 
-      <Group title="Account">
-        <div class="li">
-          <span class="avatar" aria-hidden="true">
-            <Icon name="person" />
-          </span>
-          <span class="li-text">
-            <span class="md-body-large">Signed in</span>
-            <span class="li-supporting md-body-medium">Strawberry remote</span>
-          </span>
-          <Button danger icon="logout" onClick={() => setSignOut(true)}>
-            Log out
-          </Button>
-        </div>
-      </Group>
+        <Group title="Playback">
+          <SwitchRow
+            checked={st.autoplay}
+            onChange={(on) => change({ autoplay: on }, "none")}
+            label="Autoplay"
+            supporting="When the queue runs out, play what comes next: the next episode, YouTube's up next"
+          />
+          <SwitchRow
+            checked={st.subtitles === "auto"}
+            onChange={(on) => change({ subtitles: on ? "auto" : "off" }, "none")}
+            label="Subtitles"
+            supporting={`Show the track in ${st.subtitle_languages.join(", ")} when an item has one. Switch tracks from the player.`}
+          />
+        </Group>
+
+        <Group title="Privacy">
+          <Setting
+            label="Adult sources"
+            supporting="Off hides them everywhere and refuses their links. Blurred hides their thumbnails until you turn the blur off."
+          >
+            <Segmented
+              label="Adult sources"
+              value={st.adult}
+              options={ADULT_OPTIONS}
+              onChange={(v) => {
+                change({ adult: v }, "none");
+                void api.info().then((i) => (info.value = i), reportError);
+              }}
+            />
+          </Setting>
+          <SwitchRow
+            checked={st.incognito}
+            onChange={(on) => change({ incognito: on }, "none")}
+            label="Incognito"
+            supporting="Leave no trace on this machine: nothing goes in the history, the saved session keeps no queue, and titles stay out of the log. It does not hide anything from Discord or from the source."
+          />
+        </Group>
+
+        <Group
+          title="On this device"
+          action={<span class="md-body-small group-note">Kept in this browser</span>}
+        >
+          <Setting label="Theme" supporting="AMOLED is pure black.">
+            <Segmented<Theme> label="Theme" value={theme.value} options={LOOKS} onChange={setTheme} />
+          </Setting>
+          <SwitchRow
+            checked={notifications.value}
+            onChange={setNotifications}
+            label="Show notifications"
+            supporting="“Up next”, “Added to the queue” and similar. Errors still show in the player."
+          />
+          {info.value?.developer_tools && (
+            <SwitchRow
+              checked={developerTools.value}
+              onChange={setDeveloperTools}
+              label="Developer tools"
+              supporting="Adds a Statistics screen: latency, frames sent and dropped, retransmissions and what the server costs."
+            />
+          )}
+        </Group>
+
+        <ExtensionsGroup />
+
+        <Group title="Account">
+          <div class="li">
+            <span class="avatar" aria-hidden="true">
+              <Icon name="person" />
+            </span>
+            <span class="li-text">
+              <span class="md-body-large">Signed in</span>
+              <span class="li-supporting md-body-medium">Strawberry remote</span>
+            </span>
+            <Button danger icon="logout" onClick={() => setSignOut(true)}>
+              Log out
+            </Button>
+          </div>
+        </Group>
+      </div>
 
       <Dialog
         open={about}

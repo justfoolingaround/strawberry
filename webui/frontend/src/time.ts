@@ -25,6 +25,15 @@ export function formatTime(seconds: number): string {
   return h > 0 ? `${h}:${pad2(m)}:${pad2(s)}` : `${pad2(m)}:${pad2(s)}`;
 }
 
+/** Seconds behind live under which a stream reads as simply "Live". */
+const AT_LIVE_SECONDS = 1.5;
+
+/** A live item's place: `Live`, or how far behind its broadcaster it is. */
+export function behindLabel(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < AT_LIVE_SECONDS) return "Live";
+  return `Live · ${seconds.toFixed(1)} s behind`;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }

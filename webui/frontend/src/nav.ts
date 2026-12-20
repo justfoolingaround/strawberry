@@ -1,17 +1,35 @@
 import { signal } from "@preact/signals";
+import type { SearchPhase } from "./search";
 import { info } from "./session";
 import { onOff, preference } from "./storage";
 
 /** One main tab does everything day to day; the others are settings. */
-export type Tab = "remote" | "library" | "stats" | "settings";
+export type Tab = "remote" | "search" | "library" | "stats" | "settings";
 
 export const tab = signal<Tab>("remote");
 /** The queue sheet on a phone: open or peeking. */
 export const queueOpen = signal(false);
 /** Bumped to put the cursor in the "paste a link" field, wherever it is. */
 export const focusAdd = signal(0);
+/** A search asked for from elsewhere (the palette): what to look for and where;
+ * the Search screen takes it and clears it. */
+export const searchRequest = signal<{ query: string; source: string | null } | null>(null);
+/** What is typed in the search field, where it looks, and what it found: kept
+ * here, not in the screen, so switching tabs does not wipe it. */
+export const searchQuery = signal("");
+export const searchSource = signal("");
+export const searchAnswer = signal<SearchPhase>({ kind: "idle" });
+/** Bumped to put the cursor in the search field. */
+export const focusSearch = signal(0);
 /** Whether the channel sheet is open. */
 export const channelOpen = signal(false);
+
+/** Open the Search screen, with the cursor in its field. */
+export function startSearching(query = "", source: string | null = null): void {
+  searchRequest.value = { query, source };
+  focusSearch.value += 1;
+  go("search");
+}
 
 /** Open the queue and put the cursor in the "paste a link" field. */
 export function startAdding(): void {

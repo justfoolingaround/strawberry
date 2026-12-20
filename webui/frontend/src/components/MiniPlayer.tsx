@@ -1,6 +1,6 @@
 import { api } from "../api";
 import { artworkUrl } from "../artwork";
-import { sourceLabel } from "../describe";
+import { blurred, sourceLabel } from "../describe";
 import { go } from "../nav";
 import { act, state } from "../session";
 import { Artwork, IconButton } from "./ui";
@@ -20,7 +20,7 @@ export function MiniPlayer() {
         onClick={() => go("remote")}
         aria-label={`Open the player: ${cur.title}`}
       >
-        <Artwork name="np-art" class="thumb" src={artworkUrl.value} />
+        <Artwork name="np-art" class="thumb" src={artworkUrl.value} blur={blurred(cur, state.value)} />
         <span class="li-text">
           <span class="mini-title md-title-small">{cur.title}</span>
           <span class="li-supporting md-body-small">{sourceLabel(cur)}</span>

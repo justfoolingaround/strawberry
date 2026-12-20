@@ -12,11 +12,14 @@ from fastapi.responses import JSONResponse, Response
 from strawberry.app.errors import CommandError
 from strawberry.app.log import get_logger
 from strawberry.app.player.controller import Controller
+from strawberry.app.search.service import Search
 from strawberry_webui.auth import Authenticator
 from strawberry_webui.prefix import UnderPrefix
+from strawberry_webui.routes.extensions import extension_routes
 from strawberry_webui.routes.live import live_routes
 from strawberry_webui.routes.player import player_routes
 from strawberry_webui.routes.queue import queue_routes
+from strawberry_webui.routes.search import search_routes
 from strawberry_webui.routes.session import login_routes, session_guard
 from strawberry_webui.routes.site import site_routes, static_dir
 from strawberry_webui.routes.views import view_routes
@@ -29,6 +32,7 @@ def create_app(
     controller: Controller,
     auth: Authenticator,
     *,
+    search: Search | None = None,
     secure_cookies: bool = False,
     trust_proxy: bool = False,
     base_path: str = "",
@@ -36,6 +40,8 @@ def create_app(
     static: Path | None = None,
     start_controller: bool = True,
 ) -> FastAPI:
+    finder = search if search is not None else Search(controller.extensions)
+
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         if start_controller:
@@ -44,6 +50,7 @@ def create_app(
             yield
         finally:
             await controller.close()
+            await finder.close()
 
     app = FastAPI(
         title="strawberry-webui",
@@ -93,9 +100,13 @@ def create_app(
             base_path=base_path,
         )
     )
-    app.include_router(view_routes(controller, guard, developer_tools=developer_tools))
+    app.include_router(
+        view_routes(controller, finder, guard, developer_tools=developer_tools)
+    )
     app.include_router(voice_routes(controller, guard))
     app.include_router(queue_routes(controller, guard))
+    app.include_router(search_routes(finder, guard))
+    app.include_router(extension_routes(controller, guard))
     app.include_router(player_routes(controller, guard))
     app.include_router(live_routes(controller, auth, guard))
     app.include_router(site_routes(static if static is not None else static_dir()))

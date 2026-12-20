@@ -86,3 +86,12 @@ export function mediaTotals(m: MediaRates): string {
 /** `4.2 s`, or a dash when nothing is buffering. */
 export const secondsAhead = (seconds: number | null): string =>
   seconds === null ? "–" : `${seconds.toFixed(1)} s`;
+
+const PERCENT_PER_CORE = 100;
+
+/** CPU as the system counts it, 100 being one whole core, and so in cores when it is more:
+ * "193% (1.9 cores)" is two cores nearly busy, not a fault in the number. */
+export function cpuText(percent: number): string {
+  const text = `${percent.toFixed(0)}%`;
+  return percent > PERCENT_PER_CORE ? `${text} (${(percent / PERCENT_PER_CORE).toFixed(1)} cores)` : text;
+}

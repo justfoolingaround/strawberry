@@ -93,6 +93,10 @@ class Authenticator:
             body = cast("object", self._signer.loads(token))
         except BadData:
             return None
+        if self._signer.dumps(body) != token:
+            return (
+                None  # a spelling that decodes the same is still not the token issued
+            )
         if not isinstance(body, list):
             return None
         fields = cast("list[object]", body)

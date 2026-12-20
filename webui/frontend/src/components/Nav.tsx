@@ -3,12 +3,13 @@ import type { IconName } from "./ui";
 import { Icon } from "./ui";
 
 const REMOTE = { id: "remote", label: "Remote", icon: "cast" } as const;
+const SEARCH = { id: "search", label: "Search", icon: "search" } as const;
 const LIBRARY = { id: "library", label: "Library", icon: "library_music" } as const;
 const STATS = { id: "stats", label: "Stats", icon: "monitoring" } as const;
 const SETTINGS = { id: "settings", label: "Settings", icon: "settings" } as const;
 
 function destinations(): { id: Tab; label: string; icon: IconName }[] {
-  return statsVisible() ? [REMOTE, LIBRARY, STATS, SETTINGS] : [REMOTE, LIBRARY, SETTINGS];
+  return statsVisible() ? [REMOTE, SEARCH, LIBRARY, STATS, SETTINGS] : [REMOTE, SEARCH, LIBRARY, SETTINGS];
 }
 
 /** A navigation bar on a phone, a rail where there is room (the CSS decides). */

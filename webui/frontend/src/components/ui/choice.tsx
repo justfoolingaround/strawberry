@@ -206,3 +206,16 @@ export function Select<T extends string>({
     </div>
   );
 }
+
+/** Up to this many choices sit side by side; more go in a dropdown. */
+const SEGMENTED_MAX = 4;
+
+/** Segmented buttons for a few options, a dropdown for many. */
+export function Choice<T extends string>(props: {
+  label: string;
+  value: T;
+  options: Option<T>[];
+  onChange: (v: T) => void;
+}) {
+  return props.options.length <= SEGMENTED_MAX ? <Segmented {...props} /> : <Select {...props} />;
+}

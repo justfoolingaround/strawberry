@@ -96,10 +96,21 @@ function ChannelChip() {
 }
 
 const TITLES: Record<Exclude<Tab, "remote">, string> = {
+  search: "Search",
   library: "Library",
   stats: "Statistics",
   settings: "Settings",
 };
+
+/** Shown whenever nothing is being kept, so it is never on by accident. */
+function IncognitoMark() {
+  if (!state.value?.settings.incognito) return null;
+  return (
+    <Chip icon="visibility_off" title="Incognito: nothing is kept in the history or the log">
+      Incognito
+    </Chip>
+  );
+}
 
 export function TopBar({ screen }: { screen: Tab }) {
   return (
@@ -112,6 +123,7 @@ export function TopBar({ screen }: { screen: Tab }) {
       ) : (
         <h1 class="md-title-large">{TITLES[screen]}</h1>
       )}
+      <IncognitoMark />
       <ConnectionStatus />
     </header>
   );

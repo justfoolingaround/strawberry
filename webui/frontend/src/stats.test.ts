@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   advance,
+  cpuText,
   heartbeatsFailing,
   heartbeatsLost,
   mediaTotals,
@@ -86,5 +87,17 @@ describe("the statistics' words", () => {
     );
     expect(secondsAhead(4.26)).toBe("4.3 s");
     expect(secondsAhead(null)).toBe("–");
+  });
+});
+
+describe("cpuText", () => {
+  it.each([
+    [0, "0%"],
+    [80.4, "80%"],
+    [100, "100%"],
+    [193, "193% (1.9 cores)"],
+    [400, "400% (4.0 cores)"],
+  ])("says %f as %s", (percent, text) => {
+    expect(cpuText(percent)).toBe(text);
   });
 });

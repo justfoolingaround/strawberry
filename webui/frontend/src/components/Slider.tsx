@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { formatTime, fractionsOf, pointerToTime, seekTarget } from "../time";
+import { behindLabel, formatTime, fractionsOf, pointerToTime, seekTarget } from "../time";
 
 const WAVE_LENGTH_PX = 40;
 const WAVE_AMPLITUDE_PX = 3;
@@ -100,6 +100,8 @@ interface Props {
   loading?: boolean;
   label?: string;
   onSeek: (position: number) => void;
+  /** for a live item: how far behind its broadcaster it is, and how to catch up */
+  live?: { behind: number | null; onRejoin: () => void };
 }
 
 /**
@@ -116,6 +118,7 @@ export function Slider({
   loading = false,
   label = "Seek",
   onSeek,
+  live,
 }: Props) {
   const track = useRef<HTMLDivElement>(null);
   const width = useWidth(track);
@@ -166,10 +169,23 @@ export function Slider({
           </div>
         )}
       </div>
-      <div class="slider-times md-label-medium" aria-hidden="true">
-        <span>{formatTime(shown)}</span>
-        <span>{duration === null ? "Live" : formatTime(dur)}</span>
-      </div>
+      <Times shown={shown} duration={duration} live={live} />
+    </div>
+  );
+}
+
+/** Where it is and how long it runs; for a live item, a way back to the edge. */
+function Times({ shown, duration, live }: { shown: number; duration: number | null; live: Props["live"] }) {
+  return (
+    <div class="slider-times md-label-medium">
+      <span aria-hidden="true">{formatTime(shown)}</span>
+      {duration === null && live ? (
+        <button type="button" class="slider-live state" title="Jump to the live edge" onClick={live.onRejoin}>
+          {behindLabel(live.behind)}
+        </button>
+      ) : (
+        <span aria-hidden="true">{duration === null ? "Live" : formatTime(duration)}</span>
+      )}
     </div>
   );
 }

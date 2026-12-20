@@ -1,7 +1,8 @@
 export { Button, Chip, IconButton } from "./buttons";
-export { type Option, Segmented, Select, SwitchRow } from "./choice";
-export { Artwork, Avatar, Banner, EmptyState, Group } from "./display";
+export { Choice, type Option, Segmented, Select, SwitchRow } from "./choice";
+export { Artwork, Avatar, Banner, EmptyState, Group, Setting } from "./display";
 export { TextField } from "./field";
-export { Icon, type IconName, Loading } from "./icons";
+export { Glyph, Icon, type IconName, Loading } from "./icons";
+export { stepIndex } from "./keys";
 export { MenuButton } from "./menu";
-export { Dialog, Sheet } from "./surfaces";
+export { Dialog, Modal, Sheet } from "./surfaces";

@@ -1,13 +1,14 @@
 import { api } from "../api";
 import { artworkUrl } from "../artwork";
-import { isBuffering, statusOf, subtitleOf } from "../describe";
+import { blurred, isBuffering, statusOf, subtitleOf } from "../describe";
 import { startAdding } from "../nav";
 import { act, currentPosition, state } from "../session";
+import { choices, shownLabel } from "../subtitles";
 import { SKIP_SECONDS } from "../time";
 import type { State } from "../types";
 import { IdleHome } from "./IdleHome";
 import { Slider } from "./Slider";
-import { Artwork, Button, Icon, IconButton, Loading } from "./ui";
+import { Artwork, Button, Icon, IconButton, Loading, MenuButton } from "./ui";
 
 /** Which call the big play button makes: pause while playing, otherwise play or resume. */
 const playPauseCall = (status: State["status"]) =>
@@ -22,6 +23,7 @@ function Hero({ s, buffering }: { s: State; buffering: boolean }) {
         name={s.current ? "np-art" : undefined}
         class="hero"
         src={s.current ? artworkUrl.value : null}
+        blur={blurred(s.current, s)}
       />
       {(connecting || buffering) && (
         <span class="now-art-busy">
@@ -100,7 +102,36 @@ function Transport({ s, canSeek }: { s: State; canSeek: boolean }) {
         disabled={!s.current && !s.queue.length}
         onClick={() => act(api.skip)}
       />
+      <SubtitleMenu s={s} />
     </fieldset>
+  );
+}
+
+/** A closed-caption button: lit while subtitles are on, with the choices in a menu above it. */
+function SubtitleMenu({ s }: { s: State }) {
+  const shown = s.subtitles;
+  if (!shown || shown.tracks.length === 0) return null;
+  const on = shown.selected !== null;
+  return (
+    <MenuButton
+      label="Subtitles"
+      align="end"
+      placement="above"
+      entries={choices(shown).map((c) => ({
+        label: c.label,
+        ...(c.current ? { icon: "check" as const } : {}),
+        onSelect: () => void act(() => api.subtitles(c.track)),
+      }))}
+      render={(trigger) => (
+        <IconButton
+          icon="closed_caption"
+          label={`Subtitles: ${shownLabel(shown)}`}
+          tone={on ? "tonal" : "standard"}
+          pressed={on}
+          {...trigger}
+        />
+      )}
+    />
   );
 }
 
@@ -125,6 +156,9 @@ export function NowPlaying() {
         buffered={s.current ? s.buffered : null}
         loading={s.status === "connecting"}
         onSeek={(p) => void act(() => api.seek({ position: p }))}
+        {...(s.current && s.duration === null && s.status === "playing"
+          ? { live: { behind: s.behind_live, onRejoin: () => void act(api.live) } }
+          : {})}
       />
       <Transport s={s} canSeek={canSeek} />
     </section>

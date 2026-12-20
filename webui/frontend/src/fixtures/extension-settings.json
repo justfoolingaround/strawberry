@@ -1,0 +1,44 @@
+{
+  "schema": {
+    "additionalProperties": false,
+    "description": "Settings for the test extensions: a bounded number, a choice and a secret.",
+    "properties": {
+      "delay": {
+        "default": 2,
+        "maximum": 4,
+        "minimum": 1,
+        "title": "Delay",
+        "type": "integer"
+      },
+      "mood": {
+        "default": "calm",
+        "enum": ["calm", "loud"],
+        "title": "Mood",
+        "type": "string"
+      },
+      "key": {
+        "anyOf": [
+          {
+            "format": "password",
+            "type": "string",
+            "writeOnly": true
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Key"
+      }
+    },
+    "title": "ToySettings",
+    "type": "object"
+  },
+  "values": {
+    "delay": 3,
+    "mood": "calm"
+  },
+  "secrets": {
+    "key": true
+  }
+}

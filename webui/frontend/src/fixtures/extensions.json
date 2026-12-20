@@ -1,0 +1,98 @@
+[
+  {
+    "id": "youtube",
+    "name": "YouTube",
+    "kind": "source",
+    "version": "0",
+    "description": "Videos, live streams and playlists from YouTube.",
+    "icon": {
+      "path": "m415-328 218-141q7-4.5 7-12.75T633-495L415-636q-8-5-15.5-.5T392-623v282q0 9 7.5 13.5t15.5-.5ZM140-160q-24 0-42-18t-18-42v-520q0-24 18-42t42-18h680q24 0 42 18t18 42v520q0 24-18 42t-42 18H140Zm0-60h680v-520H140v520Zm0 0v-520 520Z",
+      "viewbox": "0 -960 960 960"
+    },
+    "requires": ["yt-dlp"],
+    "capabilities": 127,
+    "offers": ["metadata", "streams", "listing", "search", "peek", "ytdlp", "next"],
+    "state": "dormant",
+    "problem": null,
+    "settings": true
+  },
+  {
+    "id": "twitch",
+    "name": "Twitch",
+    "kind": "source",
+    "version": "0",
+    "description": "Twitch channels, categories, past broadcasts and clips.",
+    "icon": {
+      "path": "m429-379 181-116q14-8.79 14-24.89Q624-536 610-545L429-661q-15-10-30.5-1T383-635v230q0 18 15.5 27t30.5-1ZM140-200q-24 0-42-18t-18-42v-520q0-24 18-42t42-18h680q24 0 42 18t18 42v520q0 24-18 42t-42 18H630v50q0 12.75-8.62 21.37Q612.75-120 600-120H360q-12.75 0-21.37-8.63Q330-137.25 330-150v-50H140Zm0-60h680v-520H140v520Zm0 0v-520 520Z",
+      "viewbox": "0 -960 960 960"
+    },
+    "requires": ["yt-dlp", "stream-proxy"],
+    "capabilities": 63,
+    "offers": ["metadata", "streams", "listing", "search", "peek", "ytdlp"],
+    "state": "dormant",
+    "problem": null,
+    "settings": true
+  },
+  {
+    "id": "webtorrent",
+    "name": "Torrents",
+    "kind": "source",
+    "version": "0",
+    "description": "Magnet links and .torrent files, streamed while they download.",
+    "icon": {
+      "path": "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm-1-13v6H8l4 4 4-4h-3V7h-2Z",
+      "viewbox": "0 0 24 24"
+    },
+    "requires": [],
+    "capabilities": 87,
+    "offers": ["metadata", "streams", "listing", "peek", "next"],
+    "state": "dormant",
+    "problem": null,
+    "settings": false
+  },
+  {
+    "id": "stream-proxy",
+    "name": "Stream proxy",
+    "kind": "dependency",
+    "version": "0",
+    "description": "Reads HLS streams in Python and serves them to the player locally: right headers, verified certificates, live streams followed at their edge, and segments a source cuts left out.",
+    "icon": null,
+    "requires": [],
+    "capabilities": 0,
+    "offers": [],
+    "state": "dormant",
+    "problem": null,
+    "settings": true
+  },
+  {
+    "id": "yt-dlp",
+    "name": "yt-dlp",
+    "kind": "dependency",
+    "version": "0",
+    "description": "Resolves and searches the many sites yt-dlp knows.",
+    "icon": null,
+    "requires": [],
+    "capabilities": 0,
+    "offers": [],
+    "state": "dormant",
+    "problem": null,
+    "settings": false
+  },
+  {
+    "id": "web",
+    "name": "Web pages",
+    "kind": "source",
+    "version": "0",
+    "description": "Any page with a video that yt-dlp understands.",
+    "icon": {
+      "path": "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16Zm-1 1v14h2V5h-2ZM5 11v2h14v-2H5Z",
+      "viewbox": "0 0 24 24"
+    },
+    "requires": ["yt-dlp"],
+    "capabilities": 39,
+    "offers": ["metadata", "streams", "listing", "ytdlp"],
+    "state": "dormant",
+    "problem": null,
+    "settings": false
+  }
+]

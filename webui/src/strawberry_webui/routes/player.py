@@ -1,9 +1,9 @@
-"""Transport controls."""
+"""Transport controls and the subtitle track."""
 
 from fastapi import APIRouter
 from fastapi.params import Depends as DependsMarker
 
-from strawberry.app.models import SeekRequest, State
+from strawberry.app.models import SeekRequest, State, SubtitleChoice
 from strawberry.app.player.controller import Controller
 
 
@@ -30,8 +30,16 @@ def player_routes(controller: Controller, guard: DependsMarker) -> APIRouter:
     async def skip() -> State:
         return await controller.skip()
 
+    @router.post("/api/player/live")
+    async def live() -> State:
+        return await controller.to_live_edge()
+
     @router.post("/api/player/seek")
     async def seek(body: SeekRequest) -> State:
         return controller.seek(body.position, body.delta)
+
+    @router.post("/api/subtitles")
+    async def subtitles(body: SubtitleChoice) -> State:
+        return controller.set_subtitles(body)
 
     return router

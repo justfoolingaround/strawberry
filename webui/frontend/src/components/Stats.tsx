@@ -14,6 +14,7 @@ import { sparkPoints } from "../history";
 import {
   advance,
   CPU_WARN_PERCENT,
+  cpuText,
   heartbeatsFailing,
   LOOP_LAG_WARN_MS,
   mediaTotals,
@@ -202,12 +203,21 @@ function BufferPanel({ r }: Panel) {
 function ServerPanel({ r }: Panel) {
   const p = r.process;
   return (
-    <Section title="Server" summary={`CPU ${p.cpu_percent.toFixed(0)}%`}>
+    <Section title="Server" summary={`CPU ${cpuText(p.cpu_percent)}`}>
       <Row
         label="CPU (this process)"
-        value={`${p.cpu_percent.toFixed(0)}%`}
+        value={cpuText(p.cpu_percent)}
         warn={p.cpu_percent > CPU_WARN_PERCENT}
       />
+      {p.busiest_threads.map((t) => (
+        <Row key={t.name} label={`Thread ${t.name}`} value={`${t.cpu_percent.toFixed(0)}% of a core`} />
+      ))}
+      {p.cores.length > 0 && (
+        <Row
+          label="Every core (whole machine)"
+          value={p.cores.map((load) => `${load.toFixed(0)}%`).join(" · ")}
+        />
+      )}
       <Row label="Event loop lag" value={formatMs(p.loop_lag_ms)} warn={p.loop_lag_ms > LOOP_LAG_WARN_MS} />
       <Row label="Memory" value={p.memory_mb === null ? "–" : formatMegabytes(p.memory_mb)} />
       <Row label="Threads" value={String(p.threads)} />

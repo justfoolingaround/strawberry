@@ -13,10 +13,23 @@ as TypeScript.
 type Mode = "go_live" | "camera" | "audio";
 type Status = "idle" | "connecting" | "playing" | "paused" | "error";
 interface Item { id: string; title: string; kind: "file" | "url"; detail: string;
-               duration: number | null }   // seconds: files when queued, links once looked up
+               duration: number | null;    // seconds: files when queued, links once looked up
+               auto: boolean;              // queued by autoplay; it gives way to anything a person adds
+               channel: string | null;     // who made it, once looked up
+               site: string | null;        // the place it is from, like "YouTube"
+               adult: boolean }            // from an adult source (see Adult sources)
 interface Channel { guild_id: string | null; channel_id: string;
                     guild_name: string | null; channel_name: string | null }
-interface Settings { mode: Mode; codec: string; profile: "high" | "balanced" | "fast" }
+interface Settings { mode: Mode; codec: string; profile: "high" | "balanced" | "fast";
+                     resolution: string; fps: string; keep_open: boolean; adult: "off" | "blur" | "show"; incognito: boolean; autoplay: boolean;
+                     subtitles: "auto" | "off";   // the default for each item
+                     subtitle_languages: string[] } // shown automatically, best first, e.g. ["en"]
+interface SubtitleTrack { id: string; label: string; language: string | null; // ISO, e.g. "en", "pt-br"
+                          forced: boolean; default: boolean }
+interface Subtitles { tracks: SubtitleTrack[];
+                      selected: string | null;  // id of the track on screen
+                      mode: string;             // "auto", "off" or the id asked for
+                      loading: boolean }        // the chosen track is still being read
 interface State {
   status: Status;
   phase: string | null;      // while "connecting": what is happening (spinner caption)
@@ -32,14 +45,62 @@ interface State {
   error: string | null;
   up_next_ready: boolean | null;  // the next item is already opened; null with nothing queued
   health: "smooth" | "catching_up" | "poor" | null;  // how the stream is holding up; null when not streaming
+  behind_live: number | null;  // seconds between when the broadcaster captured what is being sent and now; null unless a live stream says
+  subtitles: Subtitles | null;  // the item playing's tracks; null when nothing is playing
 }
 interface Directory { guilds: { id: string; name: string;
                       channels: { id: string; name: string; stage: boolean }[] }[] }
 interface Listing { path: string; parent: string | null;
                     entries: { name: string; kind: "dir" | "file"; size: number | null }[] }
 interface Info { codecs: string[]; modes: Mode[]; profiles: string[];
-                 media_browsing: boolean; developer_tools: boolean; version: string }
+                 media_browsing: boolean; developer_tools: boolean; version: string;
+                 search: SearchSource[] }
+interface Glyph { path: string; viewbox: string }   // SVG path data only; paint it in your own colour
+interface SearchSource { id: string; label: string; hint: string; icon: Glyph | null }
+interface SearchHit { source: string; url: string; title: string; channel: string | null;
+                      duration: number | null; live: boolean; playable: boolean;
+                      thumbnail: string | null; detail: string | null }
+interface ExtensionReport { id: string; name: string; kind: "source" | "dependency";
+                            version: string; description: string; icon: Glyph | null;
+                            requires: string[];
+                            capabilities: number;   // flags: 1 metadata, 2 streams, 4 listing,
+                                                    // 8 search, 16 peek, 32 yt-dlp
+                            offers: string[];       // the same, by name
+                            state: "dormant" | "ready" | "failed"; problem: string | null }
 ```
+
+## Search and extensions
+
+Where media comes from is up to *extensions* (see `docs/extensions.md`): YouTube,
+Twitch and yt-dlp ship with Strawberry; others install into the `strawberry.ext`
+namespace and are found at start-up.
+
+- `GET /api/search?q=<text>&source=<id>&limit=<1..25>` returns `SearchHit[]`,
+  best first (`source` defaults to `youtube`; `q` is 1 to 200 characters). `404`
+  for a source that cannot be searched, `502` with the source's reason when it
+  did not answer. Queue a hit with `POST /api/queue` and its `url` (and `title`,
+  so the queue does not look it up again). `playable: false` is an offline channel.
+- `GET /api/listing?url=<link>` says what a link holds, for choosing before anything is
+  queued: `{ multiple: boolean, title: string | null, entries: {url, title, duration}[],
+  truncated: boolean }`. `multiple: false` means the link is one thing (add it as it is; no
+  entries are listed). Each entry's `url` stands alone. A playlist, a torrent and a Twitch
+  category are all answered the same way. Reading a torrent's file list can take up to 45 s.
+- `POST /api/queue/many` `{ items: {url, title?, duration?}[1..500], play_next?, title? }`
+  queues the picked entries in the order given, as one notice. `422` if any is a link
+  nothing plays (and nothing is queued). ("Play all" is this with every entry.)
+- `info.search` lists the sources that can be searched, in the order to offer
+  them, each with the icon its extension brought.
+- `GET /api/extensions` returns an `ExtensionReport[]`: every extension found,
+  whether it is `dormant` (found, not needed yet), `ready` or `failed`, and if failed why. A broken extension never stops the server.
+  `settings: true` when it has settings to change.
+- `GET /api/extensions/{id}/settings` returns a `SettingsForm`: `schema` (the
+  settings' JSON Schema; a number may carry a `unit`), `values` (every value but the
+  secrets) and `secrets` (`{name: is it set}`; a secret's value is never sent). `404`
+  for an extension that is unknown or has no settings.
+- `PUT /api/extensions/{id}/settings` `{ values: {name: value} }` changes only the
+  names given (`null` clears a secret) and returns the new `SettingsForm`. They are
+  kept, and a running extension takes them at once. `422` with
+  `{detail: {problems: {name: why}}}` when a value does not fit; nothing is changed.
 
 ## Loading
 
@@ -69,7 +130,7 @@ while playing, so drift is corrected continuously.
 | `POST /api/logout` | | `204` |
 | `GET /api/info` | | `Info` |
 | `GET /api/state` | | `State` |
-| `GET /api/stats` | | `Stats`: latencies (gateway, media heartbeat), video/audio rates, NACK/PLI/FIR/RTX, drops, buffer, process |
+| `GET /api/stats` | | `Stats`: latencies (gateway, media heartbeat), video/audio rates, NACK/PLI/FIR/RTX, drops, buffer, process (`cpu_percent` is per core, so 193 is about two cores; `cores` is the whole machine; `busiest_threads` is what adds up to `cpu_percent`) |
 | `GET /api/health` | | `{ok: true}`, no login needed (container health check) |
 | `GET /api/directory` | | `Directory` (guilds with voice channels) |
 | `POST /api/voice/join` | `{channel_id, guild_id?}` | `State` |
@@ -84,7 +145,9 @@ while playing, so drift is corrected continuously.
 | `POST /api/player/resume` | | `State` |
 | `POST /api/player/stop` | | `State` (ends the current item; the queue is kept) |
 | `POST /api/player/skip` | | `State` (next item) |
+| `POST /api/player/live` | | `State`; a live stream is reopened at its newest moment (409 when nothing live is playing) |
 | `POST /api/player/seek` | `{position}` or `{delta}` | `State`; `409` if not `seekable` |
+| `POST /api/subtitles` | `{track}`: `"auto"`, `"off"` or a track id | `State`; `409` when nothing is playing or the item has no such track |
 | `GET /api/files?path=` | | `Listing` (media folder, relative path; `404` if disabled) |
 
 `file` in a queue request is a path relative to the media folder, as returned by
@@ -109,6 +172,37 @@ exponential backoff (0.5s up to 10s) and re-fetch `/api/state` on reconnect.
   open between items and when idle (`State.live`), showing a status screen
   (what is loading, what is next, errors). `Settings.keep_open = false` closes it
   when the queue empties. Audio mode still opens per item.
+- **Adult sources.** `Settings.adult` (`"off"` default, `"blur"`, `"show"`;
+  `POST /api/settings {adult}`). A source marked `adult = true` in its manifest takes no part
+  while it is `off`: it is not in `GET /api/info`'s `search`, cannot be searched
+  (404), is left out of the extension report, and a link of its own is refused with 403 when
+  queued. With `blur`, `Item.adult` and `SearchHit.adult` tell a client which thumbnails to
+  hide; the web remote blurs them. Changing it needs `GET /api/info` again (the sources
+  change). Nothing but the remote's settings turns it on.
+- **Incognito.** `Settings.incognito` (default `false`; `POST /api/settings {incognito}`): nothing
+  watched is kept on this machine. No row is added to the history (`GET /api/history` keeps
+  what was there before), the saved session holds no queue or current item, and titles, links and
+  command arguments are logged as `(private)`. It is saved with the other settings, so it stays on
+  across a restart. It hides nothing from Discord, the torrent swarm or the source site, and a
+  library's own debug output (yt-dlp, the torrent engine) is not filtered.
+- **Autoplay.** `Settings.autoplay` (default `false`; `POST /api/settings {autoplay}`):
+  when an item starts and nothing is queued, the item's source is asked what follows
+  (the next episode of a torrent, YouTube's up next). The answer joins the queue as one
+  item with `auto: true`. It is shown, can be removed or skipped like any item, and is
+  replaced by whatever a person adds. Sources with nothing to offer queue nothing.
+- **Subtitles.** Text subtitles are drawn into the picture, so every viewer sees them.
+  An item's tracks come from three places: files next to a local file (`Film.en.srt`,
+  or a `Subs/` folder), subtitle streams inside the file (`.mkv`), and files that go
+  with a torrent's video. `Subtitles.tracks` lists them for the item playing, and
+  `Settings.subtitles = "auto"` (the default) shows the first track in
+  `Settings.subtitle_languages` (default `["en"]`) that exists, as VLC and mpv do;
+  nothing is shown if none matches. `POST /api/subtitles {track}` switches while
+  playing with no restart: a track id applies to the item playing (and stays through
+  a stream reopening), `"off"` and `"auto"` also become `Settings.subtitles` for the
+  items after it. A large embedded track is read in the background, so `loading` is
+  true and `selected` is still the old one until it arrives. Bitmap subtitles (DVD,
+  Blu-ray) and yt-dlp's captions are not shown yet; right-to-left and CJK text need
+  fonts this build does not ship.
 - **Settings** gained `resolution` (`1080p`..`240p`, default `720p`), `fps`
   (`60|30|15`) and `keep_open`. Changing mode, codec, profile, resolution or fps
   reopens the stream; a playing item resumes where it was. `GET /api/info` lists

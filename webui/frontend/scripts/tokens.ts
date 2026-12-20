@@ -200,14 +200,24 @@ const TYPE: [string, number, number, number, number][] = [
   ["label-medium", 12, 16, 500, 0.5],
 ];
 
+/** Text is never drawn smaller than this, however small the UI is scaled. */
+const SMALLEST_TYPE_PX = 12;
+
+/** A design size in px as rem, so the whole UI follows the root size. */
+const rem = (px: number) => `${px / 16}rem`;
+
+/** A type size: rem, floored at the smallest readable size when it starts there. */
+const typeSize = (px: number) =>
+  px <= SMALLEST_TYPE_PX ? `max(${rem(px)}, ${SMALLEST_TYPE_PX}px)` : rem(px);
+
 function typeCss(): string {
   const vars: string[] = [];
   const classes: string[] = [];
   for (const [role, size, line, weight, track] of TYPE) {
     const p = `--md-sys-typescale-${role}`;
     vars.push(
-      `  ${p}-size: ${size / 16}rem;`,
-      `  ${p}-line-height: ${line / 16}rem;`,
+      `  ${p}-size: ${typeSize(size)};`,
+      `  ${p}-line-height: ${rem(line)};`,
       `  ${p}-weight: ${weight};`,
       `  ${p}-tracking: ${track / 16}rem;`,
     );
@@ -322,6 +332,26 @@ function reducedMotionCss(): string {
 
 const SPACE = [0, 4, 8, 12, 16, 20, 24, 32, 40, 48, 56, 64, 72];
 
+/** Sizes that stay in px when the UI is scaled: hairlines and focus rings stay
+ * crisp, the touch target and scrollbar keep their size. */
+const FIXED_PX = new Set([
+  "target",
+  "outline",
+  "outline-focus",
+  "focus-ring",
+  "scrollbar",
+  "scrollbar-inset",
+  "scrollbar-thumb-min",
+]);
+
+/** Phones (the compact window class, under 600px wide) draw the UI at this size;
+ * a percentage, so a larger default font in the browser still counts. */
+const COMPACT_MAX_PX = 599;
+const COMPACT_SCALE = "87.5%";
+
+/** A corner radius in px as rem; "full" and 0 stay as they are. */
+const scaled = (v: string) => (/^\d+px$/.test(v) && v !== "9999px" ? rem(Number.parseInt(v, 10)) : v);
+
 const COMPONENT = `
   --md-comp-target: 48px;
   --md-comp-icon: 24px;
@@ -352,10 +382,14 @@ const COMPONENT = `
   --md-comp-wave-amp: 3px;
   --md-comp-snack-max: 600px;
   --md-comp-menu-w: 280px;
+  --md-comp-adult-blur: 14px;
   --md-comp-sheet-side: 400px;
   --md-comp-pane-side: 440px;
   --md-comp-content-max: 1040px;
   --md-comp-progress: 4px;
+  --md-comp-scrollbar: 12px;
+  --md-comp-scrollbar-inset: 3px;
+  --md-comp-scrollbar-thumb-min: 48px;
   --md-comp-outline: 1px;
   --md-comp-outline-focus: 2px;
   --md-comp-focus-ring: 3px;
@@ -397,7 +431,7 @@ ${colorCss()}
   --md-ref-typeface-brand: "Roboto Flex Variable", Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
 ${typeCss()}
 
-${SHAPE.map(([n, v]) => `  --md-sys-shape-corner-${n}: ${v};`).join("\n")}
+${SHAPE.map(([n, v]) => `  --md-sys-shape-corner-${n}: ${scaled(v)};`).join("\n")}
 
 ${ELEVATION.map((v, i) => `  --md-sys-elevation-${i}: ${v};`).join("\n")}
 
@@ -410,8 +444,15 @@ ${ELEVATION.map((v, i) => `  --md-sys-elevation-${i}: ${v};`).join("\n")}
 
 ${motionCss()}
 
-${SPACE.map((v, i) => `  --md-sys-space-${i}: ${v}px;`).join("\n")}
-${COMPONENT}}
+${SPACE.map((v, i) => `  --md-sys-space-${i}: ${rem(v)};`).join("\n")}
+${COMPONENT.replace(/(--md-comp-([\w-]+): )(\d+)px;/g, (all, head: string, name: string, px: string) =>
+  FIXED_PX.has(name) ? all : `${head}${rem(Number(px))};`,
+)}}
+
+/* A phone shows the UI a little smaller: every size above is in rem. */
+@media (max-width: ${COMPACT_MAX_PX}px) {
+  :root { font-size: ${COMPACT_SCALE}; }
+}
 
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }

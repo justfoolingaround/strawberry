@@ -4,6 +4,9 @@ import * as v from "valibot";
  * `api.ts` and `ws.ts`, and the types the rest of the app uses are read off them, so what is
  * checked and what is assumed cannot drift apart. */
 
+/** Queue titles are limited by Unicode code points. */
+export const QUEUE_TITLE_LIMIT = 200;
+
 const nullable = <S extends v.GenericSchema>(schema: S) => v.nullable(schema);
 
 const Mode = v.picklist(["go_live", "camera", "audio"]);
@@ -15,12 +18,19 @@ const FrameRate = v.union([v.literal("auto"), v.literal(60), v.literal(30), v.li
 const Health = v.picklist(["smooth", "catching_up", "poor"]);
 
 const Item = v.object({
+  auto: v.boolean(),
   id: v.string(),
   title: v.string(),
   kind: Kind,
   detail: v.string(),
   /** seconds: files when queued, links once looked up */
   duration: nullable(v.number()),
+  /** who made it, once looked up */
+  channel: nullable(v.string()),
+  /** the name of the place it is from, like "YouTube" */
+  site: nullable(v.string()),
+  /** from an adult source: its thumbnail may be blurred */
+  adult: v.boolean(),
 });
 
 /** One line of what was played: `source` is what to queue it again from ("" if it cannot be). */
@@ -48,7 +58,36 @@ const Settings = v.object({
   profile: Profile,
   resolution: Resolution,
   fps: FrameRate,
+  autoplay: v.boolean(),
   keep_open: v.boolean(),
+  /** adult sources: hidden when "off", thumbnails blurred when "blur" */
+  adult: v.picklist(["off", "blur", "show"]),
+  /** leave no trace: nothing in the history, no saved queue, titles out of the log */
+  incognito: v.boolean(),
+  /** "auto" shows the track in the first preferred language the item has */
+  subtitles: v.picklist(["auto", "off"]),
+  /** languages shown automatically, best first */
+  subtitle_languages: v.array(v.string()),
+});
+
+const SubtitleTrack = v.object({
+  id: v.string(),
+  label: v.string(),
+  /** ISO code, e.g. `en` or `pt-br` */
+  language: nullable(v.string()),
+  forced: v.boolean(),
+  default: v.boolean(),
+});
+
+/** What can be shown for the item playing, and what is. */
+const Subtitles = v.object({
+  tracks: v.array(SubtitleTrack),
+  /** the id of the track on screen */
+  selected: nullable(v.string()),
+  /** `auto`, `off` or the id of the track asked for */
+  mode: v.string(),
+  /** the chosen track is still being read */
+  loading: v.boolean(),
 });
 
 /** A session that stopped without being left, and could carry on. */
@@ -100,6 +139,10 @@ export const StateSchema = v.object({
   up_next_ready: nullable(v.boolean()),
   /** how the stream is holding up; null when not streaming */
   health: nullable(Health),
+  /** seconds behind the broadcaster of a live item; null unless it says */
+  behind_live: nullable(v.number()),
+  /** the item's subtitle tracks; null when nothing is playing */
+  subtitles: nullable(Subtitles),
 });
 
 const DirChannel = v.object({ id: v.string(), name: v.string(), stage: v.boolean() });
@@ -126,6 +169,62 @@ export const ListingSchema = v.object({
   ),
 });
 
+/** A place a search can look; the server says which there are. */
+/** A glyph an extension brings: SVG path data and the box it is drawn in. */
+const Glyph = v.object({ path: v.string(), viewbox: v.string() });
+const SearchSource = v.object({
+  id: v.string(),
+  label: v.string(),
+  hint: v.string(),
+  adult: v.boolean(),
+  icon: nullable(Glyph),
+});
+
+/** One thing a search found. `playable` is false for what cannot be played now (an offline channel). */
+const SearchHit = v.object({
+  source: v.string(),
+  url: v.string(),
+  title: v.string(),
+  channel: nullable(v.string()),
+  duration: nullable(v.number()),
+  live: v.boolean(),
+  playable: v.boolean(),
+  thumbnail: nullable(v.string()),
+  /** a line under the title: a game and viewers, or "Offline" */
+  detail: nullable(v.string()),
+  /** from an adult source: its thumbnail may be blurred */
+  adult: v.boolean(),
+});
+export const SearchSchema = v.array(SearchHit);
+
+/** One extension as the server found it, and whether it has settings to show. */
+const Extension = v.object({
+  id: v.string(),
+  name: v.string(),
+  kind: v.picklist(["source", "dependency"]),
+  version: v.string(),
+  description: v.string(),
+  icon: nullable(Glyph),
+  state: v.picklist(["dormant", "ready", "failed"]),
+  problem: nullable(v.string()),
+  settings: v.boolean(),
+});
+export const ExtensionsSchema = v.array(Extension);
+
+/** Any JSON value, as the server sends it. */
+const Json: v.GenericSchema<Json> = v.lazy(() =>
+  v.union([v.string(), v.number(), v.boolean(), v.null(), v.array(Json), v.record(v.string(), Json)]),
+);
+export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+
+/** An extension's settings: its JSON Schema, the values, and which secrets are set
+ * (a secret's value is never sent). */
+export const SettingsFormSchema = v.object({
+  schema: v.record(v.string(), Json),
+  values: v.record(v.string(), Json),
+  secrets: v.record(v.string(), v.boolean()),
+});
+
 export const InfoSchema = v.object({
   codecs: v.array(v.string()),
   modes: v.array(Mode),
@@ -133,6 +232,7 @@ export const InfoSchema = v.object({
   resolutions: v.array(Resolution),
   frame_rates: v.array(FrameRate),
   media_browsing: v.boolean(),
+  search: v.array(SearchSource),
   version: v.string(),
   developer_tools: v.boolean(),
 });
@@ -194,6 +294,8 @@ export const StatsSchema = v.object({
   }),
   process: v.object({
     cpu_percent: v.number(),
+    cores: v.array(v.number()),
+    busiest_threads: v.array(v.object({ name: v.string(), cpu_percent: v.number() })),
     memory_mb: nullable(v.number()),
     threads: v.number(),
     loop_lag_ms: v.number(),
@@ -237,6 +339,10 @@ export type State = v.InferOutput<typeof StateSchema>;
 export type Directory = v.InferOutput<typeof DirectorySchema>;
 export type Listing = v.InferOutput<typeof ListingSchema>;
 export type Info = v.InferOutput<typeof InfoSchema>;
+export type SearchHit = v.InferOutput<typeof SearchHit>;
+export type SearchSource = v.InferOutput<typeof SearchSource>;
+export type Extension = v.InferOutput<typeof Extension>;
+export type SettingsForm = v.InferOutput<typeof SettingsFormSchema>;
 export type MediaRates = v.InferOutput<typeof MediaRates>;
 export type Stats = v.InferOutput<typeof StatsSchema>;
 export type NoticeLevel = v.InferOutput<typeof NoticeLevel>;
@@ -249,3 +355,41 @@ export type SettingsUpdate = Partial<v.InferOutput<typeof Settings>>;
 export type Auth = "unknown" | "in" | "out";
 /** The live connection to the server. */
 export type WsStatus = "connecting" | "open" | "closed";
+
+const ListingEntry = v.object({
+  url: v.string(),
+  title: nullable(v.string()),
+  duration: nullable(v.number()),
+});
+
+export const LinkListingSchema = v.object({
+  multiple: v.boolean(),
+  title: nullable(v.string()),
+  entries: v.array(ListingEntry),
+  truncated: v.boolean(),
+});
+
+export type LinkListing = v.InferOutput<typeof LinkListingSchema>;
+
+const QueueTitle = v.optional(
+  nullable(
+    v.pipe(
+      v.string(),
+      v.check((s) => Array.from(s).length <= QUEUE_TITLE_LIMIT),
+    ),
+  ),
+);
+const ChosenItem = v.object({
+  url: v.pipe(
+    v.string(),
+    v.check((s) => Array.from(s).length <= 2048),
+  ),
+  title: QueueTitle,
+  duration: v.optional(nullable(v.pipe(v.number(), v.minValue(0)))),
+});
+export const EnqueueManySchema = v.object({
+  items: v.pipe(v.array(ChosenItem), v.minLength(1), v.maxLength(500)),
+  play_next: v.optional(v.boolean()),
+  title: QueueTitle,
+});
+export type EnqueueManyRequest = v.InferOutput<typeof EnqueueManySchema>;

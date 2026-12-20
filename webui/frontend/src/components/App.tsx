@@ -1,6 +1,7 @@
 import { useSignalEffect } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { watchArtwork } from "../artwork";
+import { installShortcuts } from "../keyboard";
 import { installMediaSession, syncMediaSession } from "../mediasession";
 import { tab } from "../nav";
 import { auth, bootstrap, clock, state, wsStatus } from "../session";
@@ -10,11 +11,15 @@ import { startSocket, stopSocket } from "../ws";
 import { Announcer } from "./Announcer";
 import { ChannelSheet } from "./ChannelSheet";
 import { LibraryScreen } from "./LibraryScreen";
+import { LinkSheet } from "./LinkSheet";
 import { Login } from "./Login";
 import { MiniPlayer } from "./MiniPlayer";
 import { Nav } from "./Nav";
+import { Palette } from "./Palette";
 import { Remote } from "./Remote";
+import { SearchScreen } from "./SearchScreen";
 import { Settings } from "./Settings";
+import { Shortcuts } from "./Shortcuts";
 import { Stats } from "./Stats";
 import { Toasts } from "./Toasts";
 import { TopBar } from "./TopBar";
@@ -55,6 +60,9 @@ function Shell() {
   useEffect(installMediaSession, []);
   useSignalEffect(syncMediaSession);
 
+  // Ctrl+P, Ctrl+Shift+P and the single keys
+  useEffect(installShortcuts, []);
+
   const offline = wsStatus.value === "closed";
   return (
     <div ref={root} class="app">
@@ -66,6 +74,8 @@ function Shell() {
         <main class="main" id="main">
           {screen === "remote" ? (
             <Remote />
+          ) : screen === "search" ? (
+            <SearchScreen />
           ) : screen === "library" ? (
             <LibraryScreen />
           ) : screen === "stats" ? (
@@ -79,6 +89,9 @@ function Shell() {
         <Toasts />
       </div>
       <ChannelSheet />
+      <Palette />
+      <LinkSheet />
+      <Shortcuts />
       <Announcer />
     </div>
   );

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  behindLabel,
   formatTime,
   fractionsOf,
   interpolatePosition,
@@ -111,5 +112,17 @@ describe("splitting seconds into a clock", () => {
   it("pads to two digits", () => {
     expect(pad2(7)).toBe("07");
     expect(pad2(42)).toBe("42");
+  });
+});
+
+describe("how far behind live", () => {
+  it("is just Live when close, unknown, or not a number", () => {
+    expect(behindLabel(null)).toBe("Live");
+    expect(behindLabel(1.4)).toBe("Live");
+    expect(behindLabel(Number.NaN)).toBe("Live");
+  });
+  it("says how far behind it is with a tenth of a second", () => {
+    expect(behindLabel(1.5)).toBe("Live · 1.5 s behind");
+    expect(behindLabel(7.04)).toBe("Live · 7.0 s behind");
   });
 });
