@@ -53,7 +53,7 @@ img { max-width: 100%; }
   transition: opacity var(--md-sys-motion-spring-fast-effects-duration) var(--md-sys-motion-spring-fast-effects);
 }
 .state:hover::before, .target:hover .layer::before { opacity: var(--md-sys-state-hover); }
-.state:focus-visible::before, .target:focus-visible .layer::before { opacity: var(--md-sys-state-focus); }
+.state:focus-visible::before, .seg:has(input:focus-visible)::before, .target:focus-visible .layer::before { opacity: var(--md-sys-state-focus); }
 .state:active::before, .target:active .layer::before { opacity: var(--md-sys-state-pressed); }
 .state[data-dragged="true"]::before, .dragging .state::before { opacity: var(--md-sys-state-dragged); }
 .state:disabled::before, .target:disabled .layer::before { opacity: 0; }

@@ -1,0 +1,65 @@
+{
+  "at": 1797683918.6951718,
+  "uptime_seconds": 139.5,
+  "connected": true,
+  "streaming": true,
+  "stream": {
+    "width": 426,
+    "height": 240,
+    "fps": 15,
+    "bitrate_kbps": 260,
+    "codec": "H264"
+  },
+  "latency": {
+    "gateway_ms": 0.2168259998143185,
+    "media_ms": 0.38042799997128895,
+    "media_average_ms": 0.48062367022545266,
+    "media_worst_ms": 1.788903000033315,
+    "media_kind": "stream",
+    "heartbeats_sent": 16,
+    "heartbeats_acked": 16
+  },
+  "video": {
+    "frames": 88,
+    "packets": 283,
+    "bytes": 62957,
+    "fps": 0.0,
+    "packets_per_second": 0.0,
+    "kbps": 0.0
+  },
+  "audio": {
+    "frames": 295,
+    "packets": 295,
+    "bytes": 127479,
+    "fps": 0.0,
+    "packets_per_second": 0.0,
+    "kbps": 0.0
+  },
+  "feedback": {
+    "nack_messages": 0,
+    "nack_requested": 0,
+    "nack_answered": 0,
+    "pli": 0,
+    "fir": 0,
+    "other": 0,
+    "rtx_resent": 0,
+    "rtx_cached": 0
+  },
+  "drops": {
+    "source_video": 0,
+    "source_audio": 0,
+    "slips": 0,
+    "stalls": 0
+  },
+  "buffer": {
+    "seconds_ahead": 11.7,
+    "bytes_ahead": 287216,
+    "fill_kbps": 570.4
+  },
+  "process": {
+    "cpu_percent": 8.9,
+    "memory_mb": 235.6640625,
+    "threads": 6,
+    "loop_lag_ms": 0.0
+  }
+}

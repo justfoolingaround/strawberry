@@ -1,11 +1,15 @@
+import { useSignalEffect } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { watchArtwork } from "../artwork";
-import { act, auth, bootstrap, clock, state, tab, toast, wsStatus } from "../store";
-import { startSocket, stopSocket } from "../ws";
+import { installMediaSession, syncMediaSession } from "../mediasession";
+import { tab } from "../nav";
+import { auth, bootstrap, clock, state, wsStatus } from "../session";
+import { toast } from "../toasts";
 import { classify, windowClass } from "../window";
-import { AddSheet } from "./AddSheet";
+import { startSocket, stopSocket } from "../ws";
 import { Announcer } from "./Announcer";
 import { ChannelSheet } from "./ChannelSheet";
+import { LibraryScreen } from "./LibraryScreen";
 import { Login } from "./Login";
 import { MiniPlayer } from "./MiniPlayer";
 import { Nav } from "./Nav";
@@ -14,9 +18,7 @@ import { Settings } from "./Settings";
 import { Stats } from "./Stats";
 import { Toasts } from "./Toasts";
 import { TopBar } from "./TopBar";
-import { resumeText } from "../format";
-import { api } from "../api";
-import { Banner, Button } from "./ui";
+import { Banner } from "./ui";
 
 /** The signed-in app: a top bar, one screen, and navigation. The layout is
  * chosen by the app's own width (Material window size classes). */
@@ -28,7 +30,9 @@ function Shell() {
   useEffect(() => {
     const el = root.current;
     if (!el) return;
-    const measure = () => { windowClass.value = classify(el.getBoundingClientRect().width); };
+    const measure = () => {
+      windowClass.value = classify(el.getBoundingClientRect().width);
+    };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
@@ -47,56 +51,71 @@ function Shell() {
     was.current = channel;
   }, [channel]);
 
+  // the lock screen and headset controls follow what is playing
+  useEffect(installMediaSession, []);
+  useSignalEffect(syncMediaSession);
+
   const offline = wsStatus.value === "closed";
-  const discordDown = !offline && wsStatus.value === "open" && s && !s.ready;
   return (
     <div ref={root} class="app">
-     <div class="frame" data-window={windowClass.value} data-screen={screen}>
-      <TopBar screen={screen} />
-      <div class="banners">
-        {offline && <Banner icon="cloud_off">Can’t reach the Strawberry server. Trying again…</Banner>}
-        {s?.resume && !s.channel && (
-          <Banner icon="refresh" tone="info"
-            action={<Button variant="filled" onClick={() => void act(api.resumeSession)}>Resume</Button>}>
-            {resumeText(s.resume)}
-          </Banner>
-        )}
-        {discordDown && <Banner icon="sync">Discord isn’t connected yet. Playback starts once it is.</Banner>}
+      <div class="frame" data-window={windowClass.value} data-screen={screen}>
+        <TopBar screen={screen} />
+        <div class="banners">
+          {offline && <Banner icon="cloud_off">Can’t reach the Strawberry server. Trying again…</Banner>}
+        </div>
+        <main class="main" id="main">
+          {screen === "remote" ? (
+            <Remote />
+          ) : screen === "library" ? (
+            <LibraryScreen />
+          ) : screen === "stats" ? (
+            <Stats />
+          ) : (
+            <Settings />
+          )}
+        </main>
+        {screen !== "remote" && <MiniPlayer />}
+        <Nav />
+        <Toasts />
       </div>
-      <main class="main" id="main">
-        {screen === "remote" ? <Remote /> : screen === "stats" ? <Stats /> : <Settings />}
-      </main>
-      {screen !== "remote" && <MiniPlayer />}
-      <Nav />
-      <Toasts />
-     </div>
-      <AddSheet />
       <ChannelSheet />
       <Announcer />
     </div>
   );
 }
 
-export function App() {
-  useEffect(() => { void bootstrap(); }, []);
+/** How often the position display refreshes while playing. */
+const CLOCK_TICK_MS = 250;
 
+export function App() {
   useEffect(() => {
+    void bootstrap();
+  }, []);
+
+  // the socket is open exactly while signed in
+  useSignalEffect(() => {
     if (auth.value === "in") startSocket();
     else stopSocket();
     return stopSocket;
-  }, [auth.value]);
+  });
 
   // Re-render the position display only while playing.
   const playing = state.value?.status === "playing";
   useEffect(() => {
     if (!playing) return;
-    const id = setInterval(() => { clock.value = performance.now(); }, 250);
+    const id = setInterval(() => {
+      clock.value = performance.now();
+    }, CLOCK_TICK_MS);
     return () => clearInterval(id);
   }, [playing]);
 
   return (
     <>
-      {auth.value === "unknown" && <div class="splash" aria-busy="true"><span class="md-body-large">Loading…</span></div>}
+      {auth.value === "unknown" && (
+        <div class="splash" aria-busy="true">
+          <span class="md-body-large">Loading…</span>
+        </div>
+      )}
       {auth.value === "out" && <Login />}
       {auth.value === "in" && state.value && <Shell />}
     </>

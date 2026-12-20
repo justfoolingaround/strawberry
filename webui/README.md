@@ -13,7 +13,7 @@ Configuration is `strawberry.yaml` (`--config` or `STRAWBERRY_CONFIG` to move it
 |---|---|
 | `--host`, `--port` | bind address (default `127.0.0.1:8080`) |
 | `--media-dir`, `--state-dir` | library folder; where the queue, password hash and session key live |
-| `--password` | plain or scrypt hash (also `STRAWBERRY_WEBUI_PASSWORD`) |
+| `--password` | plain or argon2 hash (also `STRAWBERRY_WEBUI_PASSWORD`) |
 | `--reset-password` | forget the stored password and make a new one |
 | `--secure-cookies` | set when served over HTTPS |
 

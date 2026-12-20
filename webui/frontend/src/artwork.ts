@@ -31,10 +31,7 @@ export function watchArtwork(): () => void {
     const blob = hidden ? null : await api.artwork();
     if (mine !== run) return; // replaced or stopped while it was on the way
     if (blob) show(URL.createObjectURL(blob));
-    timer = setTimeout(
-      () => void tick(),
-      blob || artworkUrl.value ? ARTWORK_REFRESH_MS : ARTWORK_RETRY_MS,
-    );
+    timer = setTimeout(() => void tick(), blob || artworkUrl.value ? ARTWORK_REFRESH_MS : ARTWORK_RETRY_MS);
   };
   void tick();
   return () => {

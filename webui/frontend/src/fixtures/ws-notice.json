@@ -1,0 +1,10 @@
+{
+  "type": "notice",
+  "id": "n1",
+  "level": "success",
+  "kind": "queued",
+  "title": null,
+  "message": "Heat",
+  "ttl_ms": 3500,
+  "position": 1
+}

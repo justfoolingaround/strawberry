@@ -3,22 +3,23 @@
  * the page colours in `src/theme-colors.generated.ts`). Nothing else in the app
  * writes a colour, a type size, a corner radius, a duration or an elevation.
  *
- * Colour is Material 3's: a tonal palette made with HCT (material-color-
- * utilities) from one seed, read out as the `--md-sys-color-*` roles for light
- * and dark, plus an AMOLED variant of dark whose `surface` is #000 and whose
- * containers step up from it in near-black, primary-tinted tones.
+ * Colour is Material 3's, with one rule of our own: the brand colour is the
+ * `primary` roles and nothing else. The seed makes `primary`; every surface,
+ * outline and the secondary/tertiary roles come from near-grey tonal palettes,
+ * so the page is neutral and the red marks only the one thing to press. The
+ * status colours (success, warning) are not pulled towards the brand either.
+ * An AMOLED variant of dark has a #000 surface.
  *
  * Run: `npm run tokens`.
  */
 import { writeFileSync } from "node:fs";
 import {
-  Blend,
+  argbFromHex,
   Hct,
+  hexFromArgb,
   MaterialDynamicColors,
   SchemeVibrant,
   TonalPalette,
-  argbFromHex,
-  hexFromArgb,
 } from "@material/material-color-utilities";
 
 /** The accent. Change this and regenerate: every role follows. */
@@ -27,22 +28,48 @@ export const SEED = "#e5365a";
 // -- colour ------------------------------------------------------------------
 
 const ROLES = [
-  "primary", "onPrimary", "primaryContainer", "onPrimaryContainer",
-  "secondary", "onSecondary", "secondaryContainer", "onSecondaryContainer",
-  "tertiary", "onTertiary", "tertiaryContainer", "onTertiaryContainer",
-  "error", "onError", "errorContainer", "onErrorContainer",
-  "background", "onBackground",
-  "surface", "onSurface", "surfaceVariant", "onSurfaceVariant",
-  "surfaceDim", "surfaceBright",
-  "surfaceContainerLowest", "surfaceContainerLow", "surfaceContainer",
-  "surfaceContainerHigh", "surfaceContainerHighest",
-  "surfaceTint", "outline", "outlineVariant", "shadow", "scrim",
-  "inverseSurface", "inverseOnSurface", "inversePrimary",
+  "primary",
+  "onPrimary",
+  "primaryContainer",
+  "onPrimaryContainer",
+  "secondary",
+  "onSecondary",
+  "secondaryContainer",
+  "onSecondaryContainer",
+  "tertiary",
+  "onTertiary",
+  "tertiaryContainer",
+  "onTertiaryContainer",
+  "error",
+  "onError",
+  "errorContainer",
+  "onErrorContainer",
+  "background",
+  "onBackground",
+  "surface",
+  "onSurface",
+  "surfaceVariant",
+  "onSurfaceVariant",
+  "surfaceDim",
+  "surfaceBright",
+  "surfaceContainerLowest",
+  "surfaceContainerLow",
+  "surfaceContainer",
+  "surfaceContainerHigh",
+  "surfaceContainerHighest",
+  "surfaceTint",
+  "outline",
+  "outlineVariant",
+  "shadow",
+  "scrim",
+  "inverseSurface",
+  "inverseOnSurface",
+  "inversePrimary",
 ] as const;
 type Role = (typeof ROLES)[number];
 type Palette = Record<Role, string>;
 
-const kebab = (s: string) => s.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
+const kebab = (s: string) => s.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 const seed = Hct.fromInt(argbFromHex(SEED));
 const dyn = new MaterialDynamicColors();
 
@@ -56,15 +83,54 @@ function scheme(dark: boolean): Palette {
   return out;
 }
 
-const light = scheme(false);
-const dark = scheme(true);
+/** Greys: the hue of the brand at a chroma too low to see as colour, so that
+ * light and dark surfaces are neutral but not cold. */
+const grey = TonalPalette.fromHueAndChroma(seed.hue, 0.6);
+const greyVariant = TonalPalette.fromHueAndChroma(seed.hue, 2);
+const t = (p: TonalPalette, tone: number) => hexFromArgb(p.tone(tone));
+
+/** Surfaces, outlines and the supporting roles, in tones of grey. */
+function neutralRoles(dark: boolean): Partial<Palette> {
+  const pick = <T>(l: T, d: T): T => (dark ? d : l);
+  const quiet = {
+    secondary: t(greyVariant, pick(40, 80)),
+    onSecondary: t(greyVariant, pick(100, 20)),
+    secondaryContainer: t(greyVariant, pick(90, 30)),
+    onSecondaryContainer: t(greyVariant, pick(10, 90)),
+  };
+  return {
+    ...quiet,
+    tertiary: quiet.secondary,
+    onTertiary: quiet.onSecondary,
+    tertiaryContainer: quiet.secondaryContainer,
+    onTertiaryContainer: quiet.onSecondaryContainer,
+    background: t(grey, pick(98, 6)),
+    onBackground: t(grey, pick(10, 90)),
+    surface: t(grey, pick(98, 6)),
+    onSurface: t(grey, pick(10, 90)),
+    surfaceVariant: t(greyVariant, pick(90, 30)),
+    onSurfaceVariant: t(greyVariant, pick(30, 80)),
+    surfaceDim: t(grey, pick(87, 6)),
+    surfaceBright: t(grey, pick(98, 24)),
+    surfaceContainerLowest: t(grey, pick(100, 4)),
+    surfaceContainerLow: t(grey, pick(96, 10)),
+    surfaceContainer: t(grey, pick(94, 12)),
+    surfaceContainerHigh: t(grey, pick(92, 17)),
+    surfaceContainerHighest: t(grey, pick(90, 22)),
+    outline: t(greyVariant, pick(50, 60)),
+    outlineVariant: t(greyVariant, pick(80, 30)),
+    inverseSurface: t(grey, pick(20, 90)),
+    inverseOnSurface: t(grey, pick(95, 20)),
+  };
+}
+
+const light = { ...scheme(false), ...neutralRoles(false) };
+const dark = { ...scheme(true), ...neutralRoles(true) };
 
 /** Dark, with true black as the surface. The containers climb from it in
- * tones of the primary hue at chroma <= 4: they read as near-black, and lift
- * a card off the page by tone alone (no borders). */
+ * near-black greys, and lift a card off the page by tone alone (no borders). */
 function amoled(): Partial<Palette> {
-  const tint = TonalPalette.fromHueAndChroma(seed.hue, 4);
-  const at = (tone: number) => hexFromArgb(tint.tone(tone));
+  const at = (tone: number) => t(grey, tone);
   return {
     surface: "#000000",
     background: "#000000",
@@ -80,11 +146,10 @@ function amoled(): Partial<Palette> {
 }
 const amoledOverrides = amoled();
 
-/** A semantic colour, pulled towards the accent so a green or an amber does not
- * fight a red primary. Roles follow the same tone recipe as M3's own. */
+/** A status colour as itself: a green is green and an amber is amber, so no
+ * status can be mistaken for the brand. Roles follow M3's own tone recipe. */
 function semantic(name: string, source: string): Record<string, [string, string]> {
-  const harmonized = Blend.harmonize(argbFromHex(source), seed.toInt());
-  const p = TonalPalette.fromInt(harmonized);
+  const p = TonalPalette.fromInt(argbFromHex(source));
   const pick = (lightTone: number, darkTone: number): [string, string] => [
     hexFromArgb(p.tone(lightTone)),
     hexFromArgb(p.tone(darkTone)),
@@ -150,15 +215,22 @@ function typeCss(): string {
       `.md-${role} { font-family: var(--md-ref-typeface-brand); font-size: var(${p}-size); line-height: var(${p}-line-height); font-weight: var(${p}-weight); letter-spacing: var(${p}-tracking); }`,
     );
   }
-  return vars.join("\n") + "\n}\n" + classes.join("\n") + "\n:root {";
+  return `${vars.join("\n")}\n}\n${classes.join("\n")}\n:root {`;
 }
 
 // -- shape -------------------------------------------------------------------
 
 const SHAPE: [string, string][] = [
-  ["none", "0"], ["extra-small", "4px"], ["small", "8px"], ["medium", "12px"],
-  ["large", "16px"], ["large-increased", "20px"], ["extra-large", "28px"],
-  ["extra-large-increased", "32px"], ["extra-extra-large", "48px"], ["full", "9999px"],
+  ["none", "0"],
+  ["extra-small", "4px"],
+  ["small", "8px"],
+  ["medium", "12px"],
+  ["large", "16px"],
+  ["large-increased", "20px"],
+  ["extra-large", "28px"],
+  ["extra-large-increased", "32px"],
+  ["extra-extra-large", "48px"],
+  ["full", "9999px"],
 ];
 
 // -- elevation ---------------------------------------------------------------
@@ -200,13 +272,16 @@ export function springAt(stiffness: number, damping: number, t: number): number 
 /** How long until the spring stays within 0.2% of its target. */
 export function settleSeconds(stiffness: number, damping: number): number {
   let settled = 0;
-  for (let t = 0; t < 4; t += 0.005)
-    if (Math.abs(1 - springAt(stiffness, damping, t)) > 0.002) settled = t;
+  for (let t = 0; t < 4; t += 0.005) if (Math.abs(1 - springAt(stiffness, damping, t)) > 0.002) settled = t;
   return settled + 0.005;
 }
 
 /** A spring as a CSS `linear()` easing over its settle time. */
-export function springEasing(stiffness: number, damping: number, points = 40): { easing: string; ms: number } {
+export function springEasing(
+  stiffness: number,
+  damping: number,
+  points = 40,
+): { easing: string; ms: number } {
   const T = settleSeconds(stiffness, damping);
   const samples: string[] = [];
   for (let i = 0; i <= points; i++) {
@@ -220,7 +295,10 @@ function motionCss(): string {
   const out: string[] = [];
   for (const [name, k, z] of SPRINGS) {
     const { easing, ms } = springEasing(k, z);
-    out.push(`  --md-sys-motion-spring-${name}: ${easing};`, `  --md-sys-motion-spring-${name}-duration: ${ms}ms;`);
+    out.push(
+      `  --md-sys-motion-spring-${name}: ${easing};`,
+      `  --md-sys-motion-spring-${name}-duration: ${ms}ms;`,
+    );
   }
   out.push(
     "  --md-sys-motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);",
@@ -233,7 +311,10 @@ function motionCss(): string {
 function reducedMotionCss(): string {
   const out: string[] = [];
   for (const [name] of SPRINGS)
-    out.push(`    --md-sys-motion-spring-${name}: linear(0, 1);`, `    --md-sys-motion-spring-${name}-duration: 1ms;`);
+    out.push(
+      `    --md-sys-motion-spring-${name}: linear(0, 1);`,
+      `    --md-sys-motion-spring-${name}-duration: 1ms;`,
+    );
   return out.join("\n");
 }
 
@@ -258,7 +339,7 @@ const COMPONENT = `
   --md-comp-switch-handle: 24px;
   --md-comp-switch-handle-on: 24px;
   --md-comp-switch-handle-pressed: 28px;
-  --md-comp-seg: 40px;
+  --md-comp-seg: 48px;
   --md-comp-play: 80px;
   --md-comp-transport: 56px;
   --md-comp-mini: 72px;
@@ -302,6 +383,8 @@ const COMPONENT = `
   --md-comp-menu-max-h: 280px;
   --md-comp-field-gap: 4px;
   --md-comp-queue-pane: 440px;
+  --md-comp-margin: 16px;
+  --md-comp-margin-wide: 24px;
 `;
 
 // -- assemble ----------------------------------------------------------------

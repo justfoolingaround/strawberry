@@ -1,6 +1,8 @@
+import * as v from "valibot";
 import { endpoint } from "./base";
-import { auth, refetchState, setState, notify, wsStatus } from "./store";
-import type { WsMessage } from "./types";
+import { auth, refetchState, setState, wsStatus } from "./session";
+import { notify } from "./toasts";
+import { type WsMessage, WsMessageSchema } from "./types";
 
 let socket: WebSocket | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -8,9 +10,16 @@ let attempt = 0;
 let everOpened = false;
 let wanted = false;
 
+const BACKOFF_FIRST_MS = 500;
+const BACKOFF_MAX_MS = 10_000;
+/** The server closes with this when the session is not signed in. */
+const CLOSE_UNAUTHORIZED = 4401;
+/** What a browser reports for a connection that ended without a close frame. */
+const CLOSE_ABNORMAL = 1006;
+
 /** Backoff delay in ms: 0.5s doubling up to 10s. */
 export function backoff(n: number): number {
-  return Math.min(10000, 500 * 2 ** n);
+  return Math.min(BACKOFF_MAX_MS, BACKOFF_FIRST_MS * 2 ** n);
 }
 
 export function startSocket(): void {
@@ -27,6 +36,17 @@ export function stopSocket(): void {
   socket = null;
 }
 
+/** A pushed message, or null when it is not one of the documented JSON ones. */
+function parseMessage(data: unknown): WsMessage | null {
+  if (typeof data !== "string") return null;
+  try {
+    const parsed = v.safeParse(WsMessageSchema, JSON.parse(data));
+    return parsed.success ? parsed.output : null;
+  } catch {
+    return null; // not JSON
+  }
+}
+
 function open(): void {
   if (!wanted) return;
   wsStatus.value = "connecting";
@@ -41,20 +61,15 @@ function open(): void {
     everOpened = true;
   };
   ws.onmessage = (ev) => {
-    let msg: WsMessage;
-    try {
-      msg = JSON.parse(ev.data as string) as WsMessage;
-    } catch {
-      return;
-    }
-    if (msg.type === "state") setState(msg.state);
-    else if (msg.type === "notice") notify(msg);
+    const msg = parseMessage(ev.data);
+    if (msg?.type === "state") setState(msg.state);
+    else if (msg?.type === "notice") notify(msg);
   };
   ws.onclose = (ev) => {
     if (socket !== ws) return;
     socket = null;
     wsStatus.value = "closed";
-    if (ev.code === 4401) {
+    if (ev.code === CLOSE_UNAUTHORIZED) {
       auth.value = "out";
       return;
     }
@@ -62,7 +77,7 @@ function open(): void {
     timer = setTimeout(open, backoff(attempt++));
     // A handshake rejected with 401 looks like 1006 to the browser: probing
     // /api/state lets the 401 handler flip us to the login screen.
-    if (!everOpened || ev.code === 1006) void refetchState();
+    if (!everOpened || ev.code === CLOSE_ABNORMAL) void refetchState();
   };
   ws.onerror = () => {
     /* onclose follows */

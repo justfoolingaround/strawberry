@@ -1,0 +1,49 @@
+{
+  "status": "playing",
+  "boot": "c0bb1c32",
+  "rev": 106,
+  "phase": null,
+  "ready": true,
+  "channel": {
+    "guild_id": "100000000000000001",
+    "channel_id": "927310423890473011",
+    "guild_name": "Fake Guild",
+    "channel_name": "927310423890473011"
+  },
+  "settings": {
+    "mode": "go_live",
+    "codec": "H264",
+    "profile": "fast",
+    "resolution": "240p",
+    "fps": 15,
+    "keep_open": true
+  },
+  "current": {
+    "id": "q3",
+    "title": "Heat",
+    "kind": "file",
+    "detail": "Movies/Heat.mp4",
+    "duration": 40.0
+  },
+  "position": 5.795526986666826,
+  "position_at": 1797683918.6273937,
+  "duration": 40.0,
+  "seekable": true,
+  "buffered": 17.418666666666667,
+  "buffering": null,
+  "resume": null,
+  "queue": [
+    {
+      "id": "q4",
+      "title": "Alien",
+      "kind": "file",
+      "detail": "Movies/Alien.mp4",
+      "duration": 20.0
+    }
+  ],
+  "error": null,
+  "live": true,
+  "preview": true,
+  "up_next_ready": false,
+  "health": "smooth"
+}

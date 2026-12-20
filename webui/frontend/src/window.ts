@@ -12,8 +12,10 @@ export function classify(width: number): WindowClass {
   return "compact";
 }
 
+/** What a page without a window (a test) is taken to be. */
+const PHONE_WIDTH_PX = 390;
+
 /** The class of the app's own width (not the screen's): set by `App`. */
 export const windowClass = signal<WindowClass>(
-  classify(typeof window === "undefined" ? 390 : window.innerWidth),
+  classify(typeof window === "undefined" ? PHONE_WIDTH_PX : window.innerWidth),
 );
-export const twoPanes = () => windowClass.value === "expanded" || windowClass.value === "large";

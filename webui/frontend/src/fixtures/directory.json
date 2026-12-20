@@ -1,0 +1,39 @@
+{
+  "guilds": [
+    {
+      "id": "100000000000000001",
+      "name": "Fake Guild",
+      "icon": null,
+      "channels": [
+        {
+          "id": "927310423890473011",
+          "name": "927310423890473011",
+          "stage": false
+        }
+      ]
+    }
+  ],
+  "direct": [
+    {
+      "id": "900000000000000002",
+      "name": "bob, Carol",
+      "group": true,
+      "members": 2,
+      "icon": null
+    },
+    {
+      "id": "900000000000000001",
+      "name": "Alice",
+      "group": false,
+      "members": 1,
+      "icon": null
+    },
+    {
+      "id": "900000000000000003",
+      "name": "Movie night",
+      "group": true,
+      "members": 1,
+      "icon": null
+    }
+  ]
+}

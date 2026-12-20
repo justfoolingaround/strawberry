@@ -1,5 +1,5 @@
 /** The last N readings of something, oldest first, for a sparkline. */
-export const HISTORY = 60;
+const HISTORY = 60;
 
 export function pushed(history: readonly number[], value: number | null, limit = HISTORY): number[] {
   if (value === null || !Number.isFinite(value)) return history.slice(-limit);

@@ -1,20 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { resumeText } from "./format";
-
-describe("resumeText", () => {
-  it("says where, what, how far in, and how many more", () => {
-    expect(resumeText({ channel: "Guild · General", queued: 3, title: "Song", position: 75 }))
-      .toBe("Pick up in Guild · General: “Song” from 01:15 and 2 more.");
-  });
-  it("leaves out what it does not have", () => {
-    expect(resumeText({ channel: "Alice", queued: 1, title: "Song", position: 0.4 }))
-      .toBe("Pick up in Alice: “Song”.");
-    expect(resumeText({ channel: "Alice", queued: 2, title: null, position: 0 }))
-      .toBe("Pick up in Alice: the queue.");
-  });
-});
-
-import { answeredShare, formatBytes, formatKbps, formatMs, formatUptime } from "./format";
+import {
+  ago,
+  answeredShare,
+  formatBytes,
+  formatCount,
+  formatKbps,
+  formatLength,
+  formatMegabytes,
+  formatMs,
+  formatUptime,
+} from "./format";
 
 describe("the statistics formats", () => {
   it("reads sizes the way people do", () => {
@@ -39,5 +34,34 @@ describe("the statistics formats", () => {
     expect(formatUptime(37)).toBe("37s");
     expect(formatUptime(250)).toBe("4m 10s");
     expect(formatUptime(3720)).toBe("1h 02m");
+  });
+});
+
+describe("lengths and moments in words", () => {
+  it("says lengths as people do", () => {
+    expect(formatLength(45)).toBe("45 s");
+    expect(formatLength(725)).toBe("12 min");
+    expect(formatLength(7800)).toBe("2h 10m");
+  });
+  it("says when, in words", () => {
+    expect(ago(1000, 1010)).toBe("just now");
+    expect(ago(1000, 1000 + 300)).toBe("5 min ago");
+    expect(ago(1000, 1000 + 7200)).toBe("2 h ago");
+    expect(ago(1000, 1000 + 100000)).toBe("yesterday");
+  });
+  it("groups the digits of a count", () => {
+    expect(formatCount(1234567)).toBe((1234567).toLocaleString());
+  });
+});
+
+describe("sizes", () => {
+  it("reads bytes the way people do", () => {
+    expect(formatBytes(37)).toBe("37 B");
+    expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(1024 * 1024 * 820)).toBe("820 MB");
+  });
+  it("takes a size given in megabytes", () => {
+    expect(formatMegabytes(512)).toBe("512 MB");
+    expect(formatMegabytes(2048)).toBe("2.0 GB");
   });
 });

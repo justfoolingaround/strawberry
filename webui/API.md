@@ -12,7 +12,8 @@ as TypeScript.
 ```ts
 type Mode = "go_live" | "camera" | "audio";
 type Status = "idle" | "connecting" | "playing" | "paused" | "error";
-interface Item { id: string; title: string; kind: "file" | "url"; detail: string }
+interface Item { id: string; title: string; kind: "file" | "url"; detail: string;
+               duration: number | null }   // seconds: files when queued, links once looked up
 interface Channel { guild_id: string | null; channel_id: string;
                     guild_name: string | null; channel_name: string | null }
 interface Settings { mode: Mode; codec: string; profile: "high" | "balanced" | "fast" }
@@ -29,6 +30,8 @@ interface State {
   seekable: boolean;
   queue: Item[];             // upcoming items, not including `current`
   error: string | null;
+  up_next_ready: boolean | null;  // the next item is already opened; null with nothing queued
+  health: "smooth" | "catching_up" | "poor" | null;  // how the stream is holding up; null when not streaming
 }
 interface Directory { guilds: { id: string; name: string;
                       channels: { id: string; name: string; stage: boolean }[] }[] }
@@ -72,7 +75,7 @@ while playing, so drift is corrected continuously.
 | `POST /api/voice/join` | `{channel_id, guild_id?}` | `State` |
 | `POST /api/voice/leave` | | `State` |
 | `POST /api/settings` | `{mode?, codec?, profile?}` | `State` (applies from the next item) |
-| `POST /api/queue` | `{url?` or `file?, title?, play_next?}` | `State` (exactly one of url/file; starts playing if idle and a channel is joined) |
+| `POST /api/queue` | `{url?` or `file?, title?, play_next?}` | `State` (exactly one of url/file; starts playing if idle and a channel is joined). Answers at once: a link is queued under its address and takes its real title and length in a later `state` push once yt-dlp has read the page |
 | `DELETE /api/queue/{id}` | | `State` |
 | `POST /api/queue/{id}/move` | `{to}` (index in `queue`) | `State` |
 | `POST /api/queue/clear` | | `State` |
@@ -186,7 +189,8 @@ session was not left on purpose and its channel can still be joined:
   never as "empty".
 
 `GET /api/history?limit=50` returns the report, newest first:
-`[{title, kind, detail, channel, started_at, seconds, reason}]`.
+`[{title, kind, detail, source, channel, started_at, seconds, reason}]`. `source` is what
+to queue the item again from: the link, or the path in the media folder.
 
 ## Direct messages and group chats
 

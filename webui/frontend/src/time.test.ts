@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { formatTime, interpolatePosition, moveTarget, pointerToTime, reorderIndex } from "./time";
+import {
+  formatTime,
+  fractionsOf,
+  interpolatePosition,
+  moveTarget,
+  pad2,
+  pointerToTime,
+  reorderIndex,
+  seekTarget,
+  splitClock,
+} from "./time";
 
 describe("formatTime", () => {
   it("formats mm:ss", () => {
@@ -60,5 +70,46 @@ describe("queue reorder helpers", () => {
     expect(reorderIndex(0, 9, 4)).toBe(3);
     expect(reorderIndex(2, -4, 4)).toBe(0);
     expect(reorderIndex(0, 0, 0)).toBeNull();
+  });
+});
+
+describe("the seek bar's keys", () => {
+  it("steps by five seconds, a page by thirty, and stays inside the media", () => {
+    expect(seekTarget("ArrowRight", 10, 100)).toBe(15);
+    expect(seekTarget("ArrowDown", 10, 100)).toBe(5);
+    expect(seekTarget("PageUp", 10, 100)).toBe(40);
+    expect(seekTarget("ArrowLeft", 2, 100)).toBe(0);
+    expect(seekTarget("PageUp", 90, 100)).toBe(100);
+  });
+  it("jumps to the ends, and ignores other keys", () => {
+    expect(seekTarget("Home", 50, 100)).toBe(0);
+    expect(seekTarget("End", 50, 100)).toBe(100);
+    expect(seekTarget("a", 50, 100)).toBeNull();
+  });
+});
+
+describe("the slider's bars", () => {
+  it("are fractions of the whole, kept inside 0 to 1", () => {
+    expect(fractionsOf(25, 100, 60)).toEqual({ played: 0.25, ready: 0.6 });
+    expect(fractionsOf(150, 100, 300)).toEqual({ played: 1, ready: 1 });
+  });
+  it("show nothing without a length, and no ready bar without a buffer", () => {
+    expect(fractionsOf(5, 0, 10)).toEqual({ played: 0, ready: 0 });
+    expect(fractionsOf(25, 100, null)).toEqual({ played: 0.25, ready: 0 });
+  });
+});
+
+describe("splitting seconds into a clock", () => {
+  it("gives hours, minutes and seconds", () => {
+    expect(splitClock(3725.9)).toEqual({ h: 1, m: 2, s: 5 });
+    expect(splitClock(59)).toEqual({ h: 0, m: 0, s: 59 });
+  });
+  it("treats what is not a time as zero", () => {
+    expect(splitClock(-5)).toEqual({ h: 0, m: 0, s: 0 });
+    expect(splitClock(Number.NaN)).toEqual({ h: 0, m: 0, s: 0 });
+  });
+  it("pads to two digits", () => {
+    expect(pad2(7)).toBe("07");
+    expect(pad2(42)).toBe("42");
   });
 });

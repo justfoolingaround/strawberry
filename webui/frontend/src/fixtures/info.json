@@ -1,0 +1,10 @@
+{
+  "codecs": ["auto", "AV1", "H264", "H265", "VP8", "VP9"],
+  "modes": ["go_live", "camera", "audio"],
+  "profiles": ["high", "balanced", "fast"],
+  "resolutions": ["auto", "1080p", "720p", "480p", "360p", "240p"],
+  "frame_rates": ["auto", 60, 30, 15],
+  "media_browsing": true,
+  "version": "0.1.0",
+  "developer_tools": true
+}

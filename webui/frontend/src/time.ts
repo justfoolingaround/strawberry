@@ -1,15 +1,31 @@
-/** Format seconds as m:ss, or h:mm:ss from one hour up. */
-export function formatTime(seconds: number): string {
+export const MS_PER_SECOND = 1000;
+export const SECONDS_PER_MINUTE = 60;
+export const SECONDS_PER_HOUR = 3600;
+export const SECONDS_PER_DAY = 86400;
+
+/** The clock now, in seconds since 1970 (what the server stamps its history with). */
+export const nowSeconds = (): number => Date.now() / MS_PER_SECOND;
+
+/** Whole seconds split into hours, minutes and seconds; anything unusable is zero. */
+export function splitClock(seconds: number): { h: number; m: number; s: number } {
   const total = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const ss = String(s).padStart(2, "0");
-  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${ss}`;
-  return `${String(m).padStart(2, "0")}:${ss}`;
+  return {
+    h: Math.floor(total / SECONDS_PER_HOUR),
+    m: Math.floor((total % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE),
+    s: total % SECONDS_PER_MINUTE,
+  };
 }
 
-export function clamp(v: number, lo: number, hi: number): number {
+/** A number as two digits: `07`. */
+export const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+/** Format seconds as mm:ss, or h:mm:ss from one hour up. */
+export function formatTime(seconds: number): string {
+  const { h, m, s } = splitClock(seconds);
+  return h > 0 ? `${h}:${pad2(m)}:${pad2(s)}` : `${pad2(m)}:${pad2(s)}`;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
 
@@ -24,7 +40,7 @@ export function interpolatePosition(
   nowMs: number,
   duration: number | null,
 ): number {
-  let p = playing ? position + Math.max(0, nowMs - receivedAtMs) / 1000 : position;
+  let p = playing ? position + Math.max(0, nowMs - receivedAtMs) / MS_PER_SECOND : position;
   p = Math.max(0, p);
   if (duration !== null && duration >= 0) p = Math.min(p, duration);
   return p;
@@ -47,4 +63,40 @@ export function reorderIndex(from: number, over: number, length: number): number
   if (length <= 0) return null;
   const to = clamp(over, 0, length - 1);
   return to === from ? null : to;
+}
+
+/** How far the skip buttons, the lock screen and a headset move the position. */
+export const SKIP_SECONDS = 10;
+
+const KEY_SECONDS: Record<string, number> = {
+  ArrowLeft: -5,
+  ArrowDown: -5,
+  ArrowRight: 5,
+  ArrowUp: 5,
+  PageDown: -30,
+  PageUp: 30,
+};
+
+/** Where a key on the seek bar moves to, or null for a key it does not use. */
+export function seekTarget(key: string, position: number, duration: number): number | null {
+  if (key === "Home") return 0;
+  if (key === "End") return duration;
+  const step = KEY_SECONDS[key];
+  return step === undefined ? null : clamp(position + step, 0, duration);
+}
+
+export interface Fractions {
+  /** how far along, 0 to 1 */
+  played: number;
+  /** how much is ready to send, 0 to 1 */
+  ready: number;
+}
+
+/** The slider's two bars as fractions of the whole; nothing when the length is unknown. */
+export function fractionsOf(shown: number, duration: number, buffered: number | null): Fractions {
+  if (duration <= 0) return { played: 0, ready: 0 };
+  return {
+    played: clamp(shown / duration, 0, 1),
+    ready: buffered === null ? 0 : clamp(buffered / duration, 0, 1),
+  };
 }

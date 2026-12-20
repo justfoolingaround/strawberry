@@ -1,17 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
-import { act, reportError } from "../store";
+import { formatBytes } from "../format";
+import { act, reportError } from "../session";
 import type { Listing } from "../types";
 import { Icon, Loading } from "./ui";
-
-export function formatSize(n: number | null): string {
-  if (n === null) return "";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  let v = n;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return `${i === 0 ? v : v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
-}
 
 const join = (base: string, name: string) => (base ? `${base}/${name}` : name);
 
@@ -25,11 +17,18 @@ export function Library() {
   useEffect(() => {
     let live = true;
     setLoading(true);
-    api.files(path)
-      .then((l) => { if (live) setListing(l); })
+    api
+      .files(path)
+      .then((l) => {
+        if (live) setListing(l);
+      })
       .catch(reportError)
-      .finally(() => { if (live) setLoading(false); });
-    return () => { live = false; };
+      .finally(() => {
+        if (live) setLoading(false);
+      });
+    return () => {
+      live = false;
+    };
   }, [path]);
 
   async function add(name: string) {
@@ -41,38 +40,66 @@ export function Library() {
   return (
     <div class="library">
       <nav class="crumbs md-label-large" aria-label="Folder path">
-        <button type="button" class="crumb state" onClick={() => setPath("")}>Media</button>
+        <button type="button" class="crumb state" onClick={() => setPath("")}>
+          Media
+        </button>
         {crumbs.map((c, i) => (
           <>
             <Icon name="arrow_drop_down" class="crumb-sep" />
-            <button key={i} type="button" class="crumb state" onClick={() => setPath(crumbs.slice(0, i + 1).join("/"))}>{c}</button>
+            <button
+              key={i}
+              type="button"
+              class="crumb state"
+              onClick={() => setPath(crumbs.slice(0, i + 1).join("/"))}
+            >
+              {c}
+            </button>
           </>
         ))}
       </nav>
 
-      {loading && <div class="library-busy"><Loading label="Loading folder" /></div>}
+      {loading && (
+        <div class="library-busy">
+          <Loading label="Loading folder" />
+        </div>
+      )}
       <ul class="list" aria-busy={loading}>
         {listing?.parent != null && (
           <li>
             <button type="button" class="li li-action state" onClick={() => setPath(listing.parent ?? "")}>
               <Icon name="arrow_back" class="li-lead" />
-              <span class="li-text"><span class="md-body-large">Up one folder</span></span>
+              <span class="li-text">
+                <span class="md-body-large">Up one folder</span>
+              </span>
             </button>
           </li>
         )}
         {listing?.entries.map((e) => (
           <li key={e.name}>
             {e.kind === "dir" ? (
-              <button type="button" class="li li-action state" onClick={() => setPath(join(listing.path, e.name))}>
+              <button
+                type="button"
+                class="li li-action state"
+                onClick={() => setPath(join(listing.path, e.name))}
+              >
                 <Icon name="folder" class="li-lead" />
-                <span class="li-text"><span class="md-body-large">{e.name}</span></span>
+                <span class="li-text">
+                  <span class="md-body-large">{e.name}</span>
+                </span>
               </button>
             ) : (
-              <button type="button" class="li li-action state" aria-label={`Add ${e.name} to the queue`} onClick={() => add(e.name)}>
+              <button
+                type="button"
+                class="li li-action state"
+                aria-label={`Add ${e.name} to the queue`}
+                onClick={() => add(e.name)}
+              >
                 <Icon name={added === e.name ? "check" : "description"} class="li-lead" />
                 <span class="li-text">
                   <span class="md-body-large">{e.name}</span>
-                  <span class="li-supporting md-body-medium">{added === e.name ? "Added to the queue" : formatSize(e.size)}</span>
+                  <span class="li-supporting md-body-medium">
+                    {added === e.name ? "Added to the queue" : e.size === null ? "" : formatBytes(e.size)}
+                  </span>
                 </span>
                 <Icon name="add" />
               </button>
