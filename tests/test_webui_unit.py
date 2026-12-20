@@ -1,0 +1,163 @@
+"""The web UI's pieces that need no Discord: files, auth, queue, config."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+
+import pytest
+from strawberry_webui.auth import Authenticator
+from strawberry_webui.constants import MAX_FAILURES
+
+from strawberry.app.library.files import MediaFolder, OutsideMediaRoot
+from strawberry.app.models import Item, Settings
+from strawberry.app.player.controller import Controller
+from strawberry.app.quality.plan import grow_floor, stream_plan
+from strawberry.app.queue.playlist import Entry
+from strawberry.core.signaling.gateway import GatewayClosed
+
+
+@pytest.fixture
+def media(tmp_path):
+    root = tmp_path / "media"
+    (root / "shows").mkdir(parents=True)
+    (root / "a.mp4").write_bytes(b"x" * 10)
+    (root / "notes.txt").write_text("not media")
+    (root / ".hidden.mp4").write_bytes(b"x")
+    (root / "shows" / "b.mkv").write_bytes(b"y" * 20)
+    secret = tmp_path / "secret.mp4"
+    secret.write_bytes(b"secret")
+    (root / "escape.mp4").symlink_to(secret)
+    (root / "outside").symlink_to(tmp_path)
+    return MediaFolder(root)
+
+
+def test_listing_shows_media_and_folders_only_and_only_media_is_playable(media):
+    listing = media.list("")
+    assert [(e.name, e.kind) for e in listing.entries] == [
+        ("shows", "dir"),
+        ("a.mp4", "file"),
+    ], "no notes, hidden files or symlinks out of the folder"
+    assert listing.parent is None
+    sub = media.list("shows")
+    assert sub.path == "shows" and sub.parent == ""
+    assert [e.name for e in sub.entries] == ["b.mkv"]
+    with pytest.raises(FileNotFoundError):
+        media.file("notes.txt")
+    assert media.file("shows/b.mkv").name == "b.mkv"
+
+
+@pytest.mark.parametrize(
+    ("bad", "refusal"),
+    [
+        ("../secret.mp4", (OutsideMediaRoot, FileNotFoundError)),
+        ("shows/../../secret.mp4", (OutsideMediaRoot, FileNotFoundError)),
+        ("/etc/passwd", (OutsideMediaRoot, FileNotFoundError)),
+        ("outside/secret.mp4", (OutsideMediaRoot, FileNotFoundError)),
+        ("escape.mp4", OutsideMediaRoot),
+    ],
+    ids=["parent", "nested parent", "absolute", "directory symlink", "file symlink"],
+)
+def test_paths_cannot_leave_the_media_folder(media, bad, refusal):
+    with pytest.raises(refusal):
+        media.file(bad)
+
+
+def test_auth_issues_a_session_for_the_right_password():
+    auth = Authenticator("hunter2")
+    assert auth.login("1.2.3.4", "wrong") is None
+    token = auth.login("1.2.3.4", "hunter2")
+    assert token and auth.valid(token)
+    auth.logout(token)
+    assert not auth.valid(token)
+    assert not auth.valid(None) and not auth.valid("made-up")
+
+
+@pytest.mark.parametrize(
+    ("limits", "failures", "forgiven_after"),
+    [({}, MAX_FAILURES, 61), ({"max_failures": 2, "lockout_seconds": 10}, 2, 11)],
+    ids=["by default", "from the configuration"],
+)
+def test_auth_locks_out_a_guesser_then_forgives(limits, failures, forgiven_after):
+    now = [0.0]
+    auth = Authenticator("pw", clock=lambda: now[0], **limits)
+    for _ in range(failures):
+        assert auth.login("x", "no") is None
+    assert auth.locked_out("x")
+    assert auth.login("x", "pw") is None
+    assert not auth.locked_out("someone else")
+    now[0] += forgiven_after
+    assert not auth.locked_out("x") and auth.login("x", "pw") is not None
+
+
+def test_auth_sessions_expire():
+    now = [0.0]
+    auth = Authenticator("pw", clock=lambda: now[0])
+    token = auth.login("x", "pw")
+    assert auth.valid(token)
+    now[0] += 31 * 24 * 3600
+    assert not auth.valid(token)
+
+
+def test_an_empty_password_is_refused():
+    with pytest.raises(ValueError):
+        Authenticator("")
+
+
+def _item(n: int) -> Entry:
+    return Entry(
+        item=Item(id=f"q{n}", title=str(n), kind="url", detail=""),
+        target="t",
+        ytdlp=False,
+    )
+
+
+def test_auto_starts_at_1080p30_and_a_fixed_choice_is_exact():
+    auto = stream_plan(Settings())
+    assert (auto.width, auto.height, auto.fps) == (1920, 1080, 30)
+    low = stream_plan(Settings(resolution="360p", fps=15))
+    assert (low.width, low.height, low.fps) == (640, 360, 15)
+    assert low.bitrate < auto.bitrate
+    assert stream_plan(Settings(resolution="1080p", fps=60)).bitrate > auto.bitrate
+
+
+@pytest.mark.parametrize(
+    ("settings", "floor", "item", "grown"),
+    [
+        (Settings(), None, (1280, 720, 30.0), None),
+        (Settings(), None, (1920, 1080, 60.0), (1920, 1080, 60)),
+        (Settings(), (1920, 1080, 60), (640, 480, 24.0), None),
+        (Settings(), None, (3840, 2160, 30.0), None),
+        (Settings(resolution="480p", fps=30), None, (1920, 1080, 60.0), None),
+        (
+            Settings(resolution="480p", fps="auto"),
+            None,
+            (1920, 1080, 60.0),
+            (1920, 1080, 60),
+        ),
+    ],
+    ids=[
+        "auto: a slower item",
+        "auto: grows for a faster item",
+        "auto: never shrinks",
+        "auto: stops at 1080p",
+        "fixed: never grows",
+        "fixed resolution with auto fps: grows the rate",
+    ],
+)
+def test_the_floor_grows_for_a_faster_item_in_auto_only(settings, floor, item, grown):
+    assert grow_floor(settings, floor, item) == grown
+
+
+async def test_a_login_discord_refuses_is_explained():
+    @contextlib.asynccontextmanager
+    async def refused():
+        raise GatewayClosed(4004)
+        yield
+
+    controller = Controller(refused)
+    await controller.start()
+    await asyncio.sleep(0.5)
+    error = controller.state().error
+    await controller.close()
+    assert error is not None and "token" in error and "4004" in error

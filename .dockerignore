@@ -13,3 +13,4 @@ strawberry_config.toml
 strawberry.yaml
 .env
 workspace
+tests
