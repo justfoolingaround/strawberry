@@ -1,0 +1,12 @@
+id = "webtorrent"
+name = "Torrents"
+description = "Magnet links and .torrent files, streamed while they download."
+rank = 50
+capabilities = ["peek", "metadata", "streams", "listing", "next"]
+schemes = ["magnet"]
+patterns = ['https?://[^#?]+\.torrent(?:[?#].*)?$']
+entry = "strawberry.ext.webtorrent.extension:TorrentExtension"
+
+[icon]
+path = "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm-1-13v6H8l4 4 4-4h-3V7h-2Z"
+viewbox = "0 0 24 24"
