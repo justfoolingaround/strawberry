@@ -276,6 +276,13 @@ first, then the source was fixed.
   artwork opened links itself, without the verified options playback uses. Every
   open now gets the same options; a trusted certificate opens as a control.
   (`test_source_network.py`)
+- **Pass-through could outrun the wire and start on the wrong picture.** A
+  source averaging up to 1.5 times the budget passed through, past the 1.4 times
+  the pacer sends at, so its queue grew without end; 10-bit and 4:4:4 H.264 went
+  out as it was; a seek snapped back to the first key frame skipped the re-seek
+  and sent the picture after it first; and a live stream joined between key
+  frames sent pictures referring to ones never sent. (`test_diagnostics.py`,
+  `test_source_lifecycle.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

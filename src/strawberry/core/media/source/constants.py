@@ -40,8 +40,12 @@ KEEP_BEHIND_SECONDS = 10.0
 
 READ_AHEAD_SPEED = 3.0
 
-REMUX_BITRATE_TOLERANCE = 1.5
-"""A source up to this much over the stream's bitrate is still passed through."""
+REMUX_BITRATE_TOLERANCE = 1.0
+"""How far over the stream's bitrate a source may average and still pass through:
+the pacing allows peaks above that, never a lasting excess, or the queue grows."""
+
+PASSABLE_PIXEL_FORMATS = frozenset({"yuv420p", "yuvj420p"})
+"""Picture formats a viewer's decoder takes as they are: 8-bit 4:2:0."""
 
 SNAP_SEARCH_PACKETS = 600
 """Packets read after a seek looking for the key frame a pass-through starts on."""

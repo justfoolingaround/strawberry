@@ -116,7 +116,9 @@ def passthrough_point(
     if video.height > limit_h:
         return None
     budget = point_bitrate(video.width, video.height, fps)
-    if not passes_through(video.codec, video.b_frames, video.bit_rate, codec, budget):
+    if not passes_through(
+        video.codec, video.b_frames, video.bit_rate, codec, budget, video.pixel_format
+    ):
         return None
     return video.width, video.height, fps
 

@@ -140,6 +140,9 @@ class ProbedVideo(Frozen):
     b_frames: Annotated[
         bool, "pictures arrive out of presentation order (it cannot pass through)"
     ] = False
+    pixel_format: Annotated[str | None, "as ffmpeg names it: yuv420p, yuv420p10le"] = (
+        "yuv420p"
+    )
 
 
 class ProbedAudio(Frozen):
@@ -187,6 +190,7 @@ def probe_video(stream: VideoStream, container: InputContainer) -> ProbedVideo:
         duration=_duration(stream),
         bit_rate=video_bitrate(stream, container),
         b_frames=bool(stream.codec_context.has_b_frames),
+        pixel_format=stream.codec_context.pix_fmt,
     )
 
 

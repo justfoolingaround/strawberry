@@ -310,6 +310,56 @@ def test_a_seek_passes_through_from_the_key_frame_before_it(remuxable_with_sound
     assert audio and audio[0].pts == pytest.approx(1.0, abs=0.03), "sound follows"
 
 
+@pytest.fixture(scope="module")
+def joined_mid_gop(remuxable, tmp_path_factory):
+    """`remuxable` as MPEG-TS, from a third of a second in: as a live stream joined
+    between key frames arrives, its first pictures needing ones never sent."""
+    out = tmp_path_factory.mktemp("live") / "joined.ts"
+    with av.open(str(remuxable)) as src, av.open(str(out), "w", format="mpegts") as dst:
+        stream = src.streams.video[0]
+        copy = dst.add_stream_from_template(stream)
+        for n, packet in enumerate(src.demux(stream)):
+            if packet.dts is None or n < 10:
+                continue
+            packet.stream = copy
+            dst.mux(packet)
+    return out
+
+
+def test_a_stream_joined_between_key_frames_passes_through_from_the_next_one(
+    joined_mid_gop,
+):
+    """The bug this catches: pass-through sent whatever came first, so a viewer
+    got pictures that refer to ones never sent, until the next key frame."""
+    with _source(joined_mid_gop, width=320, height=240, bitrate=5_000_000) as source:
+        assert not source.reencoded, "passed through, not re-encoded"
+        video = list(source.stream_video_timed())
+    assert video, "pictures from the next key frame on"
+    assert 5 in {nal[0] & 0x1F for nal in video[0].payload}, "a key frame first"
+    assert {7, 8} <= {nal[0] & 0x1F for nal in video[0].payload}, "with its SPS/PPS"
+
+
+def test_a_seek_into_the_first_second_still_starts_on_its_key_frame(
+    remuxable_with_sound,
+):
+    """The bug this catches: a start snapped back to the first key frame became
+    "from the beginning", which skipped the re-seek, so the key frame the search
+    had read was never sent and the stream began on a picture that needs it."""
+    with _source(
+        remuxable_with_sound,
+        width=320,
+        height=240,
+        bitrate=5_000_000,
+        start_seconds=0.5,
+    ) as source:
+        assert not source.reencoded, "passed through, not re-encoded"
+        assert source.start_seconds == 0.0
+        video = list(source.stream_video_timed())
+    assert video[0].pts == pytest.approx(0.0)
+    assert 5 in {nal[0] & 0x1F for nal in video[0].payload}, "a key frame first"
+    assert len(video) == 90, "every picture from the start"
+
+
 def test_halving_a_remuxable_clip_reencodes_and_every_picture_is_right(remuxable):
     """Dropping every other compressed packet loses the references the rest are
     predicted from: viewers saw smeared, wrong pictures."""

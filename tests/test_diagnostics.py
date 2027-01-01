@@ -563,6 +563,26 @@ def test_an_item_that_cannot_pass_through_is_re_encoded():
     assert passthrough_point(AUTO, _video(bit_rate=None), "H264") is None, "unknown"
     assert passthrough_point(AUTO, _video(fps=120.0), "H264") is None
     assert passthrough_point(AUTO, _video(3840, 2160), "H264") is None
+
+
+def test_a_source_the_pacing_cannot_keep_up_with_is_not_passed_through():
+    """The bug this catches: a source averaging up to 1.5 times the budget passed
+    through, past the 1.4 times the pacer sends at, so its queue grew for good."""
+    from strawberry.core.media.encode.constants import PEAK_BITRATE_FACTOR
+
+    budget = point_bitrate(1920, 1080, 60)
+    assert passthrough_point(AUTO, _video(bit_rate=budget), "H264") is not None
+    over = int(budget * PEAK_BITRATE_FACTOR) + 1
+    assert passthrough_point(AUTO, _video(bit_rate=over), "H264") is None
+    assert passthrough_point(AUTO, _video(bit_rate=budget + 1), "H264") is None
+
+
+@pytest.mark.parametrize("pixel_format", ["yuv420p10le", "yuv444p", "yuv422p", None])
+def test_a_picture_format_viewers_may_not_decode_is_not_passed_through(pixel_format):
+    """The bug this catches: a 10-bit or 4:4:4 H.264 file with no B-frames was
+    sent as it was, though Discord's viewers expect 8-bit 4:2:0."""
+    assert passthrough_point(AUTO, _video(pixel_format=pixel_format), "H264") is None
+    assert passthrough_point(AUTO, _video(pixel_format="yuvj420p"), "H264")
     assert passthrough_point(AUTO, _video(2560, 1080), "H264") is None
     assert passthrough_point(AUTO, _video(codec="hevc"), "H264") is None
     assert passthrough_point(AUTO, _video(codec="hevc"), "H265") == (1920, 1080, 60)

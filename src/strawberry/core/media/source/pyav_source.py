@@ -284,6 +284,10 @@ class PyAVSource:
             DropAhead | None,
             "pictures a whole-number rate cut drops, left undecoded if unreferenced",
         ] = None
+        self._keyed: Annotated[bool, "a key frame has been passed through"] = False
+        self._unkeyed: Annotated[
+            int, "pictures left out before the first key frame"
+        ] = 0
         self._key_pts: Annotated[
             int | None, "the key frame a pass-through after a seek starts on"
         ] = None
@@ -352,6 +356,7 @@ class PyAVSource:
             in_bitrate,
             self.codec.name,
             bitrate or 0,
+            self.video_stream.codec_context.pix_fmt,
         )
         if not picture:
             matches = remux_ok = False
@@ -604,16 +609,30 @@ class PyAVSource:
         return self._reencode_packet(packet, encoded_v, paced)
 
     def _remux_packet(self, packet: Packet[Stream], encoded_v: int) -> int:
-        """Pass one packet through whole: every one, since a predicted picture
-        needs those before it (a source that must lose frames is re-encoded)."""
+        """Pass one packet through whole: every one from the first key frame, since
+        a predicted picture needs those before it (one losing frames is re-encoded)."""
+        if not self._keyed:
+            if not packet.is_keyframe:
+                # a live stream joined between key frames: nothing before one decodes
+                self._unkeyed += 1
+                return encoded_v
+            if self._unkeyed:
+                logger.info(
+                    "passing through from the first key frame; {} before it left out",
+                    self._unkeyed,
+                )
+            self._keyed = True
         pts = self._packet_seconds(packet)
         if self._bsf is not None:
             for filtered in cast("PacketFilter", self._bsf).filter(packet):
-                self._emit_video(
-                    pts,
-                    packetizer_input(self.codec, bytes(filtered)),
-                    filtered.is_keyframe,
-                )
+                payload = packetizer_input(self.codec, bytes(filtered))
+                if self._sets is not None and isinstance(payload, list):
+                    # as with an encoder: parameter sets before every key frame
+                    shaped = self._sets.shape(payload)
+                    if shaped is None:
+                        continue
+                    payload = shaped
+                self._emit_video(pts, payload, filtered.is_keyframe)
                 encoded_v += 1
         else:
             self._emit_video(pts, bytes(packet), packet.is_keyframe)
@@ -956,11 +975,12 @@ class PyAVSource:
 
     def _seek(self, container: InputContainer, stream: Stream) -> None:
         """Land the demuxer on the keyframe at or before `start_seconds`."""
-        if self.start_seconds <= 0:
-            return
         if self._key_pts is not None and stream is self.video_stream:
-            # Exactly the key frame a pass-through starts on, not one before it.
+            # Exactly the key frame a pass-through starts on, not one before it,
+            # even at the very start: finding it read past it.
             container.seek(self._key_pts, stream=stream, backward=True)
+            return
+        if self.start_seconds <= 0:
             return
         container.seek(
             int((self._origin_of(stream) + self.start_seconds) * av.time_base)
