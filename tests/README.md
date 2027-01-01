@@ -377,6 +377,10 @@ first, then the source was fixed.
   drawn, then the return to the slate, and the queue winding down, drew the
   idle one over it. It now stays until the next item opens or playback is
   stopped. (`test_webui_playback.py`)
+- **Queued items lost being from an adult source.** Items from a listing, and
+  items restored from a saved session, had no site and were never marked adult,
+  so the screens and the lock screen showed them unblurred. Both now ask the
+  extensions, as a single link always did. (`test_webui_api.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

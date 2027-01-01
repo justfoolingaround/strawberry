@@ -744,6 +744,31 @@ async def test_an_adult_source_is_hidden_and_its_links_refused_until_turned_on(
     assert again.status_code == 403
 
 
+async def test_an_adult_item_is_known_as_one_however_it_reached_the_queue(shop_web):
+    """The bug this catches: items from a listing and items restored from a saved
+    session lost being from an adult source, so screens showed them unblurred."""
+    from strawberry.app.resume.records import SavedItem
+    from strawberry.ext.api import ListedVideo, Listing
+
+    http, controller = shop_web
+    await http.post("/api/settings", json={"adult": "blur"})
+    listing = Listing(
+        title="Shelf", videos=(ListedVideo(url="shop://item", title="Listed"),)
+    )
+    (listed,) = controller._intake.entries_of(listing)
+    assert listed.item.adult and listed.item.site is not None
+    saved = SavedItem(
+        item_id="q1",
+        title="Saved",
+        kind="url",
+        detail="shop://item",
+        target="shop://item",
+        resolve=True,
+        titled=True,
+    )
+    assert controller._restored(saved).item.adult
+
+
 class Gallery(SourceExtension):
     def __init__(self, thumbnail: str) -> None:
         self._thumbnail = thumbnail

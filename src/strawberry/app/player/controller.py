@@ -643,20 +643,9 @@ class Controller:
         if saved.player is not None:
             self._floor = saved.player.floor
 
-        def entry_of(item: SavedItem) -> Entry:
-            shown = Item(
-                id=self.playlist.new_id(),
-                title=item.title,
-                kind="file" if item.kind == "file" else "url",
-                detail=item.detail,
-            )
-            return Entry(
-                item=shown, target=item.target, resolve=item.resolve, titled=item.titled
-            )
-
         waiting = len(self.playlist) > 0
         if saved.playing is not None:
-            first = entry_of(saved.playing)
+            first = self._restored(saved.playing)
             self._start_at[first.item.id] = max(
                 0.0, saved.position - RESUME_REWIND_SECONDS
             )
@@ -664,7 +653,7 @@ class Controller:
                 self._start_paused.add(first.item.id)
             self.playlist.add(first, front=True)
         if not waiting:
-            self.playlist.add_many([entry_of(i) for i in saved.queue])
+            self.playlist.add_many([self._restored(i) for i in saved.queue])
         self._publish()
         self._kick()
         return self.state()
@@ -842,6 +831,25 @@ class Controller:
             self.playlist.add(found)
             self._publish()
             self._kick()  # it ended (or was skipped) while the source was asked
+
+    def _restored(self, item: SavedItem) -> Entry:
+        """A queue entry again from a saved one; where a link is from is asked
+        again (it is not saved), so the screens can blur an adult one."""
+        kind = "file" if item.kind == "file" else "url"
+        site, adult = (
+            self._intake.source_of(item.target) if kind == "url" else (None, False)
+        )
+        shown = Item(
+            id=self.playlist.new_id(),
+            title=item.title,
+            kind=kind,
+            detail=item.detail,
+            site=site,
+            adult=adult,
+        )
+        return Entry(
+            item=shown, target=item.target, resolve=item.resolve, titled=item.titled
+        )
 
     def _caps(self) -> Recommendation | None:
         return self.device.recommendation(self.settings.hardware)

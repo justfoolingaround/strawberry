@@ -44,6 +44,12 @@ class Intake:
             return False
         return asked_for_playlist or await self._extensions.multiple(url)
 
+    def source_of(self, url: str) -> tuple[str | None, bool]:
+        """The site a link is from and whether it is an adult one, as its
+        extension says (the screens blur or hide what such a link shows)."""
+        claimed = self._extensions.claim(url)
+        return (claimed.name, claimed.adult) if claimed is not None else (None, False)
+
     def link(self, url: str, title: str | None) -> Entry:
         parsed = urlparse(url)
         owner = self._extensions.blocked(url)
@@ -159,21 +165,24 @@ class Intake:
 
     def entries_of(self, listing: Listing) -> list[Entry]:
         """A queue entry for each thing a listing holds."""
-        return [
-            Entry(
-                item=Item(
-                    id=self._playlist.new_id(),
-                    title=video.title or video.url.rsplit("=", 1)[-1],
-                    kind="url",
-                    detail=video.url,
-                    duration=video.duration,
-                ),
-                target=video.url,
-                resolve=True,
-                titled=bool(video.title),
+        entries: list[Entry] = []
+        for video in listing.videos:
+            site, adult = self.source_of(video.url)
+            item = Item(
+                id=self._playlist.new_id(),
+                title=video.title or video.url.rsplit("=", 1)[-1],
+                kind="url",
+                detail=video.url,
+                duration=video.duration,
+                site=site,
+                adult=adult,
             )
-            for video in listing.videos
-        ]
+            entries.append(
+                Entry(
+                    item=item, target=video.url, resolve=True, titled=bool(video.title)
+                )
+            )
+        return entries
 
     async def playlist_pages(self, url: str) -> tuple[list[Entry], Listing]:
         """List a link's contents and make an entry for each."""
