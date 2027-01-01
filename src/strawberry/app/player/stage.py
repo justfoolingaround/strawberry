@@ -40,6 +40,10 @@ class Stage:
 Floor = tuple[int, int, int]
 
 
+class StageRefused(RuntimeError):
+    """A stream was asked for while the settings say voice only."""
+
+
 @final
 class StageManager:
     """Opens, retunes in place, and closes the one stream."""
@@ -71,6 +75,8 @@ class StageManager:
 
     async def ensure(self, voice: VoiceSession) -> Stage:
         """The stream, opened if it is not (or is not what the settings say)."""
+        if self._settings().mode == "audio":
+            raise StageRefused("voice only: nothing is streamed")
         async with self._lock:
             stage = self.stage
             if stage is not None and stage.key != stage_key(self._settings()):

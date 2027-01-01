@@ -883,9 +883,11 @@ class Controller:
             self._background(self._reopen_idle())
 
     async def _reopen_idle(self) -> None:
-        if self._voice is None or not self.settings.keep_open:
+        wanted = self._voice is not None and self.settings.keep_open
+        if not wanted or not self._video_mode():
+            # Voice only: nothing is streamed, however the stream was closed.
             await self._stages.close()
-        if self._voice is not None and self.settings.keep_open and self._runner is None:
+        elif self._voice is not None and self._runner is None:
             try:
                 _ = await self._stages.ensure(self._voice)
             except Exception as exc:

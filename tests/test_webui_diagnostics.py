@@ -3,6 +3,7 @@ cancel, the hardware setting, and `strawberry-webui diagnose`."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import httpx
@@ -285,3 +286,20 @@ def test_diagnose_prints_the_advice_and_the_probes_as_they_run(diagnose):
 def test_diagnose_json_is_the_survey_and_nothing_else(diagnose):
     result = diagnose("--json")
     assert json.loads(result.stdout) == FOUND.model_dump(mode="json")
+
+
+async def test_a_survey_in_voice_only_mode_never_goes_live(remote, fake):
+    """The bug this catches: after a survey the idle stream was "brought back"
+    even in voice-only mode, starting a Go Live nobody asked for."""
+    controller = remote.controller
+    controller.settings = controller.settings.model_copy(
+        update={"keep_open": True, "mode": "audio"}
+    )
+    await join(remote.http, fake)
+    _ = await remote.http.post("/api/diagnostics")
+    await until(lambda: controller.diagnostics().results, "the first probe")
+    remote.surveyor.gate.set()
+    await until(lambda: controller.diagnostics().state == "done", "done")
+    await asyncio.sleep(0.3)
+    assert controller._stages.stage is None
+    assert not [k for k, _ in fake.stream_events if k == "create"], "no Go Live"
