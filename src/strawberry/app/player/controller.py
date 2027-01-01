@@ -218,6 +218,9 @@ class Controller:
             bool, "the item last played on the stream could be repositioned"
         ] = True
         self._current: Item | None = None
+        self._stops: Annotated[
+            int, "how often playback was stopped: a lookup from before one is stale"
+        ] = 0
         self._entry: Annotated[
             Entry | None, "what `_current` is played from (kept for taking its picture)"
         ] = None
@@ -822,17 +825,22 @@ class Controller:
         """If autoplay is on and nothing is queued, ask what follows `entry`."""
         if not self.settings.autoplay or len(self.playlist):
             return
-        self._background(self._queue_follow_up(entry))
+        self._background(self._queue_follow_up(entry, self._stops))
 
-    async def _queue_follow_up(self, entry: Entry) -> None:
+    async def _queue_follow_up(self, entry: Entry, stops: int) -> None:
         with context(item=entry.item.title, item_id=entry.item.id):
             found = await self._autoplay.after(entry)
             # Someone may have queued something, or turned autoplay off, while
             # the source was being asked.
             if found is None or len(self.playlist) or not self.settings.autoplay:
                 return
+            playing = self._entry
+            if stops != self._stops or (playing is not None and playing is not entry):
+                logger.info("not queueing what follows: something else came first")
+                return
             self.playlist.add(found)
             self._publish()
+            self._kick()  # it ended (or was skipped) while the source was asked
 
     def _caps(self) -> Recommendation | None:
         return self.device.recommendation(self.settings.hardware)
@@ -1080,6 +1088,7 @@ class Controller:
     @async_command
     async def stop(self) -> State:
         """End the current item. The queue is kept."""
+        self._stops += 1
         await self._cancel_runner()
         self._publish()
         return self.state()

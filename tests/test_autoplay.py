@@ -247,6 +247,50 @@ async def test_what_the_person_does_while_the_source_is_asked_wins(player, serie
     )
 
 
+async def _asked_while(controller, series, show, during):
+    """Ask what follows a show's first episode; `during` runs meanwhile."""
+    series.started.clear()
+    series.gate = asyncio.Event()
+    asked = entry(controller.playlist, f"series://{show}/1")
+    controller._entry = asked
+    controller._line_up_next(asked)
+    await series.started.wait()
+    await during(asked)
+    series.gate.set()
+    await settled(controller)
+
+
+async def test_an_answer_belongs_to_the_item_it_was_asked_for(
+    player, series, monkeypatch
+):
+    """The bug this catches: what follows A was queued after a stop, or behind
+    another item that had started meanwhile, and once A had ended nothing
+    started it."""
+    http, controller = player
+    _ = await http.post("/api/settings", json={"autoplay": True})
+    kicked: list[int] = []
+    monkeypatch.setattr(controller, "_kick", lambda: kicked.append(1))
+
+    async def stopped(_asked):
+        _ = await http.post("/api/player/stop")
+
+    await _asked_while(controller, series, "a", stopped)
+    assert len(controller.playlist) == 0, "stopped while asking: dropped"
+
+    async def another(_asked):
+        controller._entry = entry(controller.playlist, "series://film/9", "Film")
+
+    await _asked_while(controller, series, "b", another)
+    assert len(controller.playlist) == 0, "another item plays now: dropped"
+
+    async def ended(_asked):
+        controller._entry = None
+
+    await _asked_while(controller, series, "c", ended)
+    assert [e.item.title for e in controller.playlist.entries()] == ["Episode 2"]
+    assert kicked, "it ended while asking: what follows starts"
+
+
 async def test_turning_autoplay_off_stops_asking_and_on_asks_for_what_is_playing(
     player, series
 ):

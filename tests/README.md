@@ -339,6 +339,11 @@ first, then the source was fixed.
   only packets read to their end holding nothing but unreferenced slices (and
   SEI, delimiters, filler) are skipped, and never right after a gap.
   (`test_source_lifecycle.py`)
+- **Autoplay queued what followed an item that was gone.** The lookup for what
+  follows A could land after a stop, or behind another item that had started
+  meanwhile, and once A had ended nothing started what it found. Now the answer
+  is kept only while A still owns it, and it starts the queue if A has ended.
+  (`test_autoplay.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while
