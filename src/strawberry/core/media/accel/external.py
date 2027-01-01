@@ -129,6 +129,9 @@ class SystemEncoder:
             threading.Event, "we are ending it: its input closed, or it is stopped"
         ] = threading.Event()
         self._writing: float | None = None
+        self._last_written: Annotated[
+            float | None, "when the last picture went in: a pause is ours, not its"
+        ] = None
         self._made_any: bool = False
         self._first_out: Annotated[
             float | None,
@@ -209,8 +212,15 @@ class SystemEncoder:
         # Until its first picture it may still be opening the device.
         limit = SYSTEM_STALL_SECONDS if self._made_any else SYSTEM_START_SECONDS
         writing = self._writing
+        if writing is not None and self._first_out is not None:
+            writing = max(writing, self._first_out)
         if writing is not None and now - writing > limit:
             return f"stuck {now - writing:.0f}s taking a picture"
+        last = self._last_written
+        if last is not None and now - last > limit:
+            # We stopped giving it pictures (the buffer is full): the one it holds
+            # until the next arrives is waiting on us.
+            return None
         with self._lock:
             behind = len(self._pending)
             oldest = self._pending[0][1] if self._pending else None
@@ -277,7 +287,12 @@ class SystemEncoder:
             raise EncoderFailed(f"the system {self.name} stopped: {self._why()}")
         packed = frame.reformat(format="yuv420p").to_ndarray().tobytes()
         with self._lock:
-            self._pending.append((frame.pts, time.monotonic()))
+            now = time.monotonic()
+            last = self._last_written
+            if last is not None and now - last > SYSTEM_WATCH_SECONDS:
+                # after a pause of ours, what it held has waited from now
+                self._pending = deque((pts, now) for pts, _ in self._pending)
+            self._pending.append((frame.pts, now))
         stdin = _pipe(self._child.stdin)
         self._writing = time.monotonic()
         try:
@@ -289,6 +304,7 @@ class SystemEncoder:
             ) from exc
         finally:
             self._writing = None
+        self._last_written = time.monotonic()
         return self._take()
 
     def close(self) -> None:

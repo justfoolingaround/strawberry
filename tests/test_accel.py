@@ -439,6 +439,28 @@ def test_a_system_encoder_slow_to_start_is_given_time(
     assert len(made) == 60
 
 
+def test_a_system_encoder_waiting_on_a_full_buffer_is_not_killed(
+    fake_ffmpeg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bug this catches: the encoder holds its last picture until the next
+    arrives; while a full buffer kept us from giving it one, that picture aged,
+    and the watchdog killed a healthy encoder."""
+    monkeypatch.setenv("FAKE_FFMPEG", "ok")
+    _quick_watch(monkeypatch)
+    encoder = external.SystemEncoder(NVENC_H264, _request(64, 48, 30))
+    made = []
+    frames = _pictures(40)
+    for frame in frames[:20]:
+        made += encoder.encode(frame)
+        time.sleep(0.01)
+    time.sleep(external.SYSTEM_STALL_SECONDS * 3)  # the buffer is full: we wait
+    for frame in frames[20:]:
+        made += encoder.encode(frame)
+        time.sleep(0.01)
+    made += encoder.encode(None)
+    assert len(made) == 40
+
+
 def test_a_system_encoder_that_fails_finishing_says_so(
     fake_ffmpeg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

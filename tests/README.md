@@ -317,6 +317,11 @@ first, then the source was fixed.
   revoked token reconnected without end. Now three refused sessions in a row
   stop it, and only a session that lasted resets the backoff.
   (`test_webui_unit.py`)
+- **A healthy system encoder was killed while we waited.** It holds its last
+  picture until the next arrives; while a full buffer kept us from giving it one,
+  that picture aged and the watchdog killed it. Pictures it holds during a pause
+  of ours now wait from when we carry on, and a write is aged from its first
+  answer. (`test_accel.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while
