@@ -467,10 +467,9 @@ def test_a_big_source_is_decoded_as_the_survey_measured_it():
     moved = device.acceleration_for("auto", (1920, 1080, 60.0), (1920, 1080, 30))
     assert moved.decoder_for("h264") == "software" and moved.encoder == V4L2
     whole = device.acceleration_for("auto", (1920, 1080, 30.0), (1920, 1080, 30))
-    assert whole == device.acceleration("auto")
-    assert whole.decoder_for("h264") == V4L2
+    assert (whole.decoder_for("h264"), whole.encoder) == (V4L2, V4L2), "as measured"
     unknown = device.acceleration_for("auto", None, (1920, 1080, 30))
-    assert unknown == device.acceleration("auto")
+    assert (unknown.decoder_for("h264"), unknown.encoder) == (V4L2, V4L2), "its size"
     assert device.acceleration_for("off", (1920, 1080, 60.0), (1920, 1080, 30)) == (
         SOFTWARE_ONLY
     )
@@ -493,9 +492,30 @@ def test_what_was_measured_on_a_1080p_source_does_not_speak_for_a_4k_one():
     store = DeviceStore(None)
     store.save(survey_of(caps))
     device = DeviceProfile(store)
-    assert device.acceleration_for("auto", uhd, (1920, 1080, 30)) == (
-        device.acceleration("auto")
+    # Nothing measured for one that big: the CPU decodes it, not hardware that
+    # kept up only with a clip of the size sent.
+    accel = device.acceleration_for("auto", uhd, (1920, 1080, 30))
+    assert accel.decoder_for("h264") == "software" and accel.encoder == V4L2
+
+
+def test_an_item_sent_whole_uses_the_pair_that_qualified_at_its_size():
+    """The bug this catches: one decoder was chosen for every point, because it
+    saved CPU at one; an item at a point where only software decoding kept up was
+    decoded in hardware, by the very pair that failed there."""
+    caps = _pi_caps()
+    soft_1080 = tuple(
+        q.model_copy(update={"decoder": "software"}) if q.point.height == 1080 else q
+        for q in caps.qualified
     )
+    caps = caps.model_copy(update={"qualified": soft_1080})
+    store = DeviceStore(None)
+    store.save(survey_of(caps))
+    device = DeviceProfile(store)
+    assert device.acceleration("auto").decoder_for("h264") == V4L2, "the usual one"
+    whole = device.acceleration_for("auto", (1920, 1080, 30.0), (1920, 1080, 30))
+    assert whole.decoder_for("h264") == "software"
+    small = device.acceleration_for("auto", (1280, 720, 60.0), (1280, 720, 60))
+    assert small.decoder_for("h264") == V4L2
 
 
 def test_a_source_bigger_than_any_measured_gets_the_least_demanding_conversion():

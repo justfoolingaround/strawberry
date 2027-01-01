@@ -7,7 +7,7 @@ from typing import Literal, final
 
 from strawberry.app.diagnostics.constants import H264_FAMILY
 from strawberry.app.diagnostics.store import DeviceStore
-from strawberry.app.quality.plan import measured_move, point_bitrate
+from strawberry.app.quality.plan import measured_move, measured_pair, point_bitrate
 from strawberry.common.logs import get_logger
 from strawberry.common.models import Frozen
 from strawberry.core.media.accel import SOFTWARE, SOFTWARE_ONLY, Acceleration
@@ -104,10 +104,15 @@ class DeviceProfile:
         if advice is None:
             return SOFTWARE_ONLY
         move = None if native is None else measured_move(advice, native, size)
-        if move is None:
-            return advice.acceleration()
-        decoders = () if move.decoder == SOFTWARE else ((H264_FAMILY, move.decoder),)
-        return Acceleration(encoder=move.encoder, decoders=decoders, scale=advice.scale)
+        if move is not None:
+            decoder, encoder = move.decoder, move.encoder
+        else:
+            pair = measured_pair(advice, native, size)
+            if pair is None:
+                return advice.acceleration()
+            decoder, encoder = pair
+        decoders = () if decoder == SOFTWARE else ((H264_FAMILY, decoder),)
+        return Acceleration(encoder=encoder, decoders=decoders, scale=advice.scale)
 
     def preference(self, hardware: str) -> SourcePreference:
         """The renditions worth fetching: what the device keeps up with."""

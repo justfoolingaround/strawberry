@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 
+TRACEBACK_LINE = "Traceback (most recent call last):"
+
 
 @dataclass(frozen=True)
 class Entry:
@@ -42,7 +44,10 @@ def capture_logs(level: str = "TRACE") -> Iterator[Captured]:
                 level=record["level"].name,
                 message=record["message"],
                 component=record["extra"].get("component", "-"),
-                has_exception=record["exception"] is not None,
+                # once logging is configured, a traceback is written into the
+                # message (where it is cleaned) rather than kept beside it
+                has_exception=record["exception"] is not None
+                or TRACEBACK_LINE in record["message"],
             )
         )
 

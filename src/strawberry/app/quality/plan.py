@@ -18,6 +18,7 @@ from strawberry.app.quality.constants import (
     RATE_SLACK,
     RESOLUTIONS,
 )
+from strawberry.core.media.accel import SOFTWARE
 from strawberry.core.media.codecs.specs import VIDEO_CODECS
 from strawberry.core.media.encode.constants import PEAK_BITRATE_FACTOR
 from strawberry.core.media.probe import Qualified, Recommendation
@@ -203,6 +204,32 @@ def measured_move(
         ),
         None,
     )
+
+
+def measured_pair(
+    caps: Recommendation | None,
+    native: tuple[int, int, float] | None,
+    size: tuple[int, int, int],
+) -> tuple[str, str] | None:
+    """The (decoder, encoder) the survey qualified for an item of `native` size
+    sent as `size`, when no conversion of one that big was measured: the pair
+    measured at `size` itself, not one that only kept up elsewhere. A bigger
+    source decodes in software then: nothing says the hardware keeps up."""
+    if caps is None:
+        return None
+    measured = next(
+        (
+            q
+            for q in caps.qualified
+            if (q.point.width, q.point.height, q.point.fps) == size
+        ),
+        None,
+    )
+    if measured is None:
+        return None
+    if native is not None and not _sent_whole(native, size):
+        return SOFTWARE, measured.encoder
+    return measured.decoder, measured.encoder
 
 
 def _from_source(

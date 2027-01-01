@@ -322,6 +322,12 @@ first, then the source was fixed.
   that picture aged and the watchdog killed it. Pictures it holds during a pause
   of ours now wait from when we carry on, and a write is aged from its first
   answer. (`test_accel.py`)
+- **An item could be played on a pair that failed at its size.** One decoder
+  was chosen for every point because it saved CPU at one; an item sent whole at
+  a point where only software decoding kept up was decoded in hardware, and a
+  source bigger than any measured conversion took the same global pair. Now an
+  item sent whole takes the pair qualified at its size, and an unmeasured
+  conversion decodes in software with that size's encoder. (`test_diagnostics.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while
