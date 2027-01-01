@@ -51,6 +51,20 @@ def test_one_muxed_variant_is_chosen_for_the_height_asked(height, expected):
     assert pick(MASTER, height) == f"https://cdn.example/{expected}.m3u8"
 
 
+def test_a_variant_that_does_not_say_its_rate_is_not_taken_for_a_slow_one():
+    """The bug this catches: a missing FRAME-RATE read as 0, so a 1080p variant
+    that may be 60 fps passed on a device that keeps up with 1080p30 only."""
+    master = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080
+https://cdn.example/1080.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,FRAME-RATE=30.000
+https://cdn.example/720.m3u8
+"""
+    points = ((720, 60), (1080, 30))
+    assert pick(master, 1080, points) == "https://cdn.example/720.m3u8"
+    assert pick(master, 1080, ((1080, 60),)) == "https://cdn.example/1080.m3u8"
+
+
 def test_audio_only_is_never_chosen_and_nothing_to_choose_is_none():
     audio_only = MASTER.split("#EXT-X-MEDIA", 2)[0] + "\n".join(
         MASTER.splitlines()[1:4]
