@@ -224,6 +224,18 @@ class SubtitleLink(Frozen):
     forced: bool = False
 
 
+class SourcePreference(Frozen):
+    """Which renditions this device plays best, for sources that offer several."""
+
+    points: Annotated[
+        tuple[tuple[int, int], ...],
+        "(height, fps) pairs the device keeps up with, best first; empty: no limit",
+    ] = ()
+    codecs: Annotated[
+        tuple[str, ...], "video codecs (yt-dlp's names) to take first, if offered"
+    ] = ()
+
+
 class Streams(Frozen):
     """Direct playback addresses with optional headers and expiry."""
 
@@ -305,6 +317,10 @@ class Extension:
     def requires(self) -> tuple[str, ...]:
         """The dependencies declared by this extension."""
         return self.manifest.requires
+
+    def prefer(self, preference: SourcePreference) -> None:
+        """Which renditions this device plays best; given on load and on change."""
+        _ = preference
 
     def configure(self, settings: ExtensionSettings) -> None:
         """What was set for it, given before `attach` and again on every change.

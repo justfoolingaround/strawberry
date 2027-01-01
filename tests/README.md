@@ -35,6 +35,78 @@ failing the day it is fixed.
 Each was found by a test that asserts the correct behaviour; the test failed
 first, then the source was fixed.
 
+- **The last picture of a piped H.264 stream lost its slice.**
+  `NalPacketIterator` kept the NAL unit after the final start code in its buffer
+  and never let it out at the end of the stream, so the system ffmpeg encoder's
+  last picture came out as a delimiter and an SEI. The end now flushes it.
+  (`test_accel.py::test_the_last_nal_unit_of_a_stream_is_kept_at_its_end`)
+- **A device survey from another architecture was trusted.** `fits_here`
+  compared the survey version, core count, PyAV and libavcodec, not the machine.
+  (`test_diagnostics.py::test_a_survey_made_elsewhere_is_ignored_and_says_so`)
+- **A rate below every measured one fell back to 480p.** `Recommendation.best`
+  only looked at points at that rate or lower, though a point makes any lower
+  rate too: auto at 15 fps on a 1080p30 device streamed 854x480.
+  (`test_diagnostics.py::test_a_lower_rate_than_any_measured_keeps_the_size_the_device_makes`)
+- **A device that kept up with nothing still fetched 1080p.** `max_height`
+  ignored an empty survey while the stream fell back to 480p.
+  (`test_diagnostics.py::test_a_device_that_keeps_up_with_nothing_fetches_no_more_than_it_sends`)
+- **A hand-picked 1080p with an automatic rate streamed 1080p60.** The survey
+  cut "auto" quality to 720p60, then the chosen size was put back without
+  cutting the rate to what 1080p was measured at (30 on a Pi).
+  (`test_diagnostics.py::test_a_chosen_size_gets_the_rate_measured_at_that_size`)
+- **A survey stopped during its last probe was kept and applied.**
+  (`test_diagnostics.py::test_a_survey_cancelled_during_its_last_probe_is_not_kept`)
+- **Skip did nothing while an item was opening.** The item's interrupt was made
+  only once it had opened, so a Skip during a slow open (a torrent finding
+  peers) was accepted and ignored. A source that opens after the skip is closed.
+  (`test_webui_playback.py::test_skip_works_while_an_item_is_still_opening`)
+- **A batch of links was logged whole.** A command's list argument went through
+  `str()`, so query strings, magnets with their trackers and `user:pass@` hosts
+  reached the log. (`test_logging.py::test_nested_arguments_keep_no_links_passwords_or_secrets`)
+- **Survey progress carried the scratch clip's path** (the temp folder) to the
+  remote and the log; only the kept results were scrubbed.
+  (`test_probe.py::test_probes_run_at_the_stream_s_bitrate_and_report_no_private_paths`)
+- **A probe that answered, then crashed, counted as a measurement**; so did an
+  answer for another job. (`test_probe.py::test_an_answer_that_cannot_be_trusted_is_a_failure`)
+- **A system encoder that stopped reading hung the player.** The write blocked
+  forever, so the software fallback never ran; a watchdog now kills it.
+  (`test_accel.py::test_a_system_encoder_that_stops_is_killed_and_says_so`)
+- **The torrent being played could be evicted.** Opening a torrent again did
+  not mark it used, and the bridge dropped the oldest ready torrent regardless
+  of whether it was being played or read.
+  (`test_torrent_bridge.py::test_browsing_other_torrents_never_drops_the_one_held_for_playback`,
+  `::test_a_torrent_still_being_read_is_kept_after_release_until_reading_stops`)
+- **One over-long line from the bridge hung every later torrent call.** The
+  reader died, the pipe filled, and the restart's `wait()` never returned while
+  holding the start lock. (`test_torrent_engine.py::test_a_bridge_whose_output_nobody_reads_is_still_reaped`,
+  `::test_lines_longer_than_the_reader_limit_are_skipped_not_fatal`)
+- **A bridge that was alive but not answering was never replaced.**
+  (`test_torrent_engine.py::test_a_bridge_that_stops_answering_is_replaced_on_the_next_request`)
+- **Torrent subtitles were read only partly**, and their errors could carry the
+  signed address. (`test_torrent_subtitles.py`)
+- **A network source that sent nothing blocked forever** (no open or read
+  deadline). (`test_source_network.py::test_a_server_that_never_sends_fails_the_open`)
+- **A source that broke part-way looked like its end**, so the queue moved on
+  as though it had finished. (`test_source_lifecycle.py::test_a_worker_that_breaks_fails_the_readers_instead_of_ending_them`)
+- **Remuxing at half the rate dropped every other packet**, sending pictures
+  that referenced missing ones (a wire bug).
+  (`test_source_lifecycle.py::test_halving_a_remuxable_clip_reencodes_and_every_picture_is_right`)
+- **The headless player opened its source on the event loop it waited on.**
+  (`test_headless.py::test_a_looked_up_source_opens_without_blocking_the_loop`)
+- **A source's shutdown could close containers under a running worker.**
+  (`test_source_lifecycle.py::test_close_never_pulls_a_container_from_under_a_worker`)
+- **A media handshake that failed left its connection running** (UDP, pacer,
+  tasks); only the socket was closed. (`test_e2e_crypto.py::test_an_unusable_cipher_fails_fast`)
+- **A Go Live connection lost for good went unnoticed** while the gateway
+  lived. (`test_webui_playback.py::test_a_lost_go_live_connection_is_reopened_and_the_item_carries_on`)
+- **A source that kept failing was retried forever.**
+  (`test_playback.py::test_a_source_that_keeps_failing_is_given_up_on`,
+  `test_webui_playback.py::test_an_item_that_keeps_failing_says_so_and_the_queue_moves_on`)
+- **A magnet over 2,048 characters could not be queued.**
+  (`test_webui_api.py::test_only_http_urls_can_be_queued`)
+- **Auto quality sent a 1080p60 file as 720p60 on a Pi**, a move (scaling)
+  the survey never measured; it runs at 0.8x there.
+  (`test_diagnostics.py::test_a_big_source_goes_out_as_what_was_measured_from_a_big_source`)
 - **A logged-out session came back at the last instant of its life.**
   `Authenticator.valid` accepts a token while `expires >= now`, but the
   revocation list only held a logout while `until > now`, so at exactly the
@@ -68,9 +140,83 @@ first, then the source was fixed.
   addresses starting with `::` were not masked. A mapped address now becomes the
   same tag as the plain IPv4 address, and `::2001:db8:7` is masked; `::1` and a
   mapped loopback stay readable. (`test_logging.py`)
+- **Sources already in the stream's codec were re-encoded.** A 1080p60 H.264
+  file with no B-frames was cut to 1080p30 and re-encoded on a Pi, because the
+  planner only planned re-encodes; a seek or resume also always re-encoded. Such
+  an item is now sent as it is, at its own size, from the key frame at or before
+  the position asked for, and the idle stream returns to its usual size after.
+  (`test_diagnostics.py`, `test_source_lifecycle.py`, `test_seek.py`,
+  `test_webui_playback.py`)
+- **A passed-through MP4 ran ahead unpaced.** The Annex-B branch of the remux
+  path never ticked the producer's pacer, so it read as fast as the buffer let
+  it. (Found in review.)
+- **Private links on the stream and in logs.** A lookup that failed put the whole
+  query (a magnet with its trackers, a signed URL, a link's password) into the
+  error, which was drawn on the status screen everyone in the call sees, sent as
+  a notice and logged. Errors, notices and the status screen now show a link's
+  host and a magnet's short hash only; every log line drops credentials, query
+  strings and trackers. A link with nothing after its last slash was titled by
+  its `user:password@host`; now by its host. (`test_privacy.py`,
+  `test_logging.py`)
+- **An ended item could leave the queue waiting forever.** The last track set
+  "finished" after letting go of the lock, so a callback added in that gap was
+  queued and never called. A track ending just as the item was repositioned also
+  counted against the new position. (`test_playback.py`)
+- **A track that gave up waited for the other.** A failing picture with a live
+  sound track kept the failed item going indefinitely; the whole playback now
+  ends at once, saying why. (`test_playback.py`)
+- **The system encoder's watchdog had holes.** It quit as soon as ffmpeg closed
+  its output, leaving a producer blocked on a child that lived on and read no
+  more; a child letting out one picture now and then hid a growing backlog; and
+  a finish that failed or hung lost the end of the stream silently. It now watches
+  until the child is ended on purpose, judges the oldest picture still held, and
+  a failed finish raises. (`test_accel.py`)
+- **V4L2 pictures came back 4294 s late.** For a file whose first packets sit
+  below zero (an MP4 cut from a longer one), the Pi's V4L2 decoder handed times
+  back shifted by 2^32 us. The rate cut, seeking, the times sent and the decoder's
+  own pacing (which guards against the wedge past ~16 packets) all read them. The
+  decoder wrapper now gives each picture its packet's time. It also drops the
+  pictures of packets the container says to discard, which the software decoder
+  drops and V4L2 showed (0.9 s of run-up). (`test_accel.py`)
+- **Scaling a hardware-decoded picture forced software decoding.** Reading V4L2
+  memory is slow, so any scaled source was decoded on the CPU (3 cores on a Pi for
+  1080p60). Each kept picture is now copied out once and scaled.
+  (`test_copyout.py`)
+- **Certificates were never checked.** Every network open ran with TLS
+  verification off (FFmpeg finds no certificates of its own, so it had been
+  switched off rather than given some), so anyone between here and a media host
+  could serve the stream. Verification is on, against certifi's authorities.
+  (`test_source_network.py`)
+- **Incognito from the configuration was not applied.** It took effect only when
+  switched on later, so the log named what played and the history kept it.
+  (`test_privacy.py`)
+- **A new password went into kept output.** Under a service manager or a
+  container, printing it once meant keeping it in a log. Off a terminal it is now
+  left in a file only the user can read. (`test_credentials.py`)
+- **Skip and stop could not reach a waiting sender.** One waiting on a stalled
+  source stayed in its buffer until the source sent something or the 90 s network
+  deadline failed it; one waiting for a timestamp that jumped ahead slept the
+  whole jump; the first-frame gate held its 10 s through a stop; a frame due just
+  after a stop was still sent; and the stop joined the senders on the event loop,
+  freezing it for each one stuck in a native read. (`test_letting_go.py`)
+- **The buffering screen could stay up for good.** It waited for seconds of
+  bytes at the planned bitrate, and nothing told it when no more could come: the
+  held item reached its end (a torrent two seconds from the end), failed behind
+  the slate, or filled its buffer at a low bitrate. A buffer now says when it is
+  complete, and the screen comes down; it is not put up for one either.
+  (`test_buffer.py`, `test_webui_stall.py`, `test_stall.py`)
 
 ### Open issues found while testing
 
+- **Audio-only torrent files.** The torrent extension offers `.mp3`, `.flac`
+  and the like, but the source needs a video stream, so they fail to open.
+  Either an audio-only pipeline comes, or those suffixes go.
+- **A lost Go Live connection while idle** (the status screen only) is not yet
+  noticed; during an item it is, and the stream is reopened.
+- **A Twitch ad hold longer than about 85 s** (`ad_break_wait` above the
+  default 60) hits the 90 s network read deadline.
+- **A dead network source costs up to three 90 s attempts** before it is
+  reported; there is no overall acquisition deadline yet.
 - **Dead code removed.** `VideoCodec.container`, `variants`/`encoder_for`
   (hardware-encoder variants nothing used), `EncoderSpec`/`WireSpec` and the
   `.encoding`/`.wire` views, and the ffmpeg-only `-bsf:v *_metadata=aud=insert`

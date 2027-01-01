@@ -11,6 +11,8 @@ from http import HTTPStatus
 from typing import Annotated, final
 
 from strawberry import Strawberry, VoiceSession
+from strawberry.app.diagnostics import DeviceProfile, DeviceStore, DiagnosticsStatus
+from strawberry.app.diagnostics.constants import H264_FAMILY
 from strawberry.app.errors import CommandError
 from strawberry.app.events.broadcast import (
     Broadcaster,
@@ -40,6 +42,9 @@ from strawberry.app.player.commands import async_command, command
 from strawberry.app.player.constants import (
     BUFFERING_REFRESH,
     CANCEL_SECONDS,
+    FAILED,
+    MEDIA_LOST,
+    PLAYING,
     REASONS,
     RECONNECT_BACKOFF,
     RESUME_REWIND_SECONDS,
@@ -57,6 +62,7 @@ from strawberry.app.quality.buffering import Buffering, reading, starved
 from strawberry.app.quality.plan import (
     grow_floor,
     max_height,
+    passthrough_point,
     settings_plan,
     stage_key,
 )
@@ -81,7 +87,10 @@ from strawberry.app.stats.health import Health, HealthWatch
 from strawberry.app.stats.models import StatsOut
 from strawberry.app.subtitles import CurrentSubtitles, SubtitleUnavailable
 from strawberry.common.logs import context, get_logger, hidden, playing, set_private
+from strawberry.common.privacy import shareable
+from strawberry.core.media.accel import Acceleration
 from strawberry.core.media.codecs.specs import VIDEO_CODECS
+from strawberry.core.media.probe import Recommendation
 from strawberry.core.media.source import (
     Source,
     SourceUnavailable,
@@ -121,10 +130,14 @@ class Controller:
         tuning: Tuning | None = None,
         wire: Wire | None = None,
         extensions: Extensions | None = None,
+        device: DeviceProfile | None = None,
     ) -> None:
         self.extensions: Extensions = (
             extensions if extensions is not None else load_extensions()
         )
+        self.device: Annotated[
+            DeviceProfile, "what this machine's survey found, and its advice"
+        ] = device if device is not None else DeviceProfile(DeviceStore(None))
         self.tuning: Tuning = tuning if tuning is not None else Tuning()
         self._wire: Wire = wire if wire is not None else Wire()
         self._factory = client_factory
@@ -151,6 +164,9 @@ class Controller:
         )
         self.settings = settings.model_copy() if settings is not None else Settings()
         self.extensions.adult = self.settings.adult != "off"
+        # Incognito from the start too, not only once it is switched on.
+        set_private(self.settings.incognito)
+        self._book.incognito = self.settings.incognito
         self._client: Strawberry | None = None
         self._voice: VoiceSession | None = None
         self._channel: Channel | None = None
@@ -163,17 +179,28 @@ class Controller:
         self._stages = StageManager(
             settings=lambda: self.settings,
             floor=lambda: self._floor,
+            through=lambda: self._through,
             status_message=lambda: self._slate_message(),
             retune_message=self._retune_message,
             changed=lambda: self._publish(),
             closing=lambda: self._ahead.drop(),
             wire=self._wire,
+            device=self.device,
         )
         self._tasks: set[asyncio.Task[None]] = set()
-        self._ahead = Prefetch(lambda: max_height(self.settings), self.extensions)
+        self._ahead = Prefetch(
+            lambda: max_height(self.settings, self._caps()),
+            self.extensions,
+            lambda: self.device.acceleration(self.settings.hardware),
+        )
+        self.extensions.prefer(self.device.preference(self.settings.hardware))
         self._floor: Annotated[
             tuple[int, int, int] | None,
             "what 'auto' resolution has grown to; reset on leaving or a new choice",
+        ] = None
+        self._through: Annotated[
+            tuple[int, int, int] | None,
+            "the stream's size for the item being sent as it is, with no re-encode",
         ] = None
         self._slate_kind: Annotated[
             Kind, "what the status screen is saying, when it is what is being sent"
@@ -204,6 +231,7 @@ class Controller:
         self._runner: asyncio.Task[None] | None = None
         self._supervisor: asyncio.Task[None] | None = None
         self._ticker: asyncio.Task[None] | None = None
+        self._survey_task: asyncio.Task[None] | None = None
         self._interrupt: Annotated[
             asyncio.Future[str] | None,
             "what ended the current item early: 'skip' or 'stop'",
@@ -220,6 +248,13 @@ class Controller:
         self._closed = True
         self._stats.stop()
         self._book.write_now()
+        if self.device.cancel():
+            logger.info("the device survey stops with the player")
+        survey = self._survey_task
+        if survey is not None and not survey.done():
+            done, _ = await asyncio.wait({survey}, timeout=CANCEL_SECONDS)
+            if not done:
+                logger.warning("the device survey did not stop in time; leaving it")
         for task in (self._ticker, self._supervisor):
             if task is not None:
                 _ = task.cancel()
@@ -357,6 +392,8 @@ class Controller:
             return None
         if not playback.stalled and not starved(playback.buffered_until, position):
             return None
+        if playback.buffer_complete:
+            return None  # ended, failed or full: there is nothing to wait for
         line = self._buffer_reading(playback)
         if line is None:
             return None
@@ -439,7 +476,7 @@ class Controller:
     ) -> None:
         self._events.notice(
             level,
-            message,
+            shareable(message),
             kind=kind,
             title=title,
             ttl=ttl,
@@ -562,6 +599,7 @@ class Controller:
                 set_private(self.settings.incognito)
                 self.extensions.adult = self.settings.adult != "off"
                 self._book.incognito = self.settings.incognito
+                self.extensions.prefer(self.device.preference(self.settings.hardware))
             except ValueError:
                 logger.warning("the saved settings are not usable; keeping these")
         _ = await self.join(saved.channel.channel_id, saved.channel.guild_id)
@@ -693,7 +731,11 @@ class Controller:
                 if update.subtitle_languages is None
                 else update.subtitle_languages
             ),
+            hardware=update.hardware or before.hardware,
         )
+        if self.settings.hardware != before.hardware:
+            logger.info("hardware encoding and decoding {}", self.settings.hardware)
+            self.extensions.prefer(self.device.preference(self.settings.hardware))
         if (self.settings.subtitles, self.settings.subtitle_languages) != (
             before.subtitles,
             before.subtitle_languages,
@@ -759,6 +801,54 @@ class Controller:
             self.playlist.add(found)
             self._publish()
 
+    def _caps(self) -> Recommendation | None:
+        return self.device.recommendation(self.settings.hardware)
+
+    def diagnostics(self) -> DiagnosticsStatus:
+        """The device survey: running, or the last one and what it advised, and
+        whether one may start now."""
+        status = self.device.status()
+        if status.can_start and self._runner is not None:
+            return status.model_copy(update={"can_start": False, "blocked": PLAYING})
+        return status
+
+    @command
+    def start_diagnostics(self) -> DiagnosticsStatus:
+        """Survey this machine's encoders and decoders, in child processes."""
+        status = self.diagnostics()
+        if not status.can_start or not self.device.begin():
+            raise CommandError(
+                status.blocked or "a survey is already running", HTTPStatus.CONFLICT
+            )
+        self._survey_task = asyncio.create_task(self._survey_alone(), name="survey")
+        return self.diagnostics()
+
+    async def _survey_alone(self) -> None:
+        """Survey with nothing else on the encoders: an idle stream is closed
+        for the while (timing it alongside would skew what is measured)."""
+        if self._stages.stage is not None and self._runner is None:
+            logger.info("closing the idle stream while the device is surveyed")
+            await self._stages.close()
+        await self.device.run(self._publish, self._surveyed)
+
+    @command
+    def cancel_diagnostics(self) -> DiagnosticsStatus:
+        if not self.device.cancel():
+            raise CommandError("no survey is running", HTTPStatus.CONFLICT)
+        return self.diagnostics()
+
+    def _surveyed(self) -> None:
+        """The survey ended: apply what it found (only if it finished and hardware
+        is on), and bring back an idle stream closed for it."""
+        done = self.device.status().state == "done"
+        if done and self.settings.hardware == "auto":
+            self.extensions.prefer(self.device.preference("auto"))
+            self._floor = None
+            self._restage()
+        if self._stages.stage is None and self._runner is None:
+            self._background(self._reopen_idle())
+        self._publish()
+
     def _background(self, work: Coroutine[object, object, None]) -> None:
         """Run `work` with nobody awaiting it, keeping it from being collected."""
         task = asyncio.create_task(work)
@@ -786,6 +876,14 @@ class Controller:
                     "error", f"Could not reopen the stream: {exc}", kind="error"
                 )
         self._publish()
+
+    async def _settle_idle(self, voice: VoiceSession) -> None:
+        """An idle stream goes back to its usual size: one an item was passed
+        through at would keep the encoder busy for a status screen."""
+        try:
+            _ = await self._stages.ensure(voice)
+        except Exception as exc:
+            logger.warning("could not settle the idle stream: {}", exc)
 
     async def _close_stage_and_publish(self) -> None:
         await self._stages.close()
@@ -991,8 +1089,11 @@ class Controller:
         return self._playback
 
     def _kick(self) -> None:
-        """Start working through the queue if it is not already."""
+        """Start working through the queue if it is not already; playback comes
+        before a device survey, which stops after the probe in hand."""
         if self._runner is None and self._voice is not None and len(self.playlist) > 0:
+            if self.device.cancel():
+                logger.info("playback starts: stopping the device survey")
             self._runner = asyncio.create_task(self._run_queue(), name="queue")
 
     async def _cancel_runner(self) -> None:
@@ -1042,6 +1143,8 @@ class Controller:
                     resume = (entry, again)
             if self._runner is asyncio.current_task() and not self.settings.keep_open:
                 await self._stages.close()
+            elif self._stages.stage is not None and self._voice is not None:
+                await self._settle_idle(self._voice)
         finally:
             if self._runner is asyncio.current_task():
                 self._runner = None
@@ -1077,7 +1180,8 @@ class Controller:
             stage.art.show(self._slate_message())
 
     def _show_slate(self, kind: Kind, detail: str = "") -> None:
-        self._slate_kind, self._slate_detail = kind, detail
+        # Drawn into the stream: everyone watching sees it.
+        self._slate_kind, self._slate_detail = kind, shareable(detail)
         stage = self._stages.stage
         if stage is not None:
             stage.art.show(self._slate_message())
@@ -1088,9 +1192,14 @@ class Controller:
         """Play one item. Returns where to pick it up again if the stream had
         to be reopened under it, else None."""
         stage = self._announce(entry)
-        source = await self._open_item(entry)
+        loop = asyncio.get_running_loop()
+        ended: asyncio.Future[str] = loop.create_future()
+        # Skip, restage and the rest reach the item from here, even while it opens.
+        self._interrupt = ended
+        source = await self._open_unless(entry, ended)
         if source is None:
-            return None
+            self._interrupt = None
+            return start if ended.done() and ended.result() == "restage" else None
         self._address = source.opened.video
         self._line_up_next(entry)
         await self._subtitles.attach(entry, source, self.settings)
@@ -1104,9 +1213,6 @@ class Controller:
         self._phase = "Connecting to Discord..."
         self._publish()
 
-        loop = asyncio.get_running_loop()
-        ended: asyncio.Future[str] = loop.create_future()
-        self._interrupt = ended
         play = self._play_started(entry)
         how = "failed"
         try:
@@ -1116,6 +1222,8 @@ class Controller:
                 reason = await self._play_on_stage(stage, source, ended, entry, start)
             logger.info("{}: {}", hidden(entry.item.title), reason)
             how = REASONS.get(reason, reason)
+            if reason == FAILED:
+                self._fail(f"{entry.item.title}: it kept failing to play")
             if reason == "restage":
                 return self._last_position
             if reason == "live_edge":
@@ -1134,6 +1242,7 @@ class Controller:
             self._current = self._entry = None
             self._subtitles.detach()
             source.discard()
+            self._through = None
             if stage is not None and self._stages.stage is stage:
                 self._back_to_slate(stage)
         return None
@@ -1151,6 +1260,26 @@ class Controller:
             )
         self._publish()
         return stage
+
+    async def _open_unless(
+        self, entry: Entry, ended: asyncio.Future[str]
+    ) -> Source | None:
+        """The source of `entry`, unless the item is skipped while it opens; a
+        source that arrives after that is discarded, not left running."""
+        opening = asyncio.ensure_future(self._open_item(entry))
+        try:
+            _ = await asyncio.wait(
+                {opening, ended}, return_when=asyncio.FIRST_COMPLETED
+            )
+        except asyncio.CancelledError:
+            # Stopped: the thread opening it cannot be cancelled; its result is closed.
+            opening.add_done_callback(_discard_late)
+            raise
+        if opening.done():
+            return opening.result()
+        logger.info("{} while opening; dropping what it opens", ended.result())
+        opening.add_done_callback(_discard_late)
+        return None
 
     async def _open_item(self, entry: Entry) -> Source | None:
         """The source of `entry`, or None after saying why it could not be had."""
@@ -1170,7 +1299,8 @@ class Controller:
         self._phase = "Connecting to Discord..."
         self._publish()
         try:
-            if self._grow_for(source) and stage is not None:
+            self._through = self._passthrough(source)
+            if self._through is None and self._grow_for(source) and stage is not None:
                 self._phase = "Raising the stream quality..."
                 self._publish()
             return await self._stages.ensure(voice)
@@ -1183,13 +1313,44 @@ class Controller:
             self._fail(f"could not start the stream: {exc}")
             raise _StageUnavailable from exc
 
+    def _accel_for(self, source: Source, plan: VideoPlan) -> Acceleration:
+        """The encoder and decoder for this item: the usual ones, or those the
+        survey measured for turning a source this big into the stream's size."""
+        video = max(source.probe.video, key=lambda v: v.width * v.height, default=None)
+        native = None if video is None else (video.width, video.height, video.fps)
+        accel = self.device.acceleration_for(
+            self.settings.hardware, native, (plan.width, plan.height, plan.fps)
+        )
+        if accel != self.device.acceleration(self.settings.hardware):
+            logger.info(
+                "this item is bigger than the stream: decoding on {}, encoding on {}",
+                accel.decoder_for(H264_FAMILY),
+                accel.encoder,
+            )
+        return accel
+
+    def _passthrough(self, source: Source) -> tuple[int, int, int] | None:
+        """The stream's size for sending this item's pictures as they are: no
+        decode or encode, so even a Pi keeps 1080p60. None if it must re-encode."""
+        # The first video stream: the one the source decodes.
+        video = next(iter(source.probe.video), None)
+        if video is None or source.overlay is not None:
+            return None
+        point = passthrough_point(self.settings, video, self.settings.codec)
+        if point is not None:
+            logger.info("this item is sent as it is, at {}x{}@{}", *point)
+        return point
+
     def _grow_for(self, source: Source) -> bool:
         """With "auto" quality, the stream must be big enough for this item."""
         video = max(source.probe.video, key=lambda v: v.width * v.height, default=None)
         if video is None:
             return False
         grown = grow_floor(
-            self.settings, self._floor, (video.width, video.height, video.fps)
+            self.settings,
+            self._floor,
+            (video.width, video.height, video.fps),
+            self._caps(),
         )
         if grown is None:
             return False
@@ -1216,7 +1377,10 @@ class Controller:
         playback = stage.playback
         assert playback.codec is not None
         _ = source.configure(
-            playback.codec, profile=self.settings.profile, plan=stage.plan
+            playback.codec,
+            profile=self.settings.profile,
+            plan=stage.plan,
+            accel=self._accel_for(source, stage.plan),
         )
         if start > 0:
             _ = source.seek(start)
@@ -1228,17 +1392,32 @@ class Controller:
         self._publish()
 
         def finished() -> None:
-            _ = loop.call_soon_threadsafe(_settle, ended, "finished")
+            how = FAILED if playback.controls.failure else "finished"
+            _ = loop.call_soon_threadsafe(_settle, ended, how)
 
         playback.when_finished(finished)
         gateway = asyncio.ensure_future(self._gateway_lost())
+        media = (
+            None
+            if playback.lost is None
+            else asyncio.ensure_future(_lost(playback.lost))
+        )
         stop_review = self._start_review(playback)
         try:
-            reason = await self._wait_for(ended, gateway)
+            reason = await self._wait_for(ended, gateway, media)
         finally:
             _ = gateway.cancel()
+            if media is not None:
+                _ = media.cancel()
             stop_review()
         self._last_position = playback.position
+        if reason == MEDIA_LOST:
+            # The stream is dead while the gateway lives: open a new one and
+            # pick the item up where it was.
+            logger.warning("the Go Live connection was lost; reopening the stream")
+            self._notice("error", "The stream dropped; reopening it", kind="error")
+            await self._stages.close()
+            return "restage"
         return reason
 
     async def _play_audio(
@@ -1261,7 +1440,8 @@ class Controller:
             self._publish()
 
             def finished() -> None:
-                _ = loop.call_soon_threadsafe(_settle, ended, "finished")
+                how = FAILED if playback.controls.failure else "finished"
+                _ = loop.call_soon_threadsafe(_settle, ended, how)
 
             playback.when_finished(finished)
             gateway = asyncio.ensure_future(self._gateway_lost())
@@ -1286,14 +1466,19 @@ class Controller:
         return preview_frames(preview, lambda: self._stages.stage is stage)
 
     async def _wait_for(
-        self, ended: asyncio.Future[str], gateway: asyncio.Future[None]
+        self,
+        ended: asyncio.Future[str],
+        gateway: asyncio.Future[None],
+        media: asyncio.Future[None] | None = None,
     ) -> str:
-        done, _ = await asyncio.wait(
-            {ended, gateway}, return_when=asyncio.FIRST_COMPLETED
-        )
+        watched: set[asyncio.Future[str] | asyncio.Future[None]]
+        watched = {ended, gateway} if media is None else {ended, gateway, media}
+        done, _ = await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
         if ended in done:
             return ended.result()
-        raise ConnectionError("lost the Discord connection")
+        if gateway in done:
+            raise ConnectionError("lost the Discord connection")
+        return MEDIA_LOST
 
     def _start_review(self, playback: Playback) -> Callable[[], None]:
         """Act on playback progress when it matters; returns how to stop."""
@@ -1354,6 +1539,10 @@ class Controller:
     def _review_stall(self, playback: Playback) -> float | None:
         """While the buffering screen is up: keep its numbers moving, and take
         it down once enough has refilled."""
+        if playback.buffer_complete:
+            logger.info("nothing more will come into the buffer unread; resuming")
+            self._end_stall(playback)
+            return None
         line = self._buffer_reading(playback)
         short = self._buffering(playback, playback.position, "playing")
         if line is None or short is None or line.eta == 0.0:
@@ -1447,12 +1636,27 @@ class Controller:
             await asyncio.shield(client.gateway.wait())
 
     def _fail(self, message: str) -> None:
+        message = shareable(message)
         logger.error("playback failed, shown to the user: {}", message)
         self._error = message
         if self._video_mode():
             self._show_slate("error", message)
         self._notice("error", message, kind="error", title="Could not play")
         self._publish()
+
+
+async def _lost(event: asyncio.Event) -> None:
+    _ = await event.wait()
+
+
+def _discard_late(opening: "asyncio.Future[Source | None]") -> None:
+    """A source that opened after its item was skipped: close it."""
+    if opening.cancelled() or opening.exception() is not None:
+        return
+    late = opening.result()
+    if late is not None:
+        logger.debug("discarding a source that opened after its item moved on")
+        late.discard()
 
 
 class _StageUnavailable(Exception):

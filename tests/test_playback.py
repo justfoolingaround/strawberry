@@ -10,7 +10,9 @@ frame's presentation time, on one clock.
 
 from __future__ import annotations
 
+import threading
 import time
+from collections.abc import Callable
 
 import pytest
 from hypothesis import given
@@ -218,3 +220,126 @@ def test_the_timeline_says_when_frames_start_and_stop():
     stop()
     timeline.begin_run()
     assert seen == [True, False]
+
+
+class _Broken:
+    """A source whose reader fails every time it is read, like a file that
+    went bad part-way (the source raises rather than ending quietly)."""
+
+    seekable = True
+
+    def __init__(self, good_first: int = 0) -> None:
+        self.opened = 0
+        self.good_first = good_first
+
+    def reader(self, media: str) -> tuple[object, object]:
+        self.opened += 1
+        return self, self
+
+    def release(self, current: object) -> None:
+        pass
+
+    def iter_timed(self):
+        if self.opened <= self.good_first:
+            yield from [Timed(i * 0.001, b"x") for i in range(40)]
+        raise RuntimeError("the pipeline broke")
+
+
+def _track(source, controls: PlaybackControls) -> Track[object]:
+    sink = _Recorder("video", controls, limit=10_000)
+    return Track(source, sink, Timeline(), controls, interval=0.01)
+
+
+def test_a_source_that_keeps_failing_is_given_up_on(monkeypatch):
+    """The bug this catches: a source that raised was retried every 3 s forever,
+    and the player showed it as playing."""
+    from strawberry.core.playback import track as track_module
+
+    monkeypatch.setattr(track_module, "RESTART_DELAY", 0.01)
+    controls = PlaybackControls(Timeline())
+    controls.repeat = False
+    controls.expect_tracks(1)
+    ended: list[str | None] = []
+    controls.when_finished(lambda: ended.append(controls.failure))
+    source = _Broken()
+    thread = _track(source, controls).spawn()
+    deadline = time.monotonic() + 5
+    while not ended and time.monotonic() < deadline:
+        time.sleep(0.01)
+    controls.stop()
+    thread.join(timeout=5)
+    assert ended and ended[0] is not None and "failed 5 times" in ended[0]
+    assert source.opened == 5, "no more tries after giving up"
+    controls.restart()
+    assert controls.failure is None, "the next source starts clean"
+
+
+def test_a_repeating_source_or_one_that_recovers_is_not_given_up_on(monkeypatch):
+    from strawberry.core.playback import track as track_module
+
+    monkeypatch.setattr(track_module, "RESTART_DELAY", 0.01)
+    for repeat, source in ((True, _Broken()), (False, _Broken(good_first=20))):
+        controls = PlaybackControls(Timeline())
+        controls.repeat = repeat
+        controls.expect_tracks(1)
+        thread = _track(source, controls).spawn()
+        deadline = time.monotonic() + 10
+        while source.opened < 8 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert source.opened >= 8 and not controls.finished, (repeat, source.opened)
+        controls.stop()
+        thread.join(timeout=5)
+
+
+class _LockThatLetsOneIn:
+    """A lock that runs `hook` right after a release: another thread taking the
+    lock in exactly that gap, made deterministic."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.hook: Callable[[], None] | None = None
+
+    def __enter__(self) -> bool:
+        return self._lock.acquire()
+
+    def __exit__(self, *_: object) -> None:
+        self._lock.release()
+        hook, self.hook = self.hook, None
+        if hook is not None:
+            hook()
+
+
+def test_a_finish_callback_added_as_the_last_track_ends_is_still_called(monkeypatch):
+    """The bug this catches: the finished event was set after the lock was let
+    go, so a callback added in that gap was queued and never called, and the
+    queue waited forever on an item that had ended."""
+    controls = PlaybackControls(Timeline())
+    lock = _LockThatLetsOneIn()
+    monkeypatch.setattr(controls, "_lock", lock)
+    controls.expect_tracks(1)
+    called: list[str] = []
+    lock.hook = lambda: controls.when_finished(lambda: called.append("late"))
+    assert controls.track_finished(controls.epoch)
+    assert called == ["late"]
+
+
+def test_a_track_that_ends_after_a_restart_counts_for_nothing():
+    controls = PlaybackControls(Timeline())
+    controls.expect_tracks(2)
+    before = controls.epoch
+    controls.restart()
+    assert not controls.track_finished(before)
+    assert controls.running == 2 and not controls.finished
+
+
+def test_a_track_that_gives_up_ends_the_playback_without_waiting_for_the_other():
+    """A live audio track would otherwise keep the failed item going forever."""
+    controls = PlaybackControls(Timeline())
+    controls.expect_tracks(2)
+    called: list[str] = []
+    controls.when_finished(lambda: called.append("ended"))
+    epoch = controls.epoch
+    assert controls.track_failed("broken", epoch)
+    assert controls.finished and controls.failure == "broken" and called == ["ended"]
+    assert not controls.track_finished(epoch), "the other track ends into nothing"
+    assert called == ["ended"], "the callback runs once"

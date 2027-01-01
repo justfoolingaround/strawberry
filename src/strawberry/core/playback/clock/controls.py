@@ -44,8 +44,10 @@ class PlaybackControls:
         self._running: int = 0
         self._expected: int = 0
         self._finished: threading.Event = threading.Event()
+        self._failure: str | None = None
         self._on_finished: list[Callable[[], None]] = []
         self._on_restart: list[Callable[[int], None]] = []
+        self._on_stop: list[Callable[[], None]] = []
 
     def _wake_waiters(self) -> None:
         with self._changed:
@@ -73,6 +75,7 @@ class PlaybackControls:
             self._epoch += 1
             self._running = self._expected
             self._finished.clear()
+            self._failure = None
             epoch = self._epoch
         self._wake_waiters()
         for callback in list(self._on_restart):
@@ -106,16 +109,39 @@ class PlaybackControls:
         with self._lock:
             self._running = self._expected = count
 
-    def track_finished(self) -> None:
-        """A track played its source to the end (and is not repeating)."""
+    def track_finished(self, epoch: int) -> bool:
+        """A track played its source of `epoch` to the end (and is not repeating).
+        False, counting nothing, if the tracks were restarted since."""
+        return self._end(epoch, None)
+
+    def track_failed(self, why: str, epoch: int) -> bool:
+        """A track gave up on its source: the whole playback ends now, saying why
+        (the other track is not waited for). False if restarted since."""
+        return self._end(epoch, why)
+
+    def _end(self, epoch: int, failure: str | None) -> bool:
+        """Count a track out, under one lock with the epoch check and the event, so
+        neither a restart nor a `when_finished` in between is missed."""
         with self._lock:
-            self._running -= 1
+            if epoch != self._epoch or self._finished.is_set():
+                return False
+            if failure is not None:
+                self._failure = self._failure or failure
+                self._running = 0
+            else:
+                self._running -= 1
             if self._running > 0:
-                return
+                return True
+            self._finished.set()
             callbacks = list(self._on_finished)
-        self._finished.set()
         for callback in callbacks:
             callback()
+        return True
+
+    @property
+    def failure(self) -> str | None:
+        """Why a track gave up on the source, if one did."""
+        return self._failure
 
     @property
     def finished(self) -> bool:
@@ -135,6 +161,12 @@ class PlaybackControls:
         self._stopped.set()
         self._resumed.set()
         self._wake_waiters()
+        for callback in list(self._on_stop):
+            callback()
+
+    def on_stop(self, callback: Callable[[], None]) -> None:
+        """Call `callback` when the playback is stopped (to wake other waits)."""
+        self._on_stop.append(callback)
 
     @property
     def stopped(self) -> bool:

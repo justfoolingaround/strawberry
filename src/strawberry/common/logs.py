@@ -40,6 +40,7 @@ from strawberry.common.constants import (
     LevelName,
 )
 from strawberry.common.models import Frozen
+from strawberry.common.privacy import loggable
 
 if TYPE_CHECKING:
     from loguru import Logger, Record
@@ -158,14 +159,16 @@ def _patch(record: "Record") -> None:
 
 
 def _hide_tokens(record: "Record") -> None:
-    message = _TOKEN.sub(REDACTED, record["message"])
+    message = loggable(_TOKEN.sub(REDACTED, record["message"]))
     if not _show_addresses:
         message = _ADDRESS.sub(_address_tag, message)
     record["message"] = message
     extra = cast("dict[str, object]", record["extra"])
     shown = {name: value for name, value in extra.items() if name not in HIDDEN_EXTRAS}
     extra["fields"] = (
-        "  [" + " ".join(f"{name}={value!r}" for name, value in shown.items()) + "]"
+        "  ["
+        + " ".join(f"{name}={loggable(repr(value))}" for name, value in shown.items())
+        + "]"
         if shown
         else ""
     )

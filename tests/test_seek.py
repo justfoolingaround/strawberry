@@ -69,10 +69,14 @@ def test_a_source_starts_where_it_is_told(long_clip, start, earliest, latest):
     assert audio.pts is not None and earliest - 0.03 <= audio.pts < latest, audio.pts
 
 
-def test_a_seek_never_remuxes(long_clip):
-    """A remux cannot begin between keyframes, so a seek always decodes."""
-    with _open(long_clip, bitrate=50_000_000, start_seconds=2.0) as source:
-        assert source.reencoded
+def test_a_seek_in_a_remux_begins_on_the_key_frame_at_or_before_it(long_clip):
+    """A remux cannot begin between key frames: it starts on the one before."""
+    with _open(long_clip, bitrate=50_000_000, start_seconds=2.5) as source:
+        assert not source.reencoded
+        assert source.start_seconds <= 2.5
+        first = _first(source.stream_video_timed())
+    assert first.pts == pytest.approx(source.start_seconds)
+    assert 5 in {nal[0] & 0x1F for nal in first.payload}, "a key frame"
 
 
 def test_duration_and_seekability(long_clip):

@@ -74,3 +74,12 @@ async def test_discarding_a_stalled_item_closes_its_pipeline(fake, clip):
         playback.play_source(slate)
         item.discard()
         await until(lambda: item.buffered_until is None, "the pipeline to close")
+
+
+async def test_a_held_item_that_reached_its_end_says_nothing_more_will_come(fake, clip):
+    """What the buffering screen waits on must see the end behind the slate."""
+    async with playing(fake, clip) as (playback, item, slate):
+        assert playback.stall(slate)
+        await until(item.buffer_complete, "the end of the held item")
+        assert playback.buffer_complete
+        assert slate.buffer_complete(), "a slate never has anything to wait for"

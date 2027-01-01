@@ -19,6 +19,7 @@ from strawberry.app.queue.constants import (
     TITLE_LOOKUP_SECONDS,
 )
 from strawberry.app.queue.playlist import Entry, Playlist
+from strawberry.common.privacy import shareable
 from strawberry.core.media.source import container_seconds
 from strawberry.core.media.source.resolve.constants import PLAYLIST_LIMIT
 from strawberry.ext.api import ExtensionError, Listing, MediaInfo
@@ -61,7 +62,11 @@ class Intake:
         claimed = self._extensions.claim(url)
         item = Item(
             id=self._playlist.new_id(),
-            title=title or parsed.path.rsplit("/", 1)[-1] or parsed.netloc or url,
+            # Never the raw link nor its user and password: titles are shown.
+            title=title
+            or parsed.path.rsplit("/", 1)[-1]
+            or parsed.hostname
+            or shareable(url),
             kind="url",
             detail=url,
             site=claimed.name if claimed is not None else None,

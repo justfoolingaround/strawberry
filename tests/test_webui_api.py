@@ -109,6 +109,12 @@ async def test_only_http_urls_can_be_queued(web):
     assert both.status_code == 422
     ok = await http.post("/api/queue", json={"url": "https://example.com/a.mp4"})
     assert ok.status_code == 200 and ok.json()["queue"][0]["kind"] == "url"
+    # A link as long as a magnet with fifty trackers (3 KB) is still a link.
+    long = "https://example.com/a.mp4?" + "&".join(f"tr={i:04}" * 12 for i in range(50))
+    assert 3000 < len(long) < 8192
+    assert (await http.post("/api/queue", json={"url": long})).status_code == 200
+    too_long = "https://example.com/" + "a" * 8192
+    assert (await http.post("/api/queue", json={"url": too_long})).status_code == 422
 
 
 async def test_queue_editing(web):

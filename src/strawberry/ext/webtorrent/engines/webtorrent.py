@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Literal, final
 
@@ -15,11 +16,20 @@ from strawberry.common.logs import get_logger
 from strawberry.ext.webtorrent.constants import (
     ANSWER_GRACE_SECONDS,
     BRIDGE,
+    ENGINE_STOPPED,
     HASH_PREFIX,
     MILLISECONDS,
     MODULE_ENV,
+    NO_NODE,
+    NOT_ANSWERING,
+    PIPE_CHUNK_BYTES,
+    PROTOCOL_LINE_BYTES,
+    RELEASE_SECONDS,
     SAFE_DIAGNOSTIC,
+    START_EXIT,
     START_FAILURE,
+    START_SECONDS,
+    START_TIMEOUT,
     STOP_SECONDS,
     STOP_WAIT_SECONDS,
 )
@@ -27,7 +37,9 @@ from strawberry.ext.webtorrent.engines import (
     EngineError,
     TorrentFile,
     TorrentInfo,
+    TorrentStream,
 )
+from strawberry.ext.webtorrent.privacy import scrub
 
 logger = get_logger("ext.webtorrent")
 
@@ -61,6 +73,11 @@ class _File(BaseModel):
     length: int
 
 
+class _Subtitle(BaseModel, frozen=True):
+    index: int
+    url: str
+
+
 class _Answer(BaseModel):
     id: int | None = None
     ok: bool = True
@@ -70,6 +87,68 @@ class _Answer(BaseModel):
     name: str | None = None
     files: list[_File] | None = None
     url: str | None = None
+    subtitles: list[_Subtitle] | None = None
+
+
+async def _lines(stream: asyncio.StreamReader, what: str) -> AsyncIterator[bytes]:
+    """The stream's lines; one longer than the reader's limit is skipped, not fatal."""
+    skipping = False
+    while True:
+        try:
+            line = await stream.readuntil(b"\n")
+        except asyncio.IncompleteReadError as exc:
+            if exc.partial and not skipping:
+                yield exc.partial
+            return
+        except asyncio.LimitOverrunError as exc:
+            if not skipping:
+                logger.warning("skipped an over-long line of {}", what)
+            _ = await stream.read(exc.consumed)
+            skipping = True
+            continue
+        if skipping:
+            skipping = False
+            continue
+        yield line
+
+
+def _started(ready: asyncio.Future[_Answer]) -> bool:
+    """The bridge announced itself, so its end is news rather than a failed start."""
+    return (
+        not ready.cancelled()
+        and ready.exception() is None
+        and bool(ready.result().ready)
+    )
+
+
+def _start_reason(exc: BaseException) -> str:
+    if isinstance(exc, TimeoutError):
+        return START_TIMEOUT.format(seconds=START_SECONDS)
+    if isinstance(exc, OSError):
+        return f"its download folder failed ({type(exc).__name__})"
+    return str(exc)
+
+
+async def _exhaust(stream: asyncio.StreamReader) -> None:
+    while await stream.read(PIPE_CHUNK_BYTES):
+        pass
+
+
+async def _reap(process: asyncio.subprocess.Process) -> None:
+    """Kill the bridge and read its pipes to the end: `wait()` needs them closed."""
+    if process.returncode is None:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            logger.debug("torrent bridge already exited")
+    pipes = [p for p in (process.stdout, process.stderr) if p is not None]
+    try:
+        async with asyncio.timeout(STOP_WAIT_SECONDS):
+            _ = await asyncio.gather(process.wait(), *map(_exhaust, pipes))
+    except TimeoutError:
+        logger.warning("torrent bridge pipes stayed open (pid {})", process.pid)
+    except OSError as exc:
+        logger.warning("torrent bridge pipes failed ({})", type(exc).__name__)
 
 
 @final
@@ -82,10 +161,12 @@ class WebTorrentEngine:
         self._directory: Path | None = directory
         self._owns_directory: bool = directory is None
         self._process: asyncio.subprocess.Process | None = None
+        self._unresponsive: asyncio.subprocess.Process | None = None
         self._pending: dict[int, asyncio.Future[_Answer]] = {}
         self._ids = itertools.count(1)
         self._start_lock = asyncio.Lock()
         self._failed_starts = 0
+        self._start_error = START_FAILURE
         self._closing = False
         self._tasks: list[asyncio.Task[None]] = []
 
@@ -98,22 +179,38 @@ class WebTorrentEngine:
             return None
         return cls(node, module)
 
+    def _healthy(self, process: asyncio.subprocess.Process) -> bool:
+        """Running, answering, and both of its pipes still read."""
+        return (
+            process.returncode is None
+            and process is not self._unresponsive
+            and all(not task.done() for task in self._tasks)
+        )
+
     async def _running(self) -> asyncio.subprocess.Process:
         failures = self._failed_starts
         async with self._start_lock:
             if failures != self._failed_starts:
-                raise EngineError(START_FAILURE)
-            if self._process is not None:
-                if self._process.returncode is None and not self._tasks[0].done():
-                    return self._process
+                raise EngineError(self._start_error)
+            process = self._process
+            if process is not None:
+                if self._healthy(process):
+                    return process
+                if process is self._unresponsive:
+                    logger.warning(
+                        "torrent bridge stopped answering; restarting it (pid {})",
+                        process.pid,
+                    )
                 await self._discard()
             try:
                 return await self._start()
             except (OSError, TimeoutError, EngineError) as exc:
                 self._failed_starts += 1
-                logger.error("torrent bridge failed to start ({})", type(exc).__name__)
+                reason = _start_reason(exc)
+                self._start_error = f"{START_FAILURE}: {reason}"
+                logger.error("torrent bridge failed to start: {}", reason)
                 await self._discard()
-                raise EngineError(START_FAILURE) from None
+                raise EngineError(self._start_error) from None
             except asyncio.CancelledError:
                 await self._discard()
                 raise
@@ -121,29 +218,43 @@ class WebTorrentEngine:
     async def _start(self) -> asyncio.subprocess.Process:
         if self._directory is None:
             self._directory = Path(tempfile.mkdtemp(prefix="strawberry-torrent-"))
-        process = await asyncio.create_subprocess_exec(
-            self._node,
-            str(BRIDGE),
-            str(self._module),
-            str(self._directory),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        try:
+            process = await asyncio.create_subprocess_exec(
+                self._node,
+                str(BRIDGE),
+                str(self._module),
+                str(self._directory),
+                str(PROTOCOL_LINE_BYTES),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=PROTOCOL_LINE_BYTES,
+            )
+        except OSError as exc:
+            logger.debug("running Node failed ({})", type(exc).__name__)
+            raise EngineError(NO_NODE) from None
         self._process = process
-        ready: asyncio.Future[_Answer] = asyncio.get_running_loop().create_future()
+        ready: asyncio.Future[_Answer] = loop.create_future()
         self._tasks = [
             asyncio.create_task(self._read(process, ready)),
             asyncio.create_task(self._drain(process)),
         ]
-        _ = await asyncio.wait_for(ready, ANSWER_GRACE_SECONDS)
-        logger.info("torrent bridge started (pid {})", process.pid)
+        answer = await asyncio.wait_for(ready, START_SECONDS)
+        if not answer.ready:
+            raise EngineError(scrub(answer.error or START_EXIT))
+        logger.info(
+            "torrent bridge started in {:.1f} s (pid {})",
+            loop.time() - began,
+            process.pid,
+        )
         return process
 
     def _fail_pending(self) -> None:
         for waiting in self._pending.values():
             if not waiting.done():
-                waiting.set_exception(EngineError("the torrent engine stopped"))
+                waiting.set_exception(EngineError(ENGINE_STOPPED))
         self._pending.clear()
 
     async def _read(
@@ -151,18 +262,14 @@ class WebTorrentEngine:
     ) -> None:
         assert process.stdout is not None
         try:
-            async for raw in process.stdout:
+            async for raw in _lines(process.stdout, "bridge output"):
                 self._deliver(raw, ready)
-        except (OSError, ValueError) as exc:
-            logger.debug("bridge output failed ({})", type(exc).__name__)
+        except OSError as exc:
+            logger.warning("bridge output failed ({})", type(exc).__name__)
         finally:
             if not ready.done():
-                ready.set_exception(
-                    EngineError("the torrent engine stopped before startup")
-                )
-            elif (
-                not self._closing and self._process is process and not ready.cancelled()
-            ):
+                ready.set_exception(EngineError(START_EXIT))
+            elif not self._closing and self._process is process and _started(ready):
                 logger.warning(
                     "torrent bridge stopped unexpectedly (pid {})", process.pid
                 )
@@ -176,7 +283,7 @@ class WebTorrentEngine:
             return
         waiting = (
             ready
-            if answer.ready
+            if answer.ready is not None
             else self._pending.pop(answer.id, None)
             if answer.id is not None
             else None
@@ -186,16 +293,21 @@ class WebTorrentEngine:
 
     async def _drain(self, process: asyncio.subprocess.Process) -> None:
         assert process.stderr is not None
-        async for raw in process.stderr:
-            line = raw.decode(errors="replace").rstrip()
-            logger.debug(
-                "webtorrent: {}",
-                line if SAFE_DIAGNOSTIC.fullmatch(line) else "[redacted diagnostic]",
-            )
+        try:
+            async for raw in _lines(process.stderr, "bridge diagnostics"):
+                line = raw.decode(errors="replace").rstrip()
+                logger.debug(
+                    "webtorrent: {}",
+                    line
+                    if SAFE_DIAGNOSTIC.fullmatch(line)
+                    else "[redacted diagnostic]",
+                )
+        except OSError as exc:
+            logger.warning("bridge diagnostics failed ({})", type(exc).__name__)
 
     async def _ask(
         self,
-        operation: Literal["inspect", "stream", "stop"],
+        operation: Literal["inspect", "stream", "release", "stop"],
         *,
         timeout: float,
         process: asyncio.subprocess.Process | None = None,
@@ -220,17 +332,24 @@ class WebTorrentEngine:
                 answer = await waiting
         except (BrokenPipeError, ConnectionResetError):
             logger.warning("bridge connection lost during {}", operation)
-            raise EngineError("the torrent engine stopped") from None
+            raise EngineError(ENGINE_STOPPED) from None
         except TimeoutError:
-            logger.error("bridge request {} ({}) timed out", number, operation)
-            raise EngineError(
-                f"the torrent engine did not answer within {timeout:.0f} seconds"
-            ) from None
+            if process is self._process and process.returncode is None:
+                self._unresponsive = process
+            logger.error(
+                "bridge request {} ({}) got no answer within {:.0f} s; "
+                + "the bridge will be restarted",
+                number,
+                operation,
+                timeout + ANSWER_GRACE_SECONDS,
+            )
+            raise EngineError(NOT_ANSWERING) from None
         finally:
             _ = self._pending.pop(number, None)
         if not answer.ok:
-            logger.error("bridge request {} ({}) failed", number, operation)
-            raise EngineError(answer.error or "the torrent engine failed")
+            reason = scrub(answer.error or "the torrent engine failed")
+            logger.error("bridge request {} ({}) failed: {}", number, operation, reason)
+            raise EngineError(reason)
         return answer
 
     async def inspect(self, link: str, *, timeout: float) -> TorrentInfo:
@@ -252,14 +371,36 @@ class WebTorrentEngine:
             ),
         )
 
-    async def stream_url(self, link: str, index: int, *, timeout: float) -> str:
-        """Serve an indexed torrent file as it downloads."""
-        answer = await self._ask("stream", timeout=timeout, link=link, index=index)
+    async def stream(
+        self, link: str, index: int, *, subtitles: tuple[int, ...], timeout: float
+    ) -> TorrentStream:
+        """Serve file `index`, held for playback until released, and its subtitles."""
+        answer = await self._ask(
+            "stream", timeout=timeout, link=link, index=index, subtitles=subtitles
+        )
         if answer.url is None:
             raise EngineError("the torrent engine gave no address")
+        found = tuple((s.index, s.url) for s in answer.subtitles or ())
         info_hash = answer.url.partition("/webtorrent/")[2].partition("/")[0]
-        logger.info("streaming torrent {} file {}", info_hash[:HASH_PREFIX], index)
-        return answer.url
+        logger.info(
+            "streaming torrent {} file {} ({} of {} subtitle files found)",
+            info_hash[:HASH_PREFIX],
+            index,
+            len(found),
+            len(subtitles),
+        )
+        return TorrentStream(url=answer.url, subtitles=found)
+
+    async def release(self, link: str) -> None:
+        """Playback no longer holds the torrent; it may be dropped once unread."""
+        process = self._process
+        if process is None or not self._healthy(process):
+            logger.debug("no torrent bridge to release a torrent from")
+            return
+        _ = await self._ask(
+            "release", timeout=RELEASE_SECONDS, process=process, link=link
+        )
+        logger.debug("released a torrent from playback")
 
     async def close(self) -> None:
         """Release resources held for playback."""
@@ -269,7 +410,7 @@ class WebTorrentEngine:
                 return
             self._closing = True
             try:
-                if process.returncode is None and not self._tasks[0].done():
+                if self._healthy(process):
                     await self._stop(process)
             finally:
                 await self._discard()
@@ -287,16 +428,13 @@ class WebTorrentEngine:
 
     async def _discard(self) -> None:
         process, self._process = self._process, None
-        if process is not None and process.returncode is None:
-            try:
-                process.kill()
-            except ProcessLookupError:
-                logger.debug("torrent bridge already exited")
-            _ = await process.wait()
+        self._unresponsive = None
         for task in self._tasks:
             _ = task.cancel()
         _ = await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
+        if process is not None:
+            await _reap(process)
         if self._owns_directory and self._directory is not None:
             try:
                 shutil.rmtree(self._directory)

@@ -1,5 +1,6 @@
 """Torrents: listing a torrent's files and playing one while it downloads."""
 
+from collections import OrderedDict
 from pathlib import PurePosixPath
 from typing import final, override
 
@@ -24,6 +25,7 @@ from strawberry.ext.api import (
 from strawberry.ext.webtorrent import links
 from strawberry.ext.webtorrent.constants import (
     INSTALL_HINT,
+    KEEP_STREAMED,
     METADATA_SECONDS,
     SUBTITLE_LIMIT,
 )
@@ -34,6 +36,7 @@ from strawberry.ext.webtorrent.engines import (
     TorrentInfo,
 )
 from strawberry.ext.webtorrent.engines.webtorrent import WebTorrentEngine
+from strawberry.ext.webtorrent.privacy import scrub
 
 logger = get_logger("ext.webtorrent")
 
@@ -44,6 +47,8 @@ class TorrentExtension(SourceExtension):
 
     def __init__(self, engine: TorrentEngine | None = None) -> None:
         self._engine: TorrentEngine | None = engine
+        # torrents held for playback, least recently streamed first
+        self._held: OrderedDict[str, None] = OrderedDict()
 
     @override
     def attach(self, host: Host) -> None:
@@ -56,6 +61,7 @@ class TorrentExtension(SourceExtension):
     @override
     async def close(self) -> None:
         """Release resources held for playback."""
+        self._held.clear()
         if self._engine is not None:
             await self._engine.close()
 
@@ -64,13 +70,14 @@ class TorrentExtension(SourceExtension):
         try:
             return await self._engine.inspect(link.base, timeout=METADATA_SECONDS)
         except EngineError as exc:
-            raise ExtensionError(str(exc)) from None
+            raise ExtensionError(scrub(str(exc))) from None
 
     @staticmethod
     def _media(info: TorrentInfo, link: links.TorrentLink | None) -> list[TorrentFile]:
         files = [f for f in info.files if links.is_media(f)]
         if link is not None and link.select is not None:
-            files = [f for f in files if f.index in link.select]
+            chosen = frozenset(link.select)
+            files = [f for f in files if f.index in chosen]
         return files
 
     @override
@@ -147,31 +154,53 @@ class TorrentExtension(SourceExtension):
         )
         if link.select is None and len(media) > 1:
             logger.info("torrent has {} media files; playing the largest", len(media))
+        sidecars = self._sidecars(info, chosen)
         try:
-            address = await self._engine.stream_url(
-                link.base, chosen.index, timeout=METADATA_SECONDS
+            stream = await self._engine.stream(
+                link.base,
+                chosen.index,
+                subtitles=tuple(f.index for f in sidecars),
+                timeout=METADATA_SECONDS,
             )
         except EngineError as exc:
-            raise ExtensionError(str(exc)) from None
-        sidecars = await self._sidecars(link.base, info, chosen)
-        return Streams(video=address, title=links.title_of(chosen), subtitles=sidecars)
+            raise ExtensionError(scrub(str(exc))) from None
+        await self._hold(link.base)
+        return Streams(
+            video=stream.url,
+            title=links.title_of(chosen),
+            subtitles=self._subtitle_links(sidecars, dict(stream.subtitles)),
+        )
 
-    async def _sidecars(
-        self, base: str, info: TorrentInfo, media: TorrentFile
-    ) -> tuple[SubtitleLink, ...]:
-        """The subtitle files that belong to `media`, each with an address to read."""
+    async def _hold(self, base: str) -> None:
+        """Keep `base` held for playback; release the least recent beyond the limit."""
         assert self._engine is not None
+        self._held[base] = None
+        self._held.move_to_end(base)
+        while len(self._held) > KEEP_STREAMED:
+            old, _ = self._held.popitem(last=False)
+            try:
+                await self._engine.release(old)
+            except EngineError as exc:
+                logger.warning("could not release a torrent: {}", scrub(str(exc)))
+
+    @staticmethod
+    def _sidecars(info: TorrentInfo, media: TorrentFile) -> list[TorrentFile]:
+        """The subtitle files that belong to `media`, at most the limit."""
         by_path = {file.path: file for file in info.files}
         wanted = match_sidecars(media.path, by_path)[:SUBTITLE_LIMIT]
+        return [by_path[path] for path in wanted]
+
+    @staticmethod
+    def _subtitle_links(
+        sidecars: list[TorrentFile], addresses: dict[int, str]
+    ) -> tuple[SubtitleLink, ...]:
+        """A link for each subtitle file given an address; the rest are left out."""
         found: list[SubtitleLink] = []
-        for path in wanted:
-            name = PurePosixPath(path).name
-            try:
-                address = await self._engine.stream_url(
-                    base, by_path[path].index, timeout=METADATA_SECONDS
-                )
-            except EngineError as exc:
-                logger.warning("no address for subtitle file {}: {}", name, exc)
+        for file in sidecars:
+            name = PurePosixPath(file.path).name
+            address = addresses.get(file.index)
+            if address is None:
+                logger.warning("no address for subtitle file {}", name)
                 continue
             found.append(
                 SubtitleLink(
@@ -181,5 +210,7 @@ class TorrentExtension(SourceExtension):
                     forced=is_forced(name),
                 )
             )
-        logger.debug("{} subtitle files for {}", len(found), media.path)
+        logger.debug(
+            "{} of {} subtitle files have addresses", len(found), len(sidecars)
+        )
         return tuple(found)

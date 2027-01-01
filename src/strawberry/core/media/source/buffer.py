@@ -8,11 +8,13 @@ from dataclasses import dataclass
 from typing import Annotated, Protocol, final
 
 from strawberry.core.media.frames import Timed, VideoPayload
+from strawberry.core.media.source.cancel import ReadCancelled, given_up
 from strawberry.core.media.source.constants import (
     HARD_LIMIT_FACTOR,
     RATE_WINDOW_SECONDS,
     WAKE_SECONDS,
 )
+from strawberry.core.media.source.errors import SourceFailed
 
 
 def _size(payload: VideoPayload) -> int:
@@ -65,6 +67,12 @@ class FrameBuffer[T: VideoPayload]:
         self._drop_oldest = drop_oldest
         self._ended = False
         self._stopped = False
+        self._read_pts: Annotated[
+            float | None, "media time of the newest entry handed to the reader"
+        ] = None
+        self._failure: Annotated[
+            BaseException | None, "why the producer ended early, if it failed"
+        ] = None
         self._peer: Peer | None = None
         self.dropped = 0
         self._made: Annotated[
@@ -81,20 +89,29 @@ class FrameBuffer[T: VideoPayload]:
     def lock(self) -> threading.Condition:
         return self._cond
 
+    def _has_room(self) -> bool:
+        ahead = self._ahead()
+        if ahead < self._ahead_limit:
+            return True
+        return ahead < self._ahead_limit * HARD_LIMIT_FACTOR and self._peer_starving()
+
+    @property
+    def complete(self) -> bool:
+        """Nothing more will come in until it is read: the producer ended or
+        failed, or the buffer is full (a `put` would wait)."""
+        with self._cond:
+            if self._ended or self._stopped:
+                return True
+            return not self._drop_oldest and not self._has_room()
+
     def put(self, pts: float | None, payload: T, key: bool = True) -> None:
         with self._cond:
             while not self._stopped:
-                ahead = self._ahead()
-                if ahead < self._ahead_limit:
+                if self._has_room():
                     break
                 if self._drop_oldest:
                     del self._entries[self._cursor - self._base]
                     self.dropped += 1
-                    break
-                if (
-                    ahead < self._ahead_limit * HARD_LIMIT_FACTOR
-                    and self._peer_starving()
-                ):
                     break
                 _ = self._cond.wait(WAKE_SECONDS)
             if self._stopped:
@@ -115,6 +132,26 @@ class FrameBuffer[T: VideoPayload]:
             self._ended = True
             self._cond.notify_all()
 
+    def fail(self, failure: BaseException) -> None:
+        """No more will come, because of `failure`: a reader that has caught up
+        gets `SourceFailed` instead of the quiet end of a finished source."""
+        with self._cond:
+            if self._failure is None:
+                self._failure = failure
+            self._ended = True
+            self._cond.notify_all()
+
+    @property
+    def read_until(self) -> float | None:
+        """Media time of the newest entry the reader has taken, if timed."""
+        with self._cond:
+            return self._read_pts
+
+    @property
+    def failure(self) -> BaseException | None:
+        with self._cond:
+            return self._failure
+
     def stop(self) -> None:
         """Wake everyone and make `put` a no-op and `get` return None."""
         with self._cond:
@@ -122,7 +159,9 @@ class FrameBuffer[T: VideoPayload]:
             self._cond.notify_all()
 
     def get(self) -> Entry[T] | None:
-        """The next entry, waiting for one; None once ended and drained."""
+        """The next entry, waiting for one; None once ended and drained, or
+        `SourceFailed` once drained if the producer failed. A wait given up on
+        (see `cancel`) raises `ReadCancelled`."""
         with self._cond:
             while True:
                 if self._stopped:
@@ -130,11 +169,17 @@ class FrameBuffer[T: VideoPayload]:
                 if self._cursor - self._base < len(self._entries):
                     entry = self._entries[self._cursor - self._base]
                     self._cursor += 1
+                    if entry.pts is not None:
+                        self._read_pts = entry.pts
                     self._trim()
                     self._cond.notify_all()
                     return entry
+                if self._failure is not None:
+                    raise SourceFailed(str(self._failure)) from self._failure
                 if self._ended:
                     return None
+                if given_up():
+                    raise ReadCancelled
                 _ = self._cond.wait(WAKE_SECONDS)
 
     def iter_timed(self) -> Iterator[Timed[T]]:

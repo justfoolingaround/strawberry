@@ -1,5 +1,6 @@
 """Constants of strawberry.common."""
 
+import re
 from typing import Literal
 
 type LevelName = Literal["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -62,3 +63,18 @@ UNMASKED_ADDRESSES = frozenset({"127.0.0.1", "0.0.0.0", "::1"})
 ADDRESS_TAG_BYTES = 3
 
 ADDRESS_SALT_BYTES = 16
+
+LINK_PATTERN = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{1,15}://[^\s'\"<>]+")
+"""A link of any scheme (http, rtmp, rtsp, ws ...), up to whitespace or a quote."""
+
+MAGNET_PATTERN = re.compile(r"\bmagnet:\?[^\s'\"<>]+")
+"""A magnet link, trackers and all."""
+
+MAGNET_HASH_CHARS = 8
+"""How much of a magnet's info hash is kept, to tell two apart."""
+
+HIDDEN_MAGNET_HASH = "?"
+"""What stands for a magnet's hash when it names none."""
+
+LOGGED_PATH_CHARS = 48
+"""How much of a link's path a log line keeps."""

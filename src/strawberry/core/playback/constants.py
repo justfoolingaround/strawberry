@@ -20,6 +20,17 @@ SILENT = object()
 
 MIN_SLEEP = 0.0005
 
+WATCHED_SLEEP_SECONDS = 0.1
+"""A wait for a frame's moment is slept in steps of this, looking for stop, restart
+and pause between (a timestamp jumped ahead must not hold a skipped sender)."""
+
+STOPPED_EPOCH = -1
+"""The epoch the first-frame gate is moved to on stop, so its waiters let go."""
+
 RECOVERED_AFTER = 30
+
+GIVE_UP_FAILURES = 5
+"""Failures in a row, with nothing sent between, before a track gives up on a
+source that does not repeat (it ends as failed rather than retry forever)."""
 
 STREAMER = "streamer"

@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import fractions
 import os
-from typing import cast
 
-import av
 from av import VideoCodecContext
 from av.rational import AVRational
 
@@ -20,6 +18,7 @@ from strawberry.core.media.encode.constants import (
     SVT_PRESET,
 )
 from strawberry.core.media.frames import VideoPayload
+from strawberry.core.media.typed_av import video_context
 
 
 def codec_family(name: str) -> str:
@@ -161,7 +160,7 @@ def open_video_encoder(
 ) -> tuple[VideoCodecContext, dict[str, str]]:
     """The encoder a stream is sent with, and the options it was given."""
     out_rate = fractions.Fraction(framerate)
-    encoder = cast("VideoCodecContext", av.CodecContext.create(codec.encoder, "w"))
+    encoder = video_context(codec.encoder, "w")
     encoder.width = width
     encoder.height = height
     encoder.pix_fmt = "yuv420p"

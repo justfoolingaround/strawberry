@@ -8,7 +8,6 @@ RATE_WINDOW_SECONDS = 3.0
 
 CONTAINER_OPTIONS: dict[str, str] = {
     "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " + "AppleWebKit/537.36",
-    "tls_verify": "0",
     "live_start_index": "-2",
 }
 """`live_start_index`: an HLS live stream is joined two segments from its end, where
@@ -42,6 +41,10 @@ KEEP_BEHIND_SECONDS = 10.0
 READ_AHEAD_SPEED = 3.0
 
 REMUX_BITRATE_TOLERANCE = 1.5
+"""A source up to this much over the stream's bitrate is still passed through."""
+
+SNAP_SEARCH_PACKETS = 600
+"""Packets read after a seek looking for the key frame a pass-through starts on."""
 
 SNAP_SECONDS = 1.5
 
@@ -84,3 +87,46 @@ LOAD_MAX_SKIPPED = 0.75
 SHARED_CLOCK_SECONDS = 30.0
 """A separate sound file that starts further than this from its picture is on a
 clock of its own, and is timed from its own start."""
+
+PLANAR_420 = "yuv420p"
+"""The picture layout every encoder here is fed."""
+
+FULL_RANGE = 2
+"""AVCOL_RANGE_JPEG: full-range luma, which must be squeezed to TV range."""
+
+NETWORK_SCHEMES = frozenset(
+    {"http", "https", "tcp", "tls", "udp", "rtp", "rtsp", "rtmp", "rtmps", "srt", "ftp"}
+)
+"""Addresses read over a network, which get deadlines; files and devices do not."""
+
+NETWORK_OPEN_SECONDS = 90.0
+"""Longest a network source may take to connect and show its streams: past the
+stream proxy's default 60 s ad-break hold, and a torrent's first pieces."""
+
+NETWORK_READ_SECONDS = 90.0
+"""Longest a network source may go without delivering a packet (the same hold)."""
+
+MICROSECONDS = 1_000_000
+"""Microseconds in a second: ffmpeg's `rw_timeout` is given in them."""
+
+REMUX_RATE_TOLERANCE = 1.05
+"""A source this much faster than the planned rate is still passed through;
+faster than that, frames must be left out, which only a re-encode can do."""
+
+CADENCE_SLACK = 0.25
+"""How early, in output intervals, a decoded frame may be and still be kept."""
+
+CADENCE_RESET_SECONDS = 1.0
+"""A jump in timestamps further than this restarts the frame cadence."""
+
+DROP_GRID_SLACK = 0.25
+"""How far off the input grid, in input pictures, a picture still counts as on it."""
+
+DROP_RATIO_SLACK = 0.01
+"""How close a rate cut must be to a whole number (59.94 to 29.97 is 2)."""
+
+H264_SLICE_TYPES = frozenset({1, 5})
+"""NAL unit types of H.264 coded slices (non-IDR and IDR)."""
+
+AVCC_VERSION = 1
+"""First byte of an MP4-style (avcC) H.264 header, whose NALs are length-prefixed."""

@@ -26,6 +26,15 @@ class TorrentInfo(Frozen):
     files: tuple[TorrentFile, ...]
 
 
+class TorrentStream(Frozen):
+    """Where to read a file of the torrent, and its subtitle files that exist."""
+
+    url: str
+    subtitles: Annotated[
+        tuple[tuple[int, str], ...], "(file number, address) of each subtitle found"
+    ] = ()
+
+
 class TorrentEngine(Protocol):
     """A provider of torrent metadata and local playback addresses."""
 
@@ -33,8 +42,14 @@ class TorrentEngine(Protocol):
         """Fetch torrent metadata within the given time budget."""
         ...
 
-    async def stream_url(self, link: str, index: int, *, timeout: float) -> str:
-        """An address that serves file number `index`, downloading what is read."""
+    async def stream(
+        self, link: str, index: int, *, subtitles: tuple[int, ...], timeout: float
+    ) -> TorrentStream:
+        """Serve file `index`, held for playback until released, and its subtitles."""
+        ...
+
+    async def release(self, link: str) -> None:
+        """Playback no longer holds the torrent; it may be dropped once unread."""
         ...
 
     async def close(self) -> None:

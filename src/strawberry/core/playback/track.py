@@ -16,11 +16,18 @@ from typing import Annotated, Protocol, cast
 
 from strawberry.common.logs import Log, context_thread, get_logger
 from strawberry.core.media.frames import Timed
+from strawberry.core.media.source.cancel import ReadCancelled, give_up_when
 from strawberry.core.playback.clock.constants import LAG_GIVE_UP_SECONDS, RESTART_DELAY
 from strawberry.core.playback.clock.controls import PlaybackControls
 from strawberry.core.playback.clock.lag import LagReport, RestartTally
 from strawberry.core.playback.clock.timeline import GateRestarted, MediaGate, Timeline
-from strawberry.core.playback.constants import MIN_SLEEP, RECOVERED_AFTER, STREAMER
+from strawberry.core.playback.constants import (
+    GIVE_UP_FAILURES,
+    MIN_SLEEP,
+    RECOVERED_AFTER,
+    STREAMER,
+    WATCHED_SLEEP_SECONDS,
+)
 from strawberry.core.playback.sinks import MediaSink
 from strawberry.core.playback.switch import SourceSwitch
 
@@ -81,6 +88,11 @@ class Track[P]:
                 current, opened = self.source.reader(self.media)
             except Exception:
                 restarts.record("could not open the source", exc_info=True)
+                if self._give_up(restarts, epoch):
+                    if not self.controls.idle_until_restart(epoch):
+                        return
+                    restarts = RestartTally(self.log, self.media)
+                    continue
                 time.sleep(RESTART_DELAY)
                 continue
             reader = cast("_TimedReader[P]", opened)
@@ -96,7 +108,24 @@ class Track[P]:
                 continue
             if self.controls.stopped:
                 return
+            if self._give_up(restarts, epoch):
+                if not self.controls.idle_until_restart(epoch):
+                    return
+                restarts = RestartTally(self.log, self.media)
+                continue
             time.sleep(RESTART_DELAY)
+
+    def _give_up(self, restarts: RestartTally, epoch: int) -> bool:
+        """Whether to stop retrying: a source that does not repeat failing
+        `GIVE_UP_FAILURES` times in a row ends the track as failed."""
+        if self.controls.repeat or restarts.count < GIVE_UP_FAILURES:
+            return False
+        why = f"the source failed {restarts.count} times in a row"
+        counted = self.controls.track_failed(why, epoch)
+        if not counted and self.controls.epoch != epoch:
+            return False  # repositioned meanwhile: the next try is a new one
+        self.log.error("{}: giving up: {}", self.media, why)
+        return True
 
     def _play_once(
         self,
@@ -108,13 +137,17 @@ class Track[P]:
         """Send everything `reader` has, then say how that went."""
         delivered = [0]
         since = time.perf_counter()
+        controls = self.controls
         try:
-            self._run_once(reader, restarts, delivered, epoch)
+            with give_up_when(lambda: controls.stopped or controls.epoch != epoch):
+                self._run_once(reader, restarts, delivered, epoch)
             if self.controls.epoch != epoch:
                 return _Outcome.RESTART
             if not self.controls.repeat and self.source.seekable:
+                counted = self.controls.track_finished(epoch)
+                if not counted and self.controls.epoch != epoch:
+                    return _Outcome.RESTART  # repositioned as it ended
                 self.log.info("{} ended after {} frames", self.media, delivered[0])
-                self.controls.track_finished()
                 return _Outcome.FINISHED
             restarts.record(
                 f"source ended after {delivered[0]} frames "
@@ -123,6 +156,9 @@ class Track[P]:
         except _Stopped:
             self.log.debug("{} stopped after {} frames", self.media, delivered[0])
             return _Outcome.STOP
+        except ReadCancelled:
+            self.log.debug("{} let go of a wait for the source", self.media)
+            return _Outcome.STOP if self.controls.stopped else _Outcome.RESTART
         except _Restart:
             self.log.debug(
                 "{} reopening the source after {} frames (repositioned)",
@@ -160,7 +196,8 @@ class Track[P]:
             self._raise_if_stale(epoch)
 
             rel = self._relative(item, delivered[0])
-            self._sleep_until_due(rel, lag)
+            self._sleep_until_due(rel, lag, epoch)
+            self._raise_if_stopped()
             self._raise_if_stale(epoch)
 
             self.sink.send(item.payload, rel)
@@ -175,7 +212,7 @@ class Track[P]:
         if self.controls.epoch != epoch:
             raise _Restart
 
-    def _sleep_until_due(self, rel: float, lag: LagReport) -> None:
+    def _sleep_until_due(self, rel: float, lag: LagReport, epoch: int) -> None:
         timeline = self.timeline
         generation = timeline.generation
         delay = timeline.due(timeline.run_start + rel) - time.perf_counter()
@@ -188,6 +225,14 @@ class Track[P]:
                     -delay * 1000,
                 )
             delay = 0.0
+        while delay > WATCHED_SLEEP_SECONDS:
+            time.sleep(WATCHED_SLEEP_SECONDS)
+            self._raise_if_stopped()
+            self._raise_if_stale(epoch)
+            if not self.controls.wait_while_paused(epoch):
+                raise _Stopped
+            self._raise_if_stale(epoch)
+            delay = timeline.due(timeline.run_start + rel) - time.perf_counter()
         time.sleep(max(delay, MIN_SLEEP))
 
     def _note_progress(self, delivered: int, restarts: RestartTally) -> None:

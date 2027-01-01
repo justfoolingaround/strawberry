@@ -41,6 +41,9 @@ class NalPacketIterator:
         if chunk:
             self.buffer += chunk
             *frames, self.buffer = self.buffer.split(NAL_START_CODE)
+        else:
+            # The end: the last NAL unit has no start code after it to end it.
+            frames, self.buffer = [self.buffer], b""
 
         for frame in frames:
             if frame and frame[-1] == 0:

@@ -16,6 +16,13 @@ services:
       STRAWBERRY_WEB__PORT: "${PORT:-8080}"
       STRAWBERRY_PATHS__STATE: /data
       STRAWBERRY_PATHS__MEDIA: /media
+    # Raspberry Pi: the H.264 block's decoder and encoder, for hardware
+    # acceleration (group "video" owns them; check yours with `ls -l /dev/video1*`).
+    # devices:
+    #   - /dev/video10:/dev/video10
+    #   - /dev/video11:/dev/video11
+    # group_add:
+    #   - video
     volumes:
       - ./strawberry.yaml:/config/strawberry.yaml:ro
       - ${MEDIA_DIR:-./media}:/media:ro

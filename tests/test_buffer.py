@@ -88,6 +88,39 @@ def test_a_starving_peer_lets_the_producer_run_past_its_limit():
     video.stop()
 
 
+def test_a_buffer_is_complete_once_nothing_more_can_come_in_unread():
+    """What lets the buffering screen stop waiting: the end, a failure, or a
+    buffer so full that the producer waits (a live buffer never fills)."""
+    buffer = FrameBuffer[str](rate=10, ahead=1)
+    _fill(buffer, 9)
+    assert not buffer.complete
+    _fill(buffer, 1)
+    assert buffer.complete, "a put would wait now"
+    _ = buffer.get()
+    assert not buffer.complete, "reading made room"
+    ended = FrameBuffer[str](rate=10, ahead=1)
+    ended.end()
+    failed = FrameBuffer[str](rate=10, ahead=1)
+    failed.fail(RuntimeError("gone"))
+    stopped = FrameBuffer[str](rate=10, ahead=1)
+    stopped.stop()
+    assert ended.complete and failed.complete and stopped.complete
+    live = FrameBuffer[str](rate=10, ahead=1, drop_oldest=True)
+    _fill(live, 20)
+    assert not live.complete
+
+
+def test_a_full_buffer_with_a_starving_peer_is_complete_only_at_the_hard_limit():
+    lock = threading.Condition()
+    video = FrameBuffer[str](rate=10, ahead=1, lock=lock)
+    audio = FrameBuffer[str](rate=10, ahead=1, lock=lock)
+    video.pair(audio)
+    _fill(video, 39)
+    assert not video.complete, "the producer may still run on for the peer"
+    _fill(video, 1)
+    assert video.complete
+
+
 def test_stop_releases_a_blocked_producer_and_reader():
     full = FrameBuffer[str](rate=10, ahead=1)
     empty = FrameBuffer[str](rate=10, ahead=1)

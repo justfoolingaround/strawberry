@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 from fastapi.params import Depends as DependsMarker
 
+from strawberry.app.constants import URL_LIMIT
 from strawberry.app.models import (
     EnqueueManyRequest,
     EnqueueRequest,
@@ -28,7 +29,7 @@ def queue_routes(controller: Controller, guard: DependsMarker) -> APIRouter:
 
     @router.get("/api/listing")
     async def listing(
-        url: Annotated[str, Query(min_length=1, max_length=2048)],
+        url: Annotated[str, Query(min_length=1, max_length=URL_LIMIT)],
     ) -> ListingOut:
         return await controller.listing(url)
 

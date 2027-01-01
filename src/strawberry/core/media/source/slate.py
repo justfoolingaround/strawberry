@@ -14,13 +14,22 @@ from typing import final
 
 import av
 from av import VideoFrame
+from av.error import FFmpegError
 
 from strawberry.common.logs import get_logger
+from strawberry.core.media.accel import (
+    SOFTWARE_ONLY,
+    Acceleration,
+    EncoderFailed,
+    EncoderRequest,
+    ParameterSets,
+    open_encoder,
+    open_software,
+)
 from strawberry.core.media.codecs.specs import VideoCodec
-from strawberry.core.media.encode.video import open_video_encoder, packetizer_input
+from strawberry.core.media.encode.video import packetizer_input
 from strawberry.core.media.frames import Timed, VideoPayload
 from strawberry.core.media.source.types import StreamPlan
-from strawberry.core.media.typed_av import as_video_encoder
 
 logger = get_logger("slate")
 
@@ -44,7 +53,7 @@ class _Reader:
         slate = self._slate
         plan, codec = slate.plan(), slate.codec
         fps = plan.fps
-        encoder, _ = open_video_encoder(
+        request = EncoderRequest(
             codec,
             width=plan.width,
             height=plan.height,
@@ -54,6 +63,9 @@ class _Reader:
             bitrate_max=min(plan.bitrate_max, slate.bitrate * 2),
             profile=slate.profile,
         )
+        opened = open_encoder(request, slate.accel.encoder)
+        encoder = opened.encoder
+        sets = ParameterSets(codec.nal) if codec.nal is not None else None
         index = 0
         try:
             while not self._closed.is_set():
@@ -64,17 +76,35 @@ class _Reader:
                 frame.pts = index
                 frame.time_base = fractions.Fraction(1, fps)
                 index += 1
-                for packet in as_video_encoder(encoder).encode(frame):
-                    pts = None if packet.pts is None else packet.pts / fps
-                    yield Timed(pts, packetizer_input(codec, bytes(packet)))
+                if frame.format.name != encoder.pix_fmt:
+                    frame = frame.reformat(format=encoder.pix_fmt)
+                try:
+                    made = encoder.encode(frame)
+                except (FFmpegError, EncoderFailed) as exc:
+                    if not opened.hardware:
+                        raise
+                    logger.warning(
+                        "{} failed on the slate ({}); drawing it in software",
+                        opened.name,
+                        exc,
+                    )
+                    encoder.close()
+                    opened = open_software(request)
+                    encoder = opened.encoder
+                    # The software encoder starts on a key frame with its own sets.
+                    sets = ParameterSets(codec.nal) if codec.nal is not None else None
+                    continue
+                for encoded in made:
+                    pts = None if encoded.pts is None else encoded.pts / fps
+                    payload = packetizer_input(codec, encoded.annex_b)
+                    if sets is not None and isinstance(payload, list):
+                        shaped = sets.shape(payload)
+                        if shaped is None:
+                            continue
+                        payload = shaped
+                    yield Timed(pts, payload)
         finally:
-            with_contextless_close(encoder)
-
-
-def with_contextless_close(encoder: object) -> None:
-    close = getattr(encoder, "close", None)
-    if callable(close):
-        _ = close()
+            encoder.close()
 
 
 @final
@@ -92,12 +122,14 @@ class SlateSource:
         *,
         title: str | None = None,
         bitrate: int = 1_500_000,
+        accel: Acceleration = SOFTWARE_ONLY,
     ) -> None:
         self.draw: Draw = draw
         self._plan: StreamPlan = plan
         self.title: str | None = title
         self.bitrate: int = bitrate
         self.profile: str | None = None
+        self.accel: Acceleration = accel
         self._codec: VideoCodec | None = None
 
     @property
@@ -115,9 +147,12 @@ class SlateSource:
         *,
         profile: str | None = None,
         plan: StreamPlan | None = None,
+        accel: Acceleration | None = None,
     ) -> "SlateSource":
         self._codec = codec
         self.profile = profile
+        if accel is not None:
+            self.accel = accel
         if plan is not None:
             self._plan = plan
         return self
@@ -136,6 +171,9 @@ class SlateSource:
 
     def buffer_bytes(self) -> tuple[int, float] | None:
         return None
+
+    def buffer_complete(self) -> bool:
+        return True
 
     def reader(self, media: str) -> tuple[object, _Reader]:
         if media != "video":

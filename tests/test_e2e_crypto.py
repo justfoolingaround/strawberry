@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 import pytest
 
 from strawberry.core.signaling.gateway import DiscordGateway
-from strawberry.core.transport import base_connection
+from strawberry.core.transport import StreamConnection, base_connection
 
 from .support.client import go_live
 from .support.decode import decode_video
@@ -66,12 +66,23 @@ async def test_an_unusable_cipher_fails_fast(
 ):
     if not aes_available:
         hide_aes(monkeypatch)
+    closed: list[StreamConnection] = []
+    close = StreamConnection.close
+
+    async def counted(self: StreamConnection) -> None:
+        closed.append(self)
+        await close(self)
+
+    monkeypatch.setattr(StreamConnection, "close", counted)
     async with serve(monkeypatch, **server) as fake:
         started = time.monotonic()
         with pytest.raises(error, match=message):
             async with go_live(fake, clip):
                 pass
         assert time.monotonic() - started < 5, "it waited out the handshake timeout"
+    # The bug this catches: only the socket was closed; the connection's UDP
+    # transport, pacer and tasks were left running.
+    assert closed, "the half-made connection was closed whole"
 
 
 async def test_a_server_choosing_a_different_supported_mode_is_followed(

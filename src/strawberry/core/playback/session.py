@@ -1,5 +1,6 @@
 """Wiring: announce the stream, build the tracks, run them, tear them down."""
 
+import asyncio
 import contextlib
 import threading
 import time
@@ -13,7 +14,11 @@ from strawberry.core.media.source.source import Source
 from strawberry.core.media.source.types import MediaSource, StreamPlan
 from strawberry.core.playback.clock.controls import PlaybackControls
 from strawberry.core.playback.clock.timeline import MediaGate, Timeline
-from strawberry.core.playback.constants import AUDIO_INTERVAL, THREAD_JOIN_SECONDS
+from strawberry.core.playback.constants import (
+    AUDIO_INTERVAL,
+    STOPPED_EPOCH,
+    THREAD_JOIN_SECONDS,
+)
 from strawberry.core.playback.preview import Preview
 from strawberry.core.playback.sinks import (
     AccessUnitSink,
@@ -69,6 +74,10 @@ class Playback:
     link: Annotated[
         Callable[[], ConnectionSnapshot] | None,
         "the media connection's counters",
+    ] = None
+    lost: Annotated[
+        asyncio.Event | None,
+        "set when the media connection is gone for good (it could not resume)",
     ] = None
 
     held: _Held = field(default_factory=_Held, init=False, repr=False)
@@ -132,6 +141,12 @@ class Playback:
         """Bytes made and waiting, and the rate they are being made at, or None
         for a source that does not read ahead."""
         return self.source.buffer_bytes()
+
+    @property
+    def buffer_complete(self) -> bool:
+        """Nothing more will come into the buffer without reading it: waiting
+        for more would be waiting forever."""
+        return self.source.buffer_complete()
 
     @property
     def stalled(self) -> bool:
@@ -234,6 +249,7 @@ def _start(
     pause_event: threading.Event | None,
     repeat: bool = True,
     audio: bool | None = None,
+    lost: asyncio.Event | None = None,
 ) -> tuple[Playback, list[Track[bytes] | Track[list[bytes]]]]:
     """The clock, the controls and the tracks. Nothing runs yet."""
     timeline = Timeline()
@@ -246,6 +262,7 @@ def _start(
     parties = (1 if video_fps is not None else 0) + (1 if with_audio else 0)
     gate = MediaGate(parties, on_release=timeline.begin_run)
     controls.on_restart(gate.restart)
+    controls.on_stop(lambda: gate.restart(STOPPED_EPOCH))
     controls.on_restart(lambda _epoch: timeline.forget_offers())
 
     tracks: list[Track[bytes] | Track[list[bytes]]] = []
@@ -303,6 +320,7 @@ def _start(
         conn.video_codec,
         retune,
         link=conn.snapshot,
+        lost=lost,
     )
     return playback, tracks
 
@@ -326,6 +344,7 @@ async def _run(
     pause_event: threading.Event | None,
     repeat: bool = True,
     audio: bool | None = None,
+    lost: asyncio.Event | None = None,
 ) -> AsyncGenerator[Playback]:
     playback, tracks = _start(
         conn,
@@ -334,6 +353,7 @@ async def _run(
         pause_event=pause_event,
         repeat=repeat,
         audio=audio,
+        lost=lost,
     )
     playback.threads.extend(track.spawn() for track in tracks)
     try:
@@ -342,8 +362,21 @@ async def _run(
         playback.controls.stop()
         if playback.preview is not None:
             playback.preview.close()
-        for thread in playback.threads:
-            thread.join(timeout=THREAD_JOIN_SECONDS)
+        # Off the event loop: a sender inside a slow read must not freeze it.
+        await asyncio.to_thread(_join, playback.threads)
+
+
+def _join(threads: list[threading.Thread]) -> None:
+    deadline = time.monotonic() + THREAD_JOIN_SECONDS
+    for thread in threads:
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    stuck = [thread.name for thread in threads if thread.is_alive()]
+    if stuck:
+        logger.warning(
+            "sender(s) {} still running {:.0f}s after the stop; left behind",
+            ", ".join(stuck),
+            THREAD_JOIN_SECONDS,
+        )
 
 
 @contextlib.asynccontextmanager
@@ -371,8 +404,10 @@ async def play(
     pause_event: threading.Event | None = None,
     repeat: bool = True,
     audio: bool | None = None,
+    lost: asyncio.Event | None = None,
 ) -> AsyncGenerator[Playback]:
-    """Send `source` on `conn` until the context is exited."""
+    """Send `source` on `conn` until the context is exited; `lost` is the
+    connection's "gone for good" event, for the player to watch."""
     await conn.wait_dave_ready()
 
     plan = source.plan()
@@ -398,5 +433,6 @@ async def play(
         pause_event=pause_event,
         repeat=repeat,
         audio=audio,
+        lost=lost,
     ) as pb:
         yield pb

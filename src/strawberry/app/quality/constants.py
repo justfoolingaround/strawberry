@@ -39,3 +39,12 @@ LOW_FPS_BITRATE_FACTOR = 0.65
 GROWN_HIGH_FPS = 60
 
 GROWN_LOW_FPS = 30
+
+FALLBACK_RESOLUTION = "480p"
+"""What "auto" sends when the survey found nothing that keeps up."""
+
+FALLBACK_FPS = 30
+"""The rate "auto" sends at then."""
+
+RATE_SLACK = 1
+"""A source this many fps over the stream's rate is still sent at its own rate."""

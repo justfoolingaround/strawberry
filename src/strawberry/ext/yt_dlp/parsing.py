@@ -14,7 +14,7 @@ from strawberry.common.tolerant import (
 )
 from strawberry.core.media.source.resolve.constants import HIGHEST, PLAYLIST_LIMIT
 from strawberry.core.media.source.resolved import Located
-from strawberry.ext.api import ListedVideo, Listing
+from strawberry.ext.api import ListedVideo, Listing, SourcePreference
 from strawberry.ext.yt_dlp import engine
 from strawberry.ext.yt_dlp.constants import (
     FINISHED_VIDEO_ARGS,
@@ -121,11 +121,17 @@ def list_videos(
 
 
 def locate(
-    url: str, max_height: int = HIGHEST, *, finished: bool = False
+    url: str,
+    max_height: int = HIGHEST,
+    *,
+    finished: bool = False,
+    preference: SourcePreference | None = None,
 ) -> Located | None:
     """Look `url` up to direct media addresses, for a picture up to `max_height`;
     `finished` when it is known not to be live, which skips what only live needs."""
-    options: dict[str, object] = {"noplaylist": True, "format": format_for(max_height)}
+    chosen = preference or SourcePreference()
+    selector = format_for(max_height, chosen.points, chosen.codecs)
+    options: dict[str, object] = {"noplaylist": True, "format": selector}
     if finished:
         options["extractor_args"] = FINISHED_VIDEO_ARGS
     answer = engine.extract(url, options)

@@ -150,11 +150,11 @@ def test_passthrough_when_codec_and_size_match(width, height, reencoded):
         )
 
 
-@pytest.mark.parametrize(("framerate", "step"), [(15, 2), (30, 1)])
-def test_frame_rate_is_held_by_dropping_frames(hd_clip, framerate, step):
-    """The point of in-process: we drop frames instead of lagging."""
+@pytest.mark.parametrize(("framerate", "frames"), [(15, 30), (30, 60)])
+def test_frame_rate_is_held_by_dropping_frames(hd_clip, framerate, frames):
+    """The point of in-process: we drop frames instead of lagging (2 s at 30)."""
     with _source(hd_clip, "H264", framerate=framerate, bitrate=400_000) as source:
-        assert source.step == step
+        assert len(list(source.iter_packets())) == frames
 
 
 def test_produces_frames_in_realtime(full_hd_clip):

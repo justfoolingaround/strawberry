@@ -892,6 +892,7 @@ async def open_media_connection[Connection: StreamConnection](
     server_id = (
         kwargs.get("rtc_server_id") or kwargs.get("guild_id") or kwargs["channel_id"]
     )
+    conn: Connection | None = None
     try:
         identify: IdentifyPayload = {
             "server_id": server_id,
@@ -931,16 +932,29 @@ async def open_media_connection[Connection: StreamConnection](
             _ = await conn.transport_ready.wait()
         if conn.failed is not None:
             raise conn.failed
+        return conn
     except TimeoutError as e:
-        _ = await ws.close()
+        await _abandon(ws, conn)
         raise RuntimeError(
             "Voice handshake timed out: no session description received."
         ) from e
     except BaseException:
-        _ = await ws.close()
+        await _abandon(ws, conn)
         raise
 
-    return conn
+
+async def _abandon(
+    ws: aiohttp.ClientWebSocketResponse, conn: StreamConnection | None
+) -> None:
+    """A handshake that failed: close what it opened. The connection, once made,
+    may own a UDP transport, a pacer and tasks as well as the socket."""
+    try:
+        if conn is not None:
+            await conn.close()
+        elif not ws.closed:
+            _ = await ws.close()
+    except Exception as exc:
+        logger.warning("a failed media handshake did not close cleanly: {!r}", exc)
 
 
 async def create_stream_connection(

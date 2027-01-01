@@ -1,12 +1,16 @@
 """Torrent links: which file of the torrent a link means, and which files are media."""
 
 from pathlib import PurePosixPath
-from urllib.parse import parse_qsl, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
 
 from strawberry.common.logs import get_logger
 from strawberry.common.models import Frozen
 from strawberry.ext.webtorrent import names
-from strawberry.ext.webtorrent.constants import MEDIA_SUFFIXES, SELECT
+from strawberry.ext.webtorrent.constants import (
+    MEDIA_SUFFIXES,
+    SELECT,
+    SELECTION_LIMIT,
+)
 from strawberry.ext.webtorrent.engines import TorrentFile
 
 logger = get_logger("ext.webtorrent")
@@ -30,7 +34,8 @@ class TorrentLink(Frozen):
 
 
 def _numbers(text: str) -> tuple[int, ...]:
-    found: list[int] = []
+    """File numbers and ranges, at most the limit: a short link cannot ask for more."""
+    found: dict[int, None] = {}
     for part in text.split(","):
         first, dash, last = part.strip().partition("-")
         try:
@@ -39,7 +44,14 @@ def _numbers(text: str) -> tuple[int, ...]:
         except ValueError:
             logger.debug("ignored invalid torrent file selection")
             continue
-        found.extend(range(low, high + 1) if high >= low else ())
+        stop = min(high, low + SELECTION_LIMIT - len(found) - 1)
+        found.update(dict.fromkeys(range(low, stop + 1)))
+        if stop < high:
+            logger.warning(
+                "torrent file selection names more than {} files; ignored the rest",
+                SELECTION_LIMIT,
+            )
+            break
     return tuple(found)
 
 
@@ -61,7 +73,7 @@ def parse(link: str) -> TorrentLink:
     if magnet:
         name = next((v for k, v in parse_qsl(holder) if k == "dn"), None)
     return TorrentLink(
-        base=base, select=_numbers(chosen) if chosen else None, name=name
+        base=base, select=_numbers(unquote(chosen)) if chosen else None, name=name
     )
 
 

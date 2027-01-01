@@ -11,6 +11,7 @@ from strawberry.ext.api import (
     ExtensionError,
     Listing,
     MediaInfo,
+    SourcePreference,
     Streams,
 )
 from strawberry.ext.yt_dlp import engine, parsing
@@ -20,6 +21,13 @@ from strawberry.ext.yt_dlp.parsing import Found
 @final
 class YtDlp:
     """What the extensions that use yt-dlp may ask of it (blocking calls: yt-dlp's)."""
+
+    def __init__(self) -> None:
+        self._preference: SourcePreference = SourcePreference()
+
+    def prefer(self, preference: SourcePreference) -> None:
+        """Which renditions to choose from now on."""
+        self._preference = preference
 
     def search(
         self, search_key: str, query: str, *, limit: int, watch_url: str
@@ -67,7 +75,9 @@ class YtDlp:
         """Direct addresses for `url`: a picture, and a sound if it is separate;
         `finished` when it is known not to be live (it is then quicker)."""
         try:
-            found = parsing.locate(url, max_height, finished=finished)
+            found = parsing.locate(
+                url, max_height, finished=finished, preference=self._preference
+            )
         except engine.ResolveFailed as exc:
             raise ExtensionError(str(exc)) from None
         if found is None:
@@ -100,3 +110,7 @@ class YtDlpExtension(DependencyExtension):
     def service(self) -> YtDlp:
         """Return the shared yt-dlp service."""
         return self._service
+
+    @override
+    def prefer(self, preference: SourcePreference) -> None:
+        self._service.prefer(preference)

@@ -210,9 +210,15 @@ async def _download(url: str) -> bytes:
                     raise SubtitleUnavailable(
                         f"the subtitle download answered {response.status}"
                     )
-                data = await response.content.read(MAX_FILE_BYTES + 1)
+                data = bytearray()
+                async for chunk in response.content.iter_any():
+                    data += chunk
+                    if len(data) > MAX_FILE_BYTES:
+                        raise SubtitleUnavailable("the subtitle file is too large")
     except (aiohttp.ClientError, TimeoutError) as exc:
-        raise SubtitleUnavailable(f"could not download the subtitles: {exc}") from exc
-    if len(data) > MAX_FILE_BYTES:
-        raise SubtitleUnavailable("the subtitle file is too large")
-    return data
+        # aiohttp messages can carry the signed address: name the failure only
+        reason = type(exc).__name__
+        raise SubtitleUnavailable(
+            f"could not download the subtitles ({reason})"
+        ) from exc
+    return bytes(data)

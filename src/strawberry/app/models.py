@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, JsonValue
 
+from strawberry.app.constants import URL_LIMIT
 from strawberry.ext.api import Icon
 
 Mode = Literal["go_live", "camera", "audio"]
@@ -114,6 +115,16 @@ class Settings(BaseModel):
         list[str],
         Field(description="languages shown automatically, best first"),
     ] = ["en"]
+    hardware: Annotated[
+        Literal["auto", "off"],
+        Field(
+            description=(
+                "'auto' encodes and decodes on what the device survey found to work"
+                + " best, and keeps to the sizes and rates it keeps up with;"
+                + " 'off' uses the CPU only"
+            )
+        ),
+    ] = "auto"
 
 
 class ExtensionSettingsChange(BaseModel):
@@ -138,6 +149,7 @@ class SettingsUpdate(BaseModel):
     autoplay: bool | None = None
     subtitles: Literal["auto", "off"] | None = None
     subtitle_languages: list[str] | None = None
+    hardware: Literal["auto", "off"] | None = None
 
 
 class BufferingOut(BaseModel):
@@ -345,7 +357,7 @@ class JoinRequest(BaseModel):
 class EnqueueRequest(BaseModel):
     """Exactly one of `url` and `file`. `play_next` puts it at the front."""
 
-    url: str | None = Field(default=None, max_length=2048)
+    url: str | None = Field(default=None, max_length=URL_LIMIT)
     file: str | None = Field(default=None, max_length=1024)
     title: str | None = Field(default=None, max_length=200)
     play_next: bool = False
@@ -375,7 +387,7 @@ class ListingOut(BaseModel):
 
 
 class ChosenItem(BaseModel):
-    url: str = Field(max_length=2048)
+    url: str = Field(max_length=URL_LIMIT)
     title: str | None = Field(default=None, max_length=200)
     duration: float | None = Field(default=None, ge=0)
 

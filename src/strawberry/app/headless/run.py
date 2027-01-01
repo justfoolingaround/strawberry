@@ -1,13 +1,15 @@
 """Join a channel, play one source, leave."""
 
+import asyncio
+import contextlib
 from importlib import resources
 
 from strawberry.app.headless.request import StreamRequest
 from strawberry.app.log import get_logger
 from strawberry.app.sources import extension_resolver
 from strawberry.core.facade import Strawberry, open_source
-from strawberry.core.media.source import SourceUnavailable
-from strawberry.ext.registry import load_extensions
+from strawberry.core.media.source import Source, SourceUnavailable
+from strawberry.ext.registry import Extensions, load_extensions
 
 logger = get_logger("headless")
 
@@ -23,16 +25,26 @@ def _preview_image() -> bytes:
     return package.joinpath(PREVIEW_ASSET).read_bytes()
 
 
-async def play_once(token: str, request: StreamRequest) -> None:
-    extensions = load_extensions()
+async def _acquire(request: StreamRequest, extensions: Extensions) -> Source:
+    """Open the source off the event loop: a lookup runs on this loop, and the
+    opening thread waits for it (opening it here would wait on itself)."""
+    resolver = extension_resolver(extensions) if request.resolve else None
     try:
-        source = open_source(
-            request.source,
-            resolver=extension_resolver(extensions) if request.resolve else None,
-        )
+        return await asyncio.to_thread(open_source, request.source, resolver=resolver)
     except SourceUnavailable as exc:
-        await extensions.close()
         raise SourceRefused(str(exc)) from exc
+
+
+async def play_once(token: str, request: StreamRequest) -> None:
+    async with contextlib.AsyncExitStack() as cleanup:
+        extensions = load_extensions()
+        _ = cleanup.push_async_callback(extensions.close)
+        source = await _acquire(request, extensions)
+        _ = cleanup.push_async_callback(asyncio.to_thread, source.discard)
+        await _play(token, request, source)
+
+
+async def _play(token: str, request: StreamRequest, source: Source) -> None:
     async with Strawberry(token) as client:
         guild_id = request.guild_id or await client.guild_of(request.channel_id)
         voice = await client.join(request.channel_id, guild_id, region=request.region)

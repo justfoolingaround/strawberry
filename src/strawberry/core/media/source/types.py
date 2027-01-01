@@ -16,6 +16,7 @@ from av.stream import Stream
 from strawberry.core.media.frames import Timed, VideoPayload
 
 if TYPE_CHECKING:
+    from strawberry.core.media.accel.models import Acceleration
     from strawberry.core.media.codecs.specs import VideoCodec
 
 
@@ -86,6 +87,7 @@ class MediaSource(Protocol):
         *,
         profile: str | None = None,
         plan: StreamPlan | None = None,
+        accel: Acceleration | None = None,
     ) -> object: ...
     def seek(self, seconds: float) -> float: ...
     def seek_buffered(self, seconds: float) -> float | None:
@@ -102,6 +104,11 @@ class MediaSource(Protocol):
     def buffer_bytes(self) -> tuple[int, float] | None:
         """Bytes made and waiting, and the rate they are being made at; None for
         a source that does not read ahead."""
+        ...
+
+    def buffer_complete(self) -> bool:
+        """Nothing more will come into the buffer until it is read (the source
+        ended, failed or filled it); True for one that does not read ahead."""
         ...
 
     def reader(self, media: str) -> tuple[object, PacketReader]: ...

@@ -1,11 +1,20 @@
 """`strawberry-webui`: run the server, or look after its password."""
 
+import sys
 from pathlib import Path
 
 import click
 import uvicorn
 
 from strawberry import Strawberry
+from strawberry.app.diagnostics import (
+    DEVICE_FILE_NAME,
+    DeviceProfile,
+    DeviceStore,
+    report,
+    result_line,
+    survey_now,
+)
 from strawberry.app.library.files import MediaFolder
 from strawberry.app.log import get_logger
 from strawberry.app.log_options import log_options, start_logging
@@ -19,12 +28,14 @@ from strawberry.app.wire import UnknownCodec, apply_wire
 from strawberry_webui import __version__
 from strawberry_webui.app import create_app
 from strawberry_webui.auth import Authenticator
+from strawberry_webui.constants import NEW_PASSWORD_FILE_NAME
 from strawberry_webui.credentials import (
     Credential,
     hash_password,
     load_session_key,
     resolve_credential,
     revocations_in,
+    write_private,
 )
 
 logger = get_logger("webui")
@@ -86,18 +97,31 @@ def _password(configuration: Configuration, *, reset: bool) -> Credential:
 def _announce(configuration: Configuration, credential: Credential) -> None:
     web = configuration.web
     if credential.shown_once is not None:
-        click.echo("=" * 60)
-        click.echo(f"login password: {credential.shown_once.get_secret_value()}")
-        click.echo("It is shown only now. Only its hash is kept, so that restarts")
-        click.echo("keep working. To choose your own: set `web.password_file`, or")
-        click.echo("make a hash with `strawberry-webui hash-password`.")
-        click.echo("=" * 60)
+        _show_once(credential.shown_once.get_secret_value(), configuration)
     click.echo(f"serving on http://{web.host}:{web.port}")
     if web.host not in LOCAL_HOSTS:
         click.echo(
             "note: this is reachable from the network and speaks as your Discord "
             + "account. Put it behind HTTPS and a trusted network."
         )
+
+
+def _show_once(password: str, configuration: Configuration) -> None:
+    """A new password, on a terminal; elsewhere (a service's or container's kept
+    output) only in a file no one else can read, whose path is printed."""
+    click.echo("=" * 60)
+    if sys.stdout.isatty():
+        click.echo(f"login password: {password}")
+        click.echo("It is shown only now. Only its hash is kept, so that restarts")
+        click.echo("keep working.")
+    else:
+        kept = state_directory(configuration) / NEW_PASSWORD_FILE_NAME
+        write_private(kept, password + "\n")
+        click.echo(f"a login password was made: it is in {kept}, readable only")
+        click.echo("by you. Delete that file once noted: only its hash is kept.")
+    click.echo("To choose your own: set `web.password_file`, or make a hash with")
+    click.echo("`strawberry-webui hash-password`.")
+    click.echo("=" * 60)
 
 
 def serve(configuration: Configuration, *, reset_password: bool) -> None:
@@ -130,6 +154,7 @@ def serve(configuration: Configuration, *, reset_password: bool) -> None:
         settings=configuration.stream,
         tuning=configuration.tuning,
         wire=configuration.wire,
+        device=DeviceProfile(DeviceStore(state / DEVICE_FILE_NAME)),
     )
     app = create_app(
         controller,
@@ -243,6 +268,17 @@ def hash_password_command() -> None:
     """Print a hash for `web.password_hash`, so no plain password is stored."""
     chosen = click.prompt("password", hide_input=True, confirmation_prompt=True)
     click.echo(hash_password(chosen))
+
+
+@main.command("diagnose")
+@click.option("--json", "as_json", is_flag=True, help="Print the survey as JSON.")
+@click.pass_obj
+def diagnose(configuration: Configuration, as_json: bool) -> None:
+    """Survey this machine's encoders and decoders, keep the advice, and print it;
+    each probe has its own process and deadline, so a hung driver cannot hang it."""
+    store = DeviceStore(state_directory(configuration) / DEVICE_FILE_NAME)
+    made = survey_now(store, lambda r: click.echo(result_line(r), err=True))
+    click.echo(made.model_dump_json(indent=1) if as_json else "\n".join(report(made)))
 
 
 @main.command("check-config")

@@ -257,6 +257,42 @@ def test_a_command_is_logged_with_named_arguments_and_no_secrets(logs):
     assert all("SECRET" not in m for m in messages)
 
 
+def test_nested_arguments_keep_no_links_passwords_or_secrets(logs):
+    """The bug this catches: a batch of links was logged whole (its list went
+    through str()), magnets with their trackers, and user:password@ hosts."""
+    from pydantic import BaseModel, SecretStr
+
+    class Batch(BaseModel):
+        items: list[str]
+        token: SecretStr
+
+    class Player:
+        @command
+        def enqueue_many(self, request: Batch) -> str:
+            return "ok"
+
+    magnet = (
+        "magnet:?xt=urn:btih:0123456789abcdef&dn=Film&tr=udp://tracker.example:1337"
+    )
+    batch = Batch(
+        items=[
+            magnet,
+            "https://user:hunter2@host.example:8443/a.mp4?sig=SECRET#t=3",
+            "https://host/b.mp4?sig=SECRET",
+            "https://host/c.mp4",
+            "https://host/d.mp4",
+        ],
+        token=SecretStr("TOKEN"),
+    )
+    assert Player().enqueue_many(batch) == "ok"
+    line = next(e.message for e in logs.records if e.component == "command")
+    for leaked in ("SECRET", "hunter2", "user:", "tracker", "Film", "TOKEN", "d.mp4"):
+        assert leaked not in line, leaked
+    assert "magnet:01234567..." in line
+    assert "https://host.example:8443/a.mp4" in line
+    assert "... 2 more" in line and "token=<secret>" in line
+
+
 PUBLIC = "203.0.113.7"
 OTHER = "198.51.100.24"
 
@@ -386,3 +422,18 @@ def test_while_private_the_item_and_command_arguments_are_hidden(configured):
     assert "Secret Film" not in text and "secret-path" not in text
     assert "(private)" in text and "enqueue (arguments hidden)" in text
     assert "Open Film" in text
+
+
+def test_no_link_secret_reaches_the_log(configured):
+    """Passwords, signed queries and magnet trackers stay out of every line."""
+    from .test_privacy import MAGNET, SIGNED, clean
+
+    file = configured("DEBUG")
+    log = get_logger("t")
+    log.info("opening {}", SIGNED)
+    log.warning("torrent {} failed", MAGNET)
+    with logger.contextualize(source=SIGNED):
+        log.info("with a field")
+    text = written(file)
+    assert "cdn.example.com" in text
+    assert clean(text), text

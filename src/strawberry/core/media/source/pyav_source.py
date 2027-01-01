@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fractions
+import itertools
 import threading
 import time
 from collections import deque
@@ -18,34 +19,48 @@ from av import (
     AudioStream,
     BitStreamFilterContext,
     Packet,
-    VideoCodecContext,
     VideoFrame,
     VideoStream,
 )
 from av.container import InputContainer
+from av.error import FFmpegError
 from av.rational import AVRational
 from av.stream import Stream
 from av.subtitles.stream import SubtitleStream
 from av.video.frame import PictureType
 
 from strawberry.common.logs import context_thread, get_logger
+from strawberry.core.media.accel import (
+    SOFTWARE,
+    SOFTWARE_ONLY,
+    Acceleration,
+    DecoderStalled,
+    EncoderFailed,
+    EncoderRequest,
+    ParameterSets,
+    Picture,
+    VideoEncoder,
+    open_encoder,
+    open_video_decoder,
+    threaded,
+)
+from strawberry.core.media.accel.constants import H264_FAMILY
+from strawberry.core.media.accel.copyout import copy_out, leaves_uncached
 from strawberry.core.media.codecs.specs import VIDEO_CODECS, VideoCodec
 from strawberry.core.media.encode.constants import (
     DEFAULT_FRAMERATE,
     DEFAULT_HEIGHT,
     DEFAULT_WIDTH,
 )
-from strawberry.core.media.encode.video import (
-    codec_family,
-    open_video_encoder,
-    packetizer_input,
-)
+from strawberry.core.media.encode.video import codec_family, packetizer_input
 from strawberry.core.media.frames import Timed, VideoPayload
 from strawberry.core.media.pace.realtime import RealtimePacer
 from strawberry.core.media.source.buffer import FrameBuffer, Landing
+from strawberry.core.media.source.cadence import Cadence
 from strawberry.core.media.source.constants import (
     ANNEXB_FILTER,
     KEEP_BEHIND_SECONDS,
+    NETWORK_READ_SECONDS,
     OPUS_BITRATE,
     OPUS_FRAME_SECONDS,
     OPUS_FRAME_SIZE,
@@ -55,25 +70,33 @@ from strawberry.core.media.source.constants import (
     QUEUE_SECONDS,
     READ_AHEAD_SECONDS,
     READ_AHEAD_SPEED,
-    REMUX_BITRATE_TOLERANCE,
+    REMUX_RATE_TOLERANCE,
     SHARED_CLOCK_SECONDS,
+    SNAP_SEARCH_PACKETS,
     SNAP_SECONDS,
     SOURCE_JOIN_SECONDS,
     START_SLACK_SECONDS,
     TIME_EPSILON_SECONDS,
 )
+from strawberry.core.media.source.dropahead import DropAhead, length_size
+from strawberry.core.media.source.errors import SourceFailed, SourceStalled, brief
 from strawberry.core.media.source.fit import Fitter
 from strawberry.core.media.source.load import EncodeLoad
+from strawberry.core.media.source.passthrough import passes_through
 from strawberry.core.media.source.probe import (
     Probe,
     as_fraction,
     first_time_base,
+    is_network,
+    is_stall,
     open_container,
     probe_audio,
     probe_container_duration,
     probe_video,
+    stalled,
+    video_bitrate,
 )
-from strawberry.core.media.source.types import FrameOverlay, PacketFilter
+from strawberry.core.media.source.types import Decoder, FrameOverlay, PacketFilter
 from strawberry.core.media.subtitles import LiveCues
 from strawberry.core.media.subtitles.cues import packet_cues
 from strawberry.core.media.subtitles.embedded import embedded_tracks
@@ -81,7 +104,6 @@ from strawberry.core.media.typed_av import (
     as_audio_decoder,
     as_audio_encoder,
     as_video_decoder,
-    as_video_encoder,
 )
 
 logger = get_logger("pyav_source")
@@ -123,18 +145,6 @@ def _open_streams(
     second = audio_container or open_container(audio_source)
     audio = second.streams.audio[0] if second.streams.audio else None
     return _Streams(opened, streams.video[0], second, audio)
-
-
-def _remux_allowed(
-    stream: VideoStream, target_bitrate: int | None, source_bitrate: int, start: float
-) -> bool:
-    """Passing the source's frames through needs a target to hold it to, a
-    source near it, frames in presentation order, and a start at the beginning."""
-    near_target = (
-        bool(target_bitrate)
-        and source_bitrate <= (target_bitrate or 0) * REMUX_BITRATE_TOLERANCE
-    )
-    return near_target and not stream.codec_context.has_b_frames and start <= 0
 
 
 class _AudioPipeline(NamedTuple):
@@ -202,7 +212,7 @@ class PyAVSource:
         try:
             streams = container.streams
             probe = Probe(
-                video=tuple(probe_video(s) for s in streams.video),
+                video=tuple(probe_video(s, container) for s in streams.video),
                 audio=tuple(probe_audio(s) for s in streams.audio),
                 container_duration=probe_container_duration(container),
                 subtitles=tuple(embedded_tracks(container)),
@@ -232,7 +242,9 @@ class PyAVSource:
         buffered: bool = False,
         overlay: FrameOverlay | None = None,
         subtitle_sinks: Mapping[int, LiveCues] | None = None,
+        accel: Acceleration = SOFTWARE_ONLY,
     ) -> None:
+        self.accel: Acceleration = accel
         self._overlay: FrameOverlay | None = overlay
         self._subtitle_sinks: Mapping[int, LiveCues] = subtitle_sinks or {}
         self.start_seconds: Annotated[
@@ -249,6 +261,32 @@ class PyAVSource:
         self._closed: bool = False
         self._started: bool = False
         self._stop: threading.Event = threading.Event()
+        self._life: Annotated[
+            threading.Lock, "guards starting, closing and who releases PyAV"
+        ] = threading.Lock()
+        self._live: Annotated[int, "workers started and not yet finished"] = 0
+        self._released: bool = False
+        self._source: str = source
+        self._audio_source: str | None = audio_source
+        self._audio_thread: threading.Thread | None = None
+        self._failure: Annotated[
+            SourceFailed | SourceStalled | None,
+            "why decoding stopped early, if it failed",
+        ] = None
+        self._copy_out: Annotated[
+            bool, "the hardware decoder's pictures are copied out before scaling"
+        ] = False
+        self._drop_ahead: Annotated[
+            DropAhead | None,
+            "pictures a whole-number rate cut drops, left undecoded if unreferenced",
+        ] = None
+        self._key_pts: Annotated[
+            int | None, "the key frame a pass-through after a seek starts on"
+        ] = None
+        self._await_key: Annotated[
+            bool, "a fresh decoder has no references: wait for a keyframe"
+        ] = False
+        self._awaited: int = 0
 
         opened = _open_streams(source, container, audio_container, audio_source)
         self.container: InputContainer = opened.container
@@ -274,27 +312,47 @@ class PyAVSource:
         self._pacer: RealtimePacer = RealtimePacer(self.out_rate, self._speed)
         self._encoder_options_set: dict[str, str] = {}
         self._options_checked: bool = False
-        self._fit: Fitter = Fitter(width, height)
+        self._fit: Fitter = Fitter(
+            width, height, scale=accel.scale, display=(in_w, in_h)
+        )
+        self._sets: ParameterSets | None = (
+            ParameterSets(self.codec.nal) if self.codec.nal is not None else None
+        )
+        self.encoder_name: Annotated[
+            str, "the encoder actually in use: the codec table's, or hardware"
+        ] = self.codec.encoder
+        self.decoder_name: Annotated[
+            str, "the decoder actually in use, or software"
+        ] = SOFTWARE
         self._pts_fifo: deque[float | None] = deque()
         self._audio_t0: float | None = None
-        self.step: int = max(1, round(float(self.in_rate / self.out_rate)))
-        self._video_seen: int = 0
-        self._decoded: int = 0
+        self.fewer_frames: Annotated[
+            bool, "the source runs faster than the plan: frames must be left out"
+        ] = self.in_rate > self.out_rate * REMUX_RATE_TOLERANCE
+        self._cadence: Cadence = Cadence(float(self.out_rate))
         self._load: EncodeLoad | None = None if buffered else EncodeLoad()
 
         self.reencoded: bool = True
         self._bsf: BitStreamFilterContext | None = None
-        self.video_encoder: VideoCodecContext | None = None
-        self.video_decoder: VideoCodecContext = self.video_stream.codec_context
-
-        in_bitrate = self.video_stream.bit_rate or 0
-        matches = codec_family(in_codec) == codec_family(self.codec.name)
-        same_size = in_w == width and in_h == height
-        remux_ok = overlay is None and _remux_allowed(
-            self.video_stream, bitrate, in_bitrate, self.start_seconds
+        self.video_encoder: VideoEncoder | None = None
+        self.video_decoder: Decoder[VideoFrame] = as_video_decoder(
+            self.video_stream.codec_context
         )
 
-        if matches and same_size and remux_ok:
+        in_bitrate = video_bitrate(self.video_stream, self.container) or 0
+        matches = codec_family(in_codec) == codec_family(self.codec.name)
+        same_size = in_w == width and in_h == height
+        remux_ok = overlay is None and passes_through(
+            in_codec,
+            bool(self.video_stream.codec_context.has_b_frames),
+            in_bitrate,
+            self.codec.name,
+            bitrate or 0,
+        )
+        if matches and same_size and remux_ok and not self.fewer_frames:
+            remux_ok = self._snap_start()
+
+        if matches and same_size and remux_ok and not self.fewer_frames:
             self.reencoded = False
             if self.codec.nal is not None:
                 name = ANNEXB_FILTER.get(codec_family(in_codec))
@@ -305,6 +363,16 @@ class PyAVSource:
                 self.codec.name,
                 width,
                 height,
+            )
+        elif matches and same_size and remux_ok:
+            logger.info(
+                "source is already {} at {}x{} but at {:.2f} fps; re-encoding to {} "
+                + "fps, since dropping compressed frames would break the picture",
+                self.codec.name,
+                width,
+                height,
+                float(self.in_rate),
+                framerate,
             )
         elif matches and same_size:
             logger.info(
@@ -318,24 +386,29 @@ class PyAVSource:
             )
 
         if self.reencoded:
-            encoder, options = open_video_encoder(
+            self._request: EncoderRequest = EncoderRequest(
                 self.codec,
                 width=width,
                 height=height,
                 framerate=framerate,
                 time_base=self.video_stream.time_base,
-                bitrate=bitrate,
-                bitrate_max=bitrate_max,
+                bitrate=bitrate or 0,
+                bitrate_max=bitrate_max or 0,
                 preset=preset,
                 crf=crf,
                 profile=profile,
             )
-            self._encoder_options_set = options
-            self._options_checked = False
-            self.video_encoder = encoder
+            self.video_encoder = self._open_encoder(accel.encoder)
+            self.video_decoder = self._open_decoder(codec_family(in_codec))
+            if self.fewer_frames and codec_family(in_codec) == H264_FAMILY:
+                self._drop_ahead = DropAhead(
+                    self.in_rate,
+                    self.out_rate,
+                    length_size(self.video_stream.codec_context.extradata),
+                )
             logger.info(
-                "PyAV encode: {} {}x{} @{}fps (source {} {}x{} @{}, keeping 1 in {})",
-                self.codec.encoder,
+                "PyAV encode: {} {}x{} @{}fps (source {} {}x{} @{:.2f}, {})",
+                self.encoder_name,
                 width,
                 height,
                 framerate,
@@ -343,7 +416,7 @@ class PyAVSource:
                 in_w,
                 in_h,
                 float(self.in_rate),
-                self.step,
+                "frames left out by timestamp" if self.fewer_frames else "every frame",
             )
 
         self.audio_encoder: AudioCodecContext | None = None
@@ -394,32 +467,75 @@ class PyAVSource:
         yield from self._audio_buf.iter_timed()
 
     def _start(self) -> None:
-        """Start decoding on the first read, not at construction."""
-        if self._started:
-            return
-        self._started = True
-        self._thread.start()
+        """Start decoding on the first read, not at construction (nor after close)."""
+        with self._life:
+            if self._started or self._closed:
+                return
+            self._started = True
+            separate = self.audio_container
+            if separate is not None and self.audio_encoder is not None:
+                self._audio_thread = context_thread(
+                    self._decode_audio_only, separate, name="source-audio"
+                )
+            workers = [self._thread, self._audio_thread]
+            started = [w for w in workers if w is not None]
+            self._live = len(started)
+            for worker in started:
+                worker.start()
+
+    @property
+    def failure(self) -> SourceFailed | SourceStalled | None:
+        """Why decoding stopped before the end of the media, if it did."""
+        return self._failure
+
+    def _fail(self, exc: BaseException, what: str, source: str) -> None:
+        """Log `exc`, stop every worker, and make the readers raise once drained.
+        Called from a worker's `except`; `source` is the address it was reading."""
+        failure: SourceFailed | SourceStalled
+        if is_stall(exc) and is_network(source):
+            failure = stalled(source, NETWORK_READ_SECONDS)
+            logger.error("{}: {}", what, failure)
+        elif isinstance(exc, FFmpegError):
+            failure = SourceFailed(f"{what}: {brief(str(exc))}")
+            logger.error("{}", failure)
+        else:
+            failure = SourceFailed(f"{what}: {type(exc).__name__}: {brief(str(exc))}")
+            logger.exception("{}", what)
+        with self._life:
+            if self._failure is None:
+                self._failure = failure
+        self._stop.set()
+        self._video_buf.fail(failure)
+        self._audio_buf.fail(failure)
 
     def _decode_loop(self) -> None:
         try:
             self._decode_and_encode()
         except BaseException as exc:
-            if not self._closed:
-                logger.exception("PyAV source failed")
+            if self._stop.is_set():
+                logger.debug("PyAV source stopped: {}", brief(str(exc)))
             else:
-                logger.debug("PyAV source stopped: {}", exc)
+                self._fail(exc, "PyAV source failed", self._source)
         finally:
             self._video_buf.end()
-            self._audio_buf.end()
+            if self._audio_thread is None:
+                self._audio_buf.end()
+            self._worker_done()
+
+    def _worker_done(self) -> None:
+        """One worker is out of PyAV; the last one out after a close releases it."""
+        with self._life:
+            self._live -= 1
+            release = self._closed and self._live == 0
+        if release:
+            logger.debug("the last source worker stopped; releasing the source")
+            self._release()
 
     def _emit_video(self, pts: float | None, payload: VideoPayload, key: bool) -> None:
         self._video_buf.put(pts, payload, key)
 
     def _decode_and_encode(self) -> None:
         want_audio = self.audio_encoder is not None and self.resampler is not None
-        if self.audio_container is not None and want_audio:
-            context_thread(self._decode_audio_only, self.audio_container).start()
-
         streams: list[VideoStream | AudioStream | SubtitleStream] = [self.video_stream]
         if want_audio and self.audio_container is None and self.audio_stream:
             streams.append(self.audio_stream)
@@ -472,10 +588,8 @@ class PyAVSource:
         return self._reencode_packet(packet, encoded_v, paced)
 
     def _remux_packet(self, packet: Packet[Stream], encoded_v: int) -> int:
-        seen = self._video_seen
-        self._video_seen += 1
-        if self.step > 1 and seen % self.step:
-            return encoded_v
+        """Pass one packet through whole: every one, since a predicted picture
+        needs those before it (a source that must lose frames is re-encoded)."""
         pts = self._packet_seconds(packet)
         if self._bsf is not None:
             for filtered in cast("PacketFilter", self._bsf).filter(packet):
@@ -488,51 +602,61 @@ class PyAVSource:
         else:
             self._emit_video(pts, bytes(packet), packet.is_keyframe)
             encoded_v += 1
-            self._pacer.tick(self._packet_seconds(packet))
+        self._pacer.tick(pts)
         return encoded_v
 
     def _reencode_packet(
         self, packet: Packet[Stream], encoded_v: int, paced: bool
     ) -> int:
-        assert self.video_encoder is not None
-        emitted = encoded_v
-        skip = self.step > 1 and (self._decoded % self.step) != 0
-        self._decoded += 1
-        busy = 0.0
+        drop = self._drop_ahead
+        if drop is not None:
+            if drop.skip(self._packet_seconds(packet), bytes(packet)):
+                return encoded_v
         started = time.perf_counter()
-        frames = list(as_video_decoder(self.video_decoder).decode(packet))
-        busy += time.perf_counter() - started
+        frames = self._decode(packet)
+        busy = time.perf_counter() - started
+        encoded_v, spent = self._encode_frames(frames, encoded_v, paced)
+        self._note_load(busy + spent)
+        return encoded_v
+
+    def _encode_frames(
+        self, frames: list[VideoFrame], encoded_v: int, paced: bool
+    ) -> tuple[int, float]:
+        """Encode the decoded `frames` that are kept; the count made so far, and
+        the seconds spent."""
+        assert self.video_encoder is not None
+        busy = 0.0
         for frame in frames:
-            if skip or (self._load is not None and self._load.skip()):
+            seconds = self._media_seconds(frame)
+            if self._before_start(seconds):
                 continue
-            if self._before_start(self._media_seconds(frame)):
+            if not self._cadence.keep(seconds):
+                continue
+            if self._drop_ahead is not None:
+                self._drop_ahead.kept(seconds)
+            if self._load is not None and self._load.skip():
                 continue
             started = time.perf_counter()
             if frame.pts is None:
-                frame.pts = emitted
+                frame.pts = encoded_v
             frame.time_base = self.video_stream.time_base
-            out = self._fit(frame)
+            out = self._fit(copy_out(frame) if self._copy_out else frame)
             if self._overlay is not None:
                 out = self._overlay(out, self._media_seconds(frame))
             out.pict_type = PictureType.NONE
             self._pts_fifo.append(self._media_seconds(frame))
-            made = list(as_video_encoder(self.video_encoder).encode(out))
+            made = self._encode(out)
             busy += time.perf_counter() - started
             for encoded in made:
-                self._emit_video(
-                    self._next_pts(),
-                    packetizer_input(self.codec, bytes(encoded)),
-                    encoded.is_keyframe,
-                )
+                if not self._emit_encoded(encoded):
+                    continue
                 encoded_v += 1
                 if paced:
                     self._pacer.tick(self._media_seconds(frame))
             if not self._options_checked:
                 self._options_checked = True
                 self._verify_encoder_options()
-            emitted += 1
-        self._note_load(busy)
-        return encoded_v
+        return encoded_v, busy
 
     def _note_load(self, busy: float) -> None:
         """Feed one packet's cost to the load tracker and say when it changes course."""
@@ -549,6 +673,123 @@ class PyAVSource:
             )
         else:
             logger.info("the encoder keeps up again; no frames are being left out")
+
+    def _open_encoder(self, name: str) -> VideoEncoder:
+        """`name`'s encoder if it opens, else the codec table's."""
+        opened = open_encoder(self._request, name)
+        self.encoder_name = opened.name
+        self._encoder_options_set = opened.options
+        self._options_checked = opened.hardware
+        return opened.encoder
+
+    def _open_decoder(self, family: str) -> Decoder[VideoFrame]:
+        """The hardware decoder asked for, if it opens. Its pictures sit in uncached
+        memory (the CPU reads them 5-9x slower): one that must be scaled is copied
+        out first, or, where that is not known to be needed, decoded in software."""
+        name = self.accel.decoder_for(family)
+        stream = self.video_stream.codec_context
+        scaled = stream.width > self.width or stream.height > self.height
+        if name != SOFTWARE and scaled and not leaves_uncached(name):
+            logger.info(
+                "{}x{} must be scaled to {}x{}: decoding in software, not on {}",
+                stream.width,
+                stream.height,
+                self.width,
+                self.height,
+                name,
+            )
+            return as_video_decoder(threaded(self.video_stream))
+        if name != SOFTWARE:
+            try:
+                decoder = open_video_decoder(self.video_stream, name)
+            except Exception as exc:
+                logger.warning("{} did not open ({}); decoding in software", name, exc)
+            else:
+                self.decoder_name = name
+                self._copy_out = scaled
+                if scaled:
+                    logger.info(
+                        "{}x{} is scaled to {}x{}: each kept picture is copied out "
+                        + "of {}'s memory first",
+                        stream.width,
+                        stream.height,
+                        self.width,
+                        self.height,
+                        name,
+                    )
+                return decoder
+        return as_video_decoder(threaded(self.video_stream))
+
+    def _decode(self, packet: Packet[Stream] | None) -> list[VideoFrame]:
+        """Decode one packet; a failing hardware decoder hands over to software,
+        which starts at the next keyframe (it has none of the pictures before)."""
+        if self._await_key and packet is not None:
+            if not packet.is_keyframe:
+                self._awaited += 1
+                return []
+            self._await_key = False
+            logger.info(
+                "software decoding resumes at a keyframe, {} packets after the "
+                + "hardware decoder failed",
+                self._awaited,
+            )
+        try:
+            return [*self.video_decoder.decode(packet)]
+        except EOFError:
+            return []
+        except (FFmpegError, DecoderStalled) as exc:
+            if self.decoder_name == SOFTWARE:
+                raise
+            logger.warning(
+                "{} failed ({}); decoding in software from the next keyframe",
+                self.decoder_name,
+                exc,
+            )
+        self.decoder_name = SOFTWARE
+        self._copy_out = False  # software pictures are in ordinary memory
+        self.video_decoder = as_video_decoder(threaded(self.video_stream))
+        self._await_key = True
+        self._awaited = 0
+        return self._decode(packet)
+
+    def _encode(self, frame: VideoFrame | None) -> list[Picture]:
+        """Encode one picture; a failing hardware encoder hands over to software,
+        and what it still held is lost with its timestamps."""
+        encoder = self.video_encoder
+        if encoder is None:
+            raise RuntimeError("encoding before the encoder was opened")
+        if frame is not None and frame.format.name != encoder.pix_fmt:
+            frame = frame.reformat(format=encoder.pix_fmt)
+        try:
+            return encoder.encode(frame)
+        except EOFError:
+            return []
+        except (FFmpegError, EncoderFailed) as exc:
+            if self._stop.is_set():
+                logger.debug("the encoder stopped with the source: {}", exc)
+                return []
+            if self.encoder_name == self.codec.encoder:
+                raise
+            logger.warning(
+                "{} failed ({}); encoding in software from here", self.encoder_name, exc
+            )
+        held = len(self._pts_fifo) - (1 if frame is not None else 0)
+        for _ in range(max(0, held)):
+            _ = self._pts_fifo.popleft()
+        encoder.close()
+        self.video_encoder = self._open_encoder(SOFTWARE)
+        return self._encode(frame)
+
+    def _emit_encoded(self, encoded: Picture) -> bool:
+        """Send one encoded picture on; False for a packet with no picture in it."""
+        payload = packetizer_input(self.codec, encoded.annex_b)
+        if self._sets is not None and isinstance(payload, list):
+            shaped = self._sets.shape(payload)
+            if shaped is None:
+                return False
+            payload = shaped
+        self._emit_video(self._next_pts(), payload, encoded.keyframe)
+        return True
 
     def _verify_encoder_options(self) -> None:
         """Report the rate control that actually took effect."""
@@ -663,9 +904,47 @@ class PyAVSource:
                     emitted_a += 1
         return emitted_a
 
+    def _snap_start(self) -> bool:
+        """A passed-through stream can only begin on a key frame: move a later
+        start back to the one at or before it (the sound follows). False if none."""
+        if self.start_seconds <= 0:
+            return True
+        stream = self.video_stream
+        target = self._origin_of(stream) + self.start_seconds
+        seconds: float | None = None
+        try:
+            self.container.seek(
+                int(target / float(stream.time_base)), stream=stream, backward=True
+            )
+            for packet in itertools.islice(
+                self.container.demux(stream), SNAP_SEARCH_PACKETS
+            ):
+                if packet.is_keyframe:
+                    seconds = self._packet_seconds(packet)
+                    if seconds is not None:
+                        self._key_pts = packet.pts
+                        break
+        except FFmpegError as exc:
+            logger.warning("could not find the key frame before a seek ({})", exc)
+            return False
+        if seconds is None:
+            logger.info("no key frame near {:.1f}s: re-encoding", self.start_seconds)
+            return False
+        logger.info(
+            "passing through from the key frame at {:.2f}s (asked {:.2f}s)",
+            seconds,
+            self.start_seconds,
+        )
+        self.start_seconds = max(0.0, seconds)
+        return True
+
     def _seek(self, container: InputContainer, stream: Stream) -> None:
         """Land the demuxer on the keyframe at or before `start_seconds`."""
         if self.start_seconds <= 0:
+            return
+        if self._key_pts is not None and stream is self.video_stream:
+            # Exactly the key frame a pass-through starts on, not one before it.
+            container.seek(self._key_pts, stream=stream, backward=True)
             return
         container.seek(
             int((self._origin_of(stream) + self.start_seconds) * av.time_base)
@@ -687,7 +966,8 @@ class PyAVSource:
         return self._pts_fifo.popleft() if self._pts_fifo else None
 
     def _decode_audio_only(self, container: InputContainer) -> None:
-        """Decode the audio stream on its own thread, paced at its own rate."""
+        """Decode the audio stream on its own thread, paced at its own rate. The
+        container is released with the source, once no worker is in it."""
         try:
             stream = container.streams.audio[0]
             emitted = 0
@@ -706,37 +986,21 @@ class PyAVSource:
             emitted = self._flush_audio(emitted)
             logger.info("separate audio source: {} opus packets", emitted)
         except BaseException as exc:
-            logger.exception("separate audio source failed: {}", exc)
+            if self._stop.is_set():
+                logger.debug("separate audio source stopped: {}", brief(str(exc)))
+            else:
+                self._fail(
+                    exc, "separate audio source failed", self._audio_source or ""
+                )
         finally:
-            container.close()
+            self._audio_buf.end()
+            self._worker_done()
 
     def _flush_video(self, encoded_v: int) -> int:
-        assert self.video_encoder is not None
-        drained: list[VideoFrame]
-        try:
-            drained = [*as_video_decoder(self.video_decoder).decode(None)]
-        except EOFError:
-            drained = []
-        for frame in drained:
-            out = self._fit(frame)
-            self._pts_fifo.append(self._media_seconds(frame))
-            for encoded in as_video_encoder(self.video_encoder).encode(out):
-                self._emit_video(
-                    self._next_pts(),
-                    packetizer_input(self.codec, bytes(encoded)),
-                    encoded.is_keyframe,
-                )
-                encoded_v += 1
-        try:
-            for encoded in as_video_encoder(self.video_encoder).encode(None):
-                self._emit_video(
-                    self._next_pts(),
-                    packetizer_input(self.codec, bytes(encoded)),
-                    encoded.is_keyframe,
-                )
-                encoded_v += 1
-        except EOFError:
-            pass
+        """What the decoder and encoder still hold, kept and drawn on as any
+        other frame is."""
+        encoded_v, _ = self._encode_frames(self._decode(None), encoded_v, False)
+        encoded_v += sum(self._emit_encoded(e) for e in self._encode(None))
         return encoded_v
 
     def _flush_audio(self, emitted_a: int) -> int:
@@ -782,6 +1046,11 @@ class PyAVSource:
             return True
 
     @property
+    def read_until(self) -> float | None:
+        """How far into the media the picture's reader has got."""
+        return self._video_buf.read_until
+
+    @property
     def buffered_until(self) -> float | None:
         """How far into the media what is made reaches (the earlier of the
         streams), for showing how much is ready."""
@@ -809,25 +1078,61 @@ class PyAVSource:
             sum(b.fill_rate() for b in buffers),
         )
 
-    def close(self) -> None:
-        """Stop decoding, then release PyAV, in that order."""
-        if self._closed:
-            return
-        self._closed = True
-        self._stop.set()
+    def buffer_complete(self) -> bool:
+        """Nothing more will be made until what is buffered is read: it reached
+        the end, failed, or filled a buffer (which holds up the demuxer)."""
+        buffers: list[FrameBuffer[VideoPayload] | FrameBuffer[bytes]] = [
+            self._video_buf
+        ]
+        if self.audio_encoder is not None:
+            buffers.append(self._audio_buf)
+        return any(b.complete for b in buffers)
 
+    def close(self) -> None:
+        """Stop decoding, then release PyAV, in that order; only once, and never
+        under a worker still inside it (that worker releases it on its way out)."""
+        with self._life:
+            if self._closed:
+                return
+            self._closed = True
+            workers = [w for w in (self._thread, self._audio_thread) if w is not None]
+            workers = workers if self._started else []
+        self._stop.set()
         self._video_buf.stop()
         self._audio_buf.stop()
 
-        if self._started:
-            self._thread.join(timeout=SOURCE_JOIN_SECONDS)
+        for worker in workers:
+            worker.join(timeout=SOURCE_JOIN_SECONDS)
+        with self._life:
+            busy = self._live
+        if busy:
+            logger.warning(
+                "{} source worker(s) still busy {:.0f}s after close (a read that "
+                + "has not returned); the last releases the source when it stops",
+                busy,
+                SOURCE_JOIN_SECONDS,
+            )
+            return
+        self._release()
 
+    def _release(self) -> None:
+        """Close the encoder and containers, once."""
+        with self._life:
+            if self._released:
+                return
+            self._released = True
+        if self.video_encoder is not None:
+            # An encoder outside the process would otherwise outlive the source.
+            try:
+                self.video_encoder.close()
+            except Exception as exc:
+                logger.warning("closing the encoder failed: {}", exc)
         for container in (self.container, self.audio_container):
             if container is not None:
                 try:
                     container.close()
                 except Exception as exc:
-                    logger.debug("closing a container failed: {}", exc)
+                    logger.debug("closing a container failed: {}", brief(str(exc)))
 
     def __enter__(self) -> PyAVSource:
         return self

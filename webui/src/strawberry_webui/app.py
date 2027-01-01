@@ -15,6 +15,7 @@ from strawberry.app.player.controller import Controller
 from strawberry.app.search.service import Search
 from strawberry_webui.auth import Authenticator
 from strawberry_webui.prefix import UnderPrefix
+from strawberry_webui.routes.diagnostics import diagnostics_routes
 from strawberry_webui.routes.extensions import extension_routes
 from strawberry_webui.routes.live import live_routes
 from strawberry_webui.routes.player import player_routes
@@ -107,6 +108,7 @@ def create_app(
     app.include_router(queue_routes(controller, guard))
     app.include_router(search_routes(finder, guard))
     app.include_router(extension_routes(controller, guard))
+    app.include_router(diagnostics_routes(controller, guard))
     app.include_router(player_routes(controller, guard))
     app.include_router(live_routes(controller, auth, guard))
     app.include_router(site_routes(static if static is not None else static_dir()))

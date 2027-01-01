@@ -20,6 +20,9 @@ HASH_PREFIX = "$argon2"
 
 PASSWORD_FILE_NAME = "password.hash"
 
+NEW_PASSWORD_FILE_NAME = "login-password.txt"
+"""Where a new password is left when the output is not a terminal (it is kept)."""
+
 SESSION_KEY_FILE_NAME = "session.key"
 
 REVOKED_FILE_NAME = "revoked.json"

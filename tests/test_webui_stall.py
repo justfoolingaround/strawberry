@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import pytest
 
 from strawberry.app.player import controller as controller_module
 from strawberry.app.quality.buffering import Buffering
 from strawberry.app.settings.schema import Tuning
+from strawberry.core.playback import session as session_module
 
 from .support.webui import join, until
 
@@ -20,6 +22,7 @@ class Weather:
 
     def __init__(self) -> None:
         self.starving = False
+        self.complete = False
 
     def starved(self, buffered_until: float | None, position: float) -> bool:
         return self.starving
@@ -33,6 +36,11 @@ def weather(monkeypatch):
     weather = Weather()
     monkeypatch.setattr(controller_module, "starved", weather.starved)
     monkeypatch.setattr(controller_module, "reading", weather.reading)
+    monkeypatch.setattr(
+        session_module.Playback,
+        "buffer_complete",
+        property(lambda _playback: weather.complete),
+    )
     return weather
 
 
@@ -100,3 +108,23 @@ async def test_skipping_during_a_stall_ends_it_and_plays_on(web, fake, weather):
         timeout=20,
     )
     assert controller.state().buffering is None
+
+
+async def test_a_buffer_that_can_take_no_more_ends_the_buffering_screen(
+    web, fake, weather, logs
+):
+    """The bug this catches: the screen waited for seconds of bytes that could
+    never come (the source had ended or failed behind it, or a low bitrate had
+    filled the buffer), so it stayed up for good."""
+    http, controller = web
+    playback = await playing(http, controller, fake)
+    weather.starving = True
+    await until(lambda: playback.stalled, "the stall", timeout=10)
+    weather.complete = True
+    await until(lambda: not playback.stalled, "the resume", timeout=10)
+    assert weather.starving, "resumed with the bytes still short"
+    await until(lambda: controller.state().buffering is None, "the screen gone")
+    assert any("nothing more will come" in e.message for e in logs.records)
+    stalls = controller._stalls
+    await asyncio.sleep(1.0)  # several stall_after: starved, but nothing to wait for
+    assert controller._stalls == stalls, "the buffering screen came back"

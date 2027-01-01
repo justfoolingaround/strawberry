@@ -164,3 +164,6 @@ RANDOM_RANGE: Final = 999_999
 
 PREFETCH_TAG: Final = "#EXT-X-TWITCH-PREFETCH:"
 """Announces a segment that is still being made, which a player may already ask for."""
+
+LOW_RATE_LIMIT = 30
+"""The highest frame rate of ordinary variants; above it is the 60 fps class."""

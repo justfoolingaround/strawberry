@@ -11,6 +11,7 @@ from strawberry.app.queue.playlist import Entry
 from strawberry.app.sources import extension_resolver
 from strawberry.common.logs import context, get_logger, hidden
 from strawberry.core.facade import open_source
+from strawberry.core.media.accel import Acceleration
 from strawberry.core.media.source import Resolver, Source
 from strawberry.ext.registry import Extensions
 
@@ -19,9 +20,15 @@ logger = get_logger("webui.controller")
 
 @final
 class Prefetch:
-    def __init__(self, max_height: Callable[[], int], extensions: Extensions) -> None:
+    def __init__(
+        self,
+        max_height: Callable[[], int],
+        extensions: Extensions,
+        accel: Callable[[], Acceleration],
+    ) -> None:
         self._max_height = max_height
         self._extensions = extensions
+        self._accel = accel
         self._ahead: Annotated[
             tuple[str, asyncio.Task[Source]] | None,
             "the item being opened ahead of its turn: (item id, task)",
@@ -95,7 +102,10 @@ class Prefetch:
         )
         if stage is not None and stage.playback.codec is not None:
             _ = source.configure(
-                stage.playback.codec, profile=settings.profile, plan=stage.plan
+                stage.playback.codec,
+                profile=settings.profile,
+                plan=stage.plan,
+                accel=self._accel(),
             )
             source.warm()
         return source

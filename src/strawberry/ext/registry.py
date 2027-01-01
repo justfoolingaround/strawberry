@@ -33,6 +33,7 @@ from strawberry.ext.api import (
     SearchHit,
     SettingsStore,
     SourceExtension,
+    SourcePreference,
     Streams,
     StreamWrapper,
 )
@@ -267,6 +268,7 @@ class Extensions:
     def __init__(self, candidates: Iterable[Found]) -> None:
         self._lock = threading.RLock()
         self._slots: dict[str, _Slot] = {}
+        self._preference: SourcePreference = SourcePreference()
         self._broken: list[Report] = []
         self._services: dict[str, object] = {}
         self._closed: bool = False
@@ -331,8 +333,22 @@ class Extensions:
             except Exception as exc:
                 return self._fail(slot, f"{type(exc).__name__}: {exc}")
             slot.extension, slot.state = extension, "ready"
+            extension.prefer(self._preference)
             logger.info("extension {} {} loaded", manifest.id, manifest.version)
             return extension
+
+    def prefer(self, preference: SourcePreference) -> None:
+        """Tell every source which renditions this device plays best."""
+        with self._lock:
+            self._preference = preference
+            ready = [s.extension for s in self._slots.values() if s.extension]
+        for extension in ready:
+            extension.prefer(preference)
+        logger.info(
+            "sources prefer {} at {}",
+            ", ".join(preference.codecs) or "any codec",
+            ", ".join(f"{h}p{f}" for h, f in preference.points) or "any size",
+        )
 
     @staticmethod
     def _check(extension: Extension) -> None:

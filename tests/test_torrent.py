@@ -1,6 +1,7 @@
 """Torrents: what a link means, how the extension lists and plays, and the engine."""
 
 import asyncio
+import hashlib
 import json
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ from strawberry.ext.webtorrent.engines import (
     EngineError,
     TorrentFile,
     TorrentInfo,
+    TorrentStream,
 )
 from strawberry.ext.webtorrent.engines.webtorrent import WebTorrentEngine
 from strawberry.ext.webtorrent.extension import TorrentExtension
@@ -26,6 +28,11 @@ STUB = Path(__file__).parent / "fixtures" / "webtorrent" / "stub.mjs"
 MAGNET = "magnet:?xt=urn:btih:" + "a" * 40 + "&dn=Big+Film&tr=udp%3A%2F%2Ft.example%3A1"
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
+
+
+def stub_hash(link: str) -> str:
+    """The info hash the stub library gives `link`."""
+    return hashlib.sha1(link.encode()).hexdigest()
 
 
 @pytest.mark.parametrize(
@@ -67,7 +74,7 @@ def test_only_audio_and_video_files_are_media():
 
 
 class FakeEngine:
-    def __init__(self, files, fail=None):
+    def __init__(self, files, fail=None, missing=()):
         self.info = TorrentInfo(
             info_hash="a" * 40,
             name="Big Film",
@@ -76,6 +83,7 @@ class FakeEngine:
             ),
         )
         self.fail = fail
+        self.missing = frozenset(missing)
         self.asked: list[tuple] = []
         self.closed = False
 
@@ -85,11 +93,21 @@ class FakeEngine:
             raise EngineError(self.fail)
         return self.info
 
-    async def stream_url(self, link, index, *, timeout):
+    async def stream(self, link, index, *, subtitles, timeout):
         self.asked.append(("stream", link, index))
         if self.fail:
             raise EngineError(self.fail)
-        return f"http://127.0.0.1:1/{index}"
+        return TorrentStream(
+            url=f"http://127.0.0.1:1/{index}",
+            subtitles=tuple(
+                (i, f"http://127.0.0.1:1/{i}")
+                for i in subtitles
+                if i not in self.missing
+            ),
+        )
+
+    async def release(self, link):
+        self.asked.append(("release", link))
 
     async def close(self):
         self.closed = True
@@ -215,21 +233,26 @@ async def engine(tmp_path):
 
 @needs_node
 async def test_the_engine_lists_files_and_gives_an_address_through_the_bridge(engine):
-    info = await engine.inspect("magnet:?xt=urn:btih:" + "a" * 40, timeout=10)
-    assert info.name == "Stub" and info.info_hash == "a" * 40
+    link = "magnet:?xt=urn:btih:" + "a" * 40
+    info = await engine.inspect(link, timeout=10)
+    assert info.name == "Stub" and info.info_hash == stub_hash(link)
     assert [(f.index, f.path, f.size) for f in info.files] == [
         (0, "Stub/Movie.mkv", 1000),
         (1, "Stub/Movie.en.srt", 2000),
         (2, "Stub/readme.txt", 3000),
+        (3, "Stub/Extra.mkv", 4000),
     ]
-    url = await engine.stream_url("magnet:?xt=urn:btih:x", 0, timeout=10)
-    assert url == f"http://127.0.0.1:4242/webtorrent/{'a' * 40}/Stub/Movie.mkv"
+    stream = await engine.stream(link, 0, subtitles=(1,), timeout=10)
+    origin, _, path = stream.url.rpartition("/webtorrent/")
+    assert origin.startswith("http://127.0.0.1:")
+    assert path == f"{stub_hash(link)}/Stub/Movie.mkv"
+    assert stream.subtitles == ((1, f"{origin}/webtorrent/{path[:-3]}en.srt"),)
 
 
 @needs_node
 async def test_a_file_the_torrent_does_not_have_is_an_error_in_words(engine):
     with pytest.raises(EngineError, match="no file number 9"):
-        await engine.stream_url("magnet:?xt=urn:btih:x", 9, timeout=10)
+        await engine.stream("magnet:?xt=urn:btih:x", 9, subtitles=(), timeout=10)
 
 
 @needs_node
@@ -350,14 +373,14 @@ async def test_concurrent_calls_share_a_bridge_and_close_reaps_it(engine, logs):
         *(engine.inspect(MAGNET, timeout=10) for _ in range(5))
     )
     assert len(answers) == 5 and all(a.name == "Stub" for a in answers)
-    await engine.stream_url(MAGNET, 0, timeout=10)
+    await engine.stream(MAGNET, 0, subtitles=(), timeout=10)
     tasks = tuple(engine._tasks)
     await engine.close()
     assert len(tasks) == 2 and all(task.done() for task in tasks)
     assert logs.text.count("bridge started") == 1
     assert logs.text.count("torrent added") == 1
-    assert "inspected torrent aaaaaaaa" in logs.text
-    assert "streaming torrent aaaaaaaa file 0" in logs.text
+    assert f"inspected torrent {stub_hash(MAGNET)[:8]}" in logs.text
+    assert f"streaming torrent {stub_hash(MAGNET)[:8]} file 0" in logs.text
     assert "bridge stopped" in logs.text and logs.text.count("client destroyed") == 1
     assert not logs.at("WARNING")
     assert "magnet:" not in logs.text and "tr=" not in logs.text
@@ -399,7 +422,7 @@ async def test_request_timeout_drops_pending_and_preserves_user_folder(
     folder.mkdir()
     await engine.inspect(MAGNET, timeout=10)
     monkeypatch.setattr(webtorrent, "ANSWER_GRACE_SECONDS", 0)
-    with pytest.raises(EngineError, match="did not answer"):
+    with pytest.raises(EngineError, match="stopped responding"):
         await engine.inspect("magnet:silent", timeout=0)
     assert not engine._pending
     await engine.close()
@@ -407,7 +430,7 @@ async def test_request_timeout_drops_pending_and_preserves_user_folder(
 
 
 @needs_node
-def test_bridge_retries_failed_adds_retires_oldest_and_closes_on_eof(tmp_path):
+def test_bridge_retries_failed_adds_retires_least_recent_and_closes_on_eof(tmp_path):
     from strawberry.ext.webtorrent.constants import BRIDGE
 
     with subprocess.Popen(
@@ -436,19 +459,21 @@ def test_bridge_retries_failed_adds_retires_oldest_and_closes_on_eof(tmp_path):
         assert bridge.wait(timeout=5) == 0
         events = bridge.stderr.read().splitlines()
         assert events == ["invalid bridge request"] + [
-            "torrent added",
-            "torrent destroyed",
-        ] * 4 + [
-            "torrent added",
-            "torrent added",
-            "torrent added",
-            "torrent destroyed",
-            "torrent added",
-            "torrent destroyed",
-            "torrent destroyed",
-            "torrent destroyed",
+            f"torrent {event} {link}"
+            for link in ("broken", "broken", "silent", "late")
+            for event in ("added", "destroyed")
+        ] + [
+            "torrent added throw",
+            "torrent added B",
+            "torrent added C",
+            "torrent destroyed throw",
+            "torrent added throw",
+            "torrent destroyed C",
+            "client destroying",
+            "torrent destroyed B",
+            "torrent destroyed throw",
             "client destroyed",
-        ]
+        ], "asking for B again made it recent, so C went first"
 
 
 @needs_node
@@ -574,15 +599,7 @@ async def test_a_single_film_takes_every_subtitle_file_including_those_in_subs_f
 
 
 async def test_a_subtitle_file_that_cannot_be_reached_is_left_out_not_fatal():
-    engine = FakeEngine(SUBBED)
-    original = engine.stream_url
-
-    async def stream_url(link, index, *, timeout):
-        if index == 2:
-            raise EngineError("the file is not available")
-        return await original(link, index, timeout=timeout)
-
-    engine.stream_url = stream_url
+    engine = FakeEngine(SUBBED, missing={2})
     streams = await torrents(engine).streams(
         links.select_one(MAGNET, 0), max_height=720
     )

@@ -28,15 +28,29 @@ LIP_SYNC_SECONDS = 0.08
 """How far apart a flash and its beep may arrive: two frames at 30 fps, about
 where people start to notice sound and picture drifting apart."""
 
+IDR_NAL_TYPE = 5
+"""The H.264 slice type a decoder can start from."""
+
 WATCHED_SECONDS = 4.5
 """How long the viewer watches: every flash and beep of the clip."""
 
 
+def _starts_a_picture(data: bytes) -> bool:
+    """Whether an H.264 access unit holds a key frame (an IDR slice)."""
+    return any(
+        data[at + 3] & 0x1F == IDR_NAL_TYPE
+        for at in range(len(data) - 3)
+        if data[at : at + 3] == b"\x00\x00\x01"
+    )
+
+
 def flashes(frames: list[ReceivedFrame]) -> list[float]:
-    """When the white frames arrived."""
+    """When the white frames arrived. A viewer starts at a key frame: what came
+    before it (the last of the previous item, still on the wire) is skipped."""
     decoder = av.CodecContext.create("h264", "r")
     found: list[float] = []
-    for frame in frames:
+    first = next((i for i, f in enumerate(frames) if _starts_a_picture(f.data)), 0)
+    for frame in frames[first:]:
         for picture in decoder.decode(av.Packet(frame.data)):
             if picture.to_ndarray(format="gray").mean() > 128:
                 found.append(frame.arrived)

@@ -7,6 +7,7 @@ import asyncio
 import pytest
 
 from strawberry.app.models import Settings
+from strawberry.app.quality.plan import point_bitrate, stream_plan
 
 from .support.media import make_clip
 from .support.webui import join, until
@@ -207,8 +208,8 @@ async def test_changing_resolution_keeps_the_stream_and_resumes(web, fake):
     await http.post("/api/queue", json={"file": "long.mp4"})
     await until(lambda: controller.state().status == "playing", "playing")
     old = controller._stages.stage
-    assert (old.plan.width, old.plan.height, old.plan.fps) == (1920, 1080, 30)
-    old_bitrate = old.plan.bitrate
+    # H.264 with no B-frames: sent as it is, at its own size.
+    assert (old.plan.width, old.plan.height, old.plan.fps) == (320, 240, 30)
     await http.post("/api/player/seek", json={"position": 3})
     await until(lambda: controller.state().position >= 2.9, "the seek")
     reply = await http.post("/api/settings", json={"resolution": "360p", "fps": 15})
@@ -230,7 +231,7 @@ async def test_changing_resolution_keeps_the_stream_and_resumes(web, fake):
     assert last["max_resolution"] == {"type": "fixed", "width": 640, "height": 360}
     assert last["max_framerate"] == 15
     assert (new.plan.width, new.plan.height, new.plan.fps) == (640, 360, 15)
-    assert new.plan.bitrate < old_bitrate
+    assert new.plan.bitrate == point_bitrate(640, 360, 15)
     assert controller.state().current.title == "long"
     assert controller.state().position >= 2.9
     slate = new.slate
@@ -336,6 +337,35 @@ async def test_the_next_item_is_already_decoding_before_its_turn(
 
 
 @pytest.mark.real_time
+async def test_an_item_sent_as_it_is_leaves_the_idle_stream_at_its_usual_size(
+    web, fake
+):
+    """A status screen encoded at a passed-through item's size would keep a Pi's
+    encoder busy for nothing, once the queue runs dry."""
+    http, controller = web
+    controller.settings = Settings()
+    await join(http, fake)
+    usual = stream_plan(controller.settings)
+    await http.post("/api/queue", json={"file": "first.mp4"})
+    await until(
+        lambda: (
+            controller.state().status == "playing"
+            and controller._stages.stage.plan.width == 320
+        ),
+        "the item passed through at its own size",
+    )
+    await until(
+        lambda: (
+            controller.state().status != "playing"
+            and controller._stages.stage is not None
+            and controller._stages.stage.plan == usual
+        ),
+        "the idle stream back at its usual size",
+        timeout=40,
+    )
+    assert [k for k, _ in fake.stream_events if k == "create"] == ["create"]
+
+
 async def test_a_video_queued_before_joining_opens_the_stream_once_at_its_size(
     web, fake, library
 ):
@@ -428,3 +458,104 @@ async def test_waiting_on_the_source_is_reported_with_the_numbers(
 
     monkeypatch.undo()
     await until(lambda: controller.state().buffering is None, "buffering to clear")
+
+
+async def test_skip_works_while_an_item_is_still_opening(web, fake, monkeypatch):
+    """The bug this catches: Skip during a slow open (a torrent finding peers) was
+    accepted and did nothing; the item kept opening and the player looked stuck."""
+    http, controller = web
+    await join(http, fake)
+    release = asyncio.Event()
+    late: list = []
+    original = controller._take_source
+
+    async def slow_first(entry):
+        source = await original(entry)
+        if entry.item.title == "first":
+            late.append(source)
+            await release.wait()
+        return source
+
+    monkeypatch.setattr(controller, "_take_source", slow_first)
+    await http.post("/api/queue", json={"file": "first.mp4"})
+    await http.post("/api/queue", json={"file": "shows/second.mp4"})
+    await until(lambda: late, "the first item to be opening")
+    assert controller.state().current.title == "first"
+    response = await http.post("/api/player/skip")
+    assert response.status_code == 200
+    await until(
+        lambda: (
+            controller.state().current and controller.state().current.title == "second"
+        ),
+        "skip to the second item while the first still opens",
+    )
+    discarded: list[bool] = []
+    monkeypatch.setattr(late[0], "discard", lambda: discarded.append(True))
+    release.set()
+    await until(lambda: discarded, "the late source to be closed")
+
+
+async def test_a_lost_go_live_connection_is_reopened_and_the_item_carries_on(web, fake):
+    """The bug this catches: the Go Live connection could die for good (resume
+    refused) while the gateway lived, and the remote kept saying "playing"."""
+    http, controller = web
+    await join(http, fake)
+    await http.post("/api/queue", json={"file": "long.mp4"})
+    await until(lambda: controller.state().status == "playing", "playing")
+    stage = controller._stages.stage
+    assert stage is not None and stage.playback.lost is not None
+    await until(lambda: controller.state().position >= 1.0, "a second in")
+    stage.playback.lost.set()
+    await until(
+        lambda: (
+            controller._stages.stage is not None
+            and controller._stages.stage is not stage
+        ),
+        "a new stream",
+    )
+    creates = [k for k, _ in fake.stream_events if k == "create"]
+    assert len(creates) == 2
+    await until(lambda: controller.state().status == "playing", "playing again")
+    state = controller.state()
+    assert state.current is not None and state.current.title == "long"
+    assert state.position >= 0.5, "picked up where it was, not from the start"
+
+
+async def test_an_item_that_keeps_failing_says_so_and_the_queue_moves_on(
+    web, fake, monkeypatch
+):
+    """The bug this catches: since a broken source raises instead of ending
+    quietly, it was retried forever and the player sat on it, "playing"."""
+    from strawberry.core.playback import track as track_module
+
+    monkeypatch.setattr(track_module, "RESTART_DELAY", 0.01)
+    http, controller = web
+    await join(http, fake)
+    original = controller._take_source
+
+    async def broken_first(entry):
+        source = await original(entry)
+        if entry.item.title == "first":
+
+            def refuse(media):
+                raise RuntimeError("the file went bad")
+
+            monkeypatch.setattr(source, "reader", refuse)
+        return source
+
+    monkeypatch.setattr(controller, "_take_source", broken_first)
+    pushed: list = []
+    collecting = asyncio.create_task(_collect(controller.subscribe(), pushed))
+    await http.post("/api/queue", json={"file": "first.mp4"})
+    await http.post("/api/queue", json={"file": "shows/second.mp4"})
+    await until(
+        lambda: (
+            controller.state().current is not None
+            and controller.state().current.title == "second"
+        ),
+        "the queue to move on",
+        timeout=30,
+    )
+    collecting.cancel()
+    errors = [m for m in pushed if m["type"] == "notice" and m["kind"] == "error"]
+    assert any("first" in m["message"] and "failing" in m["message"] for m in errors)

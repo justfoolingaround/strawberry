@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Annotated, final
 
+from strawberry.app.diagnostics import DeviceProfile
 from strawberry.app.models import Settings
 from strawberry.app.player.constants import CLOSE_SECONDS
 from strawberry.app.quality.plan import stage_key, stream_plan
@@ -48,15 +49,19 @@ class StageManager:
         *,
         settings: Callable[[], Settings],
         floor: Callable[[], Floor | None],
+        through: Callable[[], Floor | None],
         status_message: Callable[[], Message],
         retune_message: Callable[[VideoPlan], Message],
         changed: Callable[[], None],
         closing: Callable[[], None],
         wire: Wire,
+        device: DeviceProfile,
     ) -> None:
         self._wire = wire
+        self._device = device
         self._settings = settings
         self._floor = floor
+        self._through = through
         self._status_message = status_message
         self._retune_message = retune_message
         self._changed = changed
@@ -85,10 +90,12 @@ class StageManager:
 
     async def _open(self, voice: VoiceSession) -> Stage:
         settings = self._settings()
-        plan = stream_plan(settings, self._floor())
+        plan = self._plan(settings)
         art = SlateArt()
         art.show(self._status_message())
-        slate = SlateSource(art.draw, plan)
+        slate = SlateSource(
+            art.draw, plan, accel=self._device.acceleration(settings.hardware)
+        )
         stack = AsyncExitStack()
         try:
             opened = (
@@ -121,7 +128,7 @@ class StageManager:
     async def _retune_locked(self, stage: Stage) -> None:
         """Change an open stream's size and rate in place, if they need it."""
         settings = self._settings()
-        plan = stream_plan(settings, self._floor())
+        plan = self._plan(settings)
         retune = stage.playback.retune
         if plan == stage.plan or retune is None:
             return
@@ -133,12 +140,19 @@ class StageManager:
         )
         stage.art.show(self._retune_message(plan))
         await retune(plan)
-        slate = SlateSource(stage.art.draw, plan)
+        slate = SlateSource(
+            stage.art.draw, plan, accel=self._device.acceleration(settings.hardware)
+        )
         assert stage.playback.codec is not None
         _ = slate.configure(stage.playback.codec, profile=settings.profile, plan=plan)
         stage.playback.play_source(slate)
         stage.slate, stage.plan = slate, plan
         self._changed()
+
+    def _plan(self, settings: Settings) -> VideoPlan:
+        """The stream's size and rate: the settings, within what the device makes."""
+        caps = self._device.recommendation(settings.hardware)
+        return stream_plan(settings, self._floor(), caps, self._through())
 
     async def _close_locked(self) -> None:
         stage, self.stage = self.stage, None

@@ -29,12 +29,14 @@ def make_clip(
     audio: bool = True,
     codec: str = "libx264",
     audio_codec: str = "aac",
+    options: dict[str, str] | None = None,
 ) -> Path:
+    """`options` add to or replace the encoder's (ultrafast, a key frame a second)."""
     container = av.open(str(path), "w")
     video = container.add_stream(codec, rate=fps)
     video.width, video.height = width, height
     video.pix_fmt = "yuv420p"
-    video.options = {"preset": "ultrafast", "g": str(fps)}
+    video.options = {"preset": "ultrafast", "g": str(fps), **(options or {})}
     sound = None
     if audio:
         sound = container.add_stream(audio_codec, rate=SAMPLE_RATE)

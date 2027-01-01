@@ -14,6 +14,7 @@ from strawberry.ext.api import (
     MediaInfo,
     SearchHit,
     SourceExtension,
+    SourcePreference,
     Streams,
 )
 from strawberry.ext.constants import PROXY_ID
@@ -251,6 +252,7 @@ class TwitchExtension(SourceExtension):
         recommendations: Recommendations | None = None,
     ) -> None:
         self._client: Client = Client(base_url)
+        self._preference: SourcePreference = SourcePreference()
         self._recommendations: Recommendations = recommendations or Recommendations()
         self._yt_dlp: YtDlp | None = None
         self._proxy: StreamProxy | None = None
@@ -270,6 +272,10 @@ class TwitchExtension(SourceExtension):
     @override
     async def close(self) -> None:
         await self._client.close()
+
+    @override
+    def prefer(self, preference: SourcePreference) -> None:
+        self._preference = preference
 
     @override
     async def streams(self, url: str, *, max_height: int) -> Streams | None:
@@ -297,7 +303,7 @@ class TwitchExtension(SourceExtension):
         except ExtensionError as exc:
             logger.info("no live playlist from Twitch ({}); asking yt-dlp", exc)
             return None
-        chosen = pick(master, max_height)
+        chosen = pick(master, max_height, self._preference.points)
         if chosen is None:
             return None
         return Streams(

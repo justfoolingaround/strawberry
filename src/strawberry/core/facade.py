@@ -269,7 +269,12 @@ class VoiceSession:
             live.rtx_enabled = rtx
             _ = src.configure(live.video_codec, profile=profile, plan=plan)
             async with stream(
-                live, src, pause_event=pause_event, repeat=repeat, audio=audio
+                live,
+                src,
+                pause_event=pause_event,
+                repeat=repeat,
+                audio=audio,
+                lost=live.lost,
             ) as pb:
                 if preview is not None:
                     _ = await live.set_preview(

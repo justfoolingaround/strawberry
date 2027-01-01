@@ -1,0 +1,144 @@
+"""Secrets planted in links never reach what others see, nor a log: the status
+screen drawn into the stream, notices, errors, exceptions and log lines."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from strawberry.common.privacy import loggable, shareable
+from strawberry.core.media.source.errors import NoSuchStream, SourceUnavailable
+from strawberry.core.media.source.resolved import Located, ResolvedSource
+from strawberry.ext.yt_dlp.engine import ResolveFailed
+
+from .support.webui import join, until
+
+PASSWORD = "hunter2canary"
+SIGNATURE = "sigCANARY0123"
+TRACKER = "tracker.canary.example"
+SIGNED = f"https://viewer:{PASSWORD}@cdn.example.com:8443/v/abc?sig={SIGNATURE}#t"
+MAGNET = (
+    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+    + f"&dn=Show&tr=udp%3A%2F%2F{TRACKER}%3A80"
+)
+SECRETS = (PASSWORD, SIGNATURE, TRACKER, "udp%3A")
+
+
+def clean(text: str) -> bool:
+    """Whether `text` holds none of the planted secrets."""
+    return not any(secret in text for secret in SECRETS)
+
+
+def test_shared_text_keeps_only_hosts_and_a_short_hash():
+    text = f"could not open {SIGNED} nor {MAGNET}"
+    shared = shareable(text)
+    assert shared == "could not open <cdn.example.com> nor magnet:01234567..."
+    assert clean(shared)
+
+
+def test_logged_text_keeps_the_path_but_no_credentials_query_or_trackers():
+    logged = loggable(f"opening {SIGNED} and {MAGNET}")
+    assert "https://cdn.example.com:8443/v/abc" in logged
+    assert "magnet:01234567..." in logged
+    assert clean(logged)
+
+
+def test_a_malformed_link_is_made_safe_without_raising():
+    assert shareable("http://h:notaport/x?sig=1") == "<h>"
+    assert loggable("http://u:p@h:notaport/x?sig=1") == "http://h:notaport/x"
+
+
+def test_a_source_that_cannot_be_found_or_opened_names_no_secret():
+    with pytest.raises(NoSuchStream) as missing:
+        ResolvedSource(SIGNED, lambda _url, _height: None).acquire()
+    assert clean(str(missing.value)) and "cdn.example.com" in str(missing.value)
+
+    class Quick(ResolvedSource):
+        RETRY_SECONDS = 0.0
+
+    # Nothing listens there: PyAV's error names the link it could not open.
+    broken = f"http://viewer:{PASSWORD}@127.0.0.1:9/v.mp4?sig={SIGNATURE}"
+    with pytest.raises(SourceUnavailable) as failed:
+        Quick(MAGNET, lambda _url, _height: Located(video=broken)).acquire()
+    assert clean(str(failed.value)), str(failed.value)
+    assert "<127.0.0.1>" in str(failed.value), "the host is kept, to act on"
+
+
+async def test_a_failing_item_shows_no_secret_on_the_stream_or_the_remote(
+    web, fake, monkeypatch
+):
+    """The status screen is drawn into the stream: everyone in the call sees it.
+    The title here is the client's own, a link pasted as the name."""
+    import strawberry.app.player.prefetch as module
+
+    http, controller = web
+    opened = module.open_source
+
+    def refuse(target, *args, **kwargs):
+        if "cdn.example.com" not in str(target):
+            return opened(target, *args, **kwargs)
+        raise ResolveFailed(f"gave up on {SIGNED} after {MAGNET}")
+
+    monkeypatch.setattr(module, "open_source", refuse)
+    drawn: list[str] = []
+    show = controller._show_slate
+
+    def recorded(kind, detail=""):
+        show(kind, detail)
+        drawn.append(controller._slate_detail)
+
+    monkeypatch.setattr(controller, "_show_slate", recorded)
+    await join(http, fake)
+    await http.post("/api/queue", json={"file": "first.mp4"})  # a stream to draw on
+    await until(lambda: controller.state().status == "playing", "the first item")
+    queue = controller.subscribe()
+    await http.post("/api/queue", json={"url": SIGNED, "title": f"see {SIGNED}"})
+    await http.post("/api/player/skip")
+    notices: list[dict[str, str]] = []
+    deadline = asyncio.get_running_loop().time() + 10
+    while asyncio.get_running_loop().time() < deadline:
+        message = await asyncio.wait_for(queue.get(), 5)
+        if message["type"] == "notice":
+            notices.append(message)
+            if message["level"] == "error":
+                break
+    assert notices and notices[-1]["level"] == "error"
+    assert "cdn.example.com" in notices[-1]["message"]
+    for notice in notices:
+        assert clean(notice["message"]), notice
+    assert any("cdn.example.com" in detail for detail in drawn), drawn
+    for detail in drawn:
+        assert clean(detail), detail
+    assert clean(controller.state().error or "")
+
+
+async def test_a_link_queued_with_no_name_is_not_named_by_its_password(web):
+    """With nothing after the last slash, the title was the link's
+    user:password@host, shown on the remote, the stream and in logs."""
+    http, controller = web
+    bare = f"https://viewer:{PASSWORD}@cdn.example.com:8443/?sig={SIGNATURE}"
+    reply = await http.post("/api/queue", json={"url": bare})
+    assert reply.status_code < 300, reply.text
+    titles = [item.title for item in controller.state().queue]
+    assert titles == ["cdn.example.com"]
+
+
+def test_incognito_set_from_the_start_hides_what_is_watched(fake, library):
+    """The bug this catches: incognito in the configuration was applied only once
+    switched on later, so the log named what played and the history kept it."""
+    from strawberry import Strawberry
+    from strawberry.app.library.files import MediaFolder
+    from strawberry.app.models import Settings
+    from strawberry.app.player.controller import Controller
+    from strawberry.common.logs import is_private, set_private
+
+    try:
+        controller = Controller(
+            lambda: Strawberry(fake.token),
+            MediaFolder(library),
+            settings=Settings(incognito=True),
+        )
+        assert is_private() and controller._book.incognito
+    finally:
+        set_private(False)

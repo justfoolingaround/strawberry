@@ -304,3 +304,31 @@ def test_a_token_has_one_spelling_only(signed):
     ]
     accepted = [t for t in same if auth.valid(t)]
     assert accepted == []
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_new_password_reaches_a_kept_log_only_as_a_path(
+    tmp_path, capsys, monkeypatch, terminal
+):
+    """The bug this catches: a service's or container's output is kept, and the
+    new password was printed into it."""
+    import sys
+
+    from strawberry_webui import cli
+    from strawberry_webui.constants import NEW_PASSWORD_FILE_NAME
+
+    from strawberry.app.settings import load_configuration
+
+    config_file = tmp_path / "strawberry.yaml"
+    config_file.write_text(f"paths:\n  state: {tmp_path / 'state'}\n")
+    configuration, _ = load_configuration(config_file)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
+    cli._show_once("s3cret-new-password", configuration)
+    printed = capsys.readouterr().out
+    kept = tmp_path / "state" / NEW_PASSWORD_FILE_NAME
+    if terminal:
+        assert "s3cret-new-password" in printed and not kept.exists()
+    else:
+        assert "s3cret-new-password" not in printed and str(kept) in printed
+        assert kept.read_text().strip() == "s3cret-new-password"
+        assert stat.S_IMODE(kept.stat().st_mode) == 0o600

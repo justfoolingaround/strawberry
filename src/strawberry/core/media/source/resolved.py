@@ -1,10 +1,8 @@
 """A source whose address has to be looked up first, and looked up again if it fails."""
 
-import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Annotated, ClassVar, override
-from urllib.parse import urlparse
 
 from av.container import InputContainer
 from tenacity import (
@@ -16,8 +14,9 @@ from tenacity import (
 )
 
 from strawberry.common.logs import get_logger
+from strawberry.core.media.source.errors import brief as brief
 from strawberry.core.media.source.pyav_source import PyAVSource
-from strawberry.core.media.source.resolve.constants import HIGHEST, URL
+from strawberry.core.media.source.resolve.constants import HIGHEST
 from strawberry.core.media.source.source import (
     NoSuchStream,
     Opened,
@@ -44,16 +43,6 @@ class Located:
 type Resolver = Callable[[str, int], Located | None]
 """Look a link up for a picture no taller than the number. Nothing found is
 `None`; a lookup that failed raises `NoSuchStream` with the reason."""
-
-
-def brief(text: str) -> str:
-    """`text` with each URL cut to its host: signed media URLs run to a thousand
-    characters and say nothing a person can use."""
-
-    def host(match: re.Match[str]) -> str:
-        return urlparse(match.group()).netloc.join(("<", ">"))
-
-    return URL.sub(host, text)
 
 
 def _worth_resolving_again(failure: BaseException) -> bool:
@@ -106,14 +95,14 @@ class ResolvedSource(Source):
     def _give_up(self, state: RetryCallState) -> Opened:
         failure = state.outcome.exception() if state.outcome else None
         raise SourceUnavailable(
-            f"{self.ATTEMPTS} lookups of {self.query!r} gave streams and none "
-            + f"would open - last error: {failure}"
+            f"{self.ATTEMPTS} lookups of {brief(self.query)!r} gave streams and "
+            + f"none would open - last error: {brief(str(failure))}"
         )
 
     def _acquire_once(self) -> Opened:
         found = self._resolve(self.query, self.max_height)
         if found is None:
-            raise NoSuchStream(f"no stream found for {self.query!r}")
+            raise NoSuchStream(f"no stream found for {brief(self.query)!r}")
         video, audio = found.video, found.audio
 
         try:

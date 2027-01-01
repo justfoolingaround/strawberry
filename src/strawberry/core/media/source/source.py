@@ -1,6 +1,5 @@
 """What to stream, and how to open it again."""
 
-import contextlib
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -11,6 +10,7 @@ from av.container import InputContainer
 
 from strawberry.common.logs import get_logger
 from strawberry.common.models import Frozen
+from strawberry.core.media.accel import SOFTWARE_ONLY, Acceleration
 from strawberry.core.media.codecs.specs import VideoCodec
 from strawberry.core.media.encode.constants import (
     DEFAULT_BITRATE,
@@ -23,6 +23,9 @@ from strawberry.core.media.source.constants import (
     PENDING_WAIT_SECONDS,
     WAIT_TICK_SECONDS,
 )
+from strawberry.core.media.source.errors import NoSuchStream as NoSuchStream
+from strawberry.core.media.source.errors import SourceUnavailable as SourceUnavailable
+from strawberry.core.media.source.errors import brief
 from strawberry.core.media.source.probe import Probe
 from strawberry.core.media.source.pyav_source import BufferLanding, PyAVSource
 from strawberry.core.media.source.types import FrameOverlay, PacketReader, StreamPlan
@@ -30,14 +33,6 @@ from strawberry.core.media.subtitles import LiveCues
 from strawberry.core.media.subtitles.constants import STREAM
 
 logger = get_logger("sources")
-
-
-class SourceUnavailable(RuntimeError):
-    """The source cannot be opened."""
-
-
-class NoSuchStream(SourceUnavailable):
-    """Resolving produced nothing. Retrying will not help."""
 
 
 @dataclass(frozen=True)
@@ -115,6 +110,7 @@ class Source(ABC):
         self._lock: threading.Condition = threading.Condition()
         self._codec: VideoCodec | None = None
         self._profile: str | None = None
+        self._accel: Acceleration = SOFTWARE_ONLY
         self.start_at: Annotated[
             float, "where the next reader starts, in seconds into the media"
         ] = 0.0
@@ -141,6 +137,9 @@ class Source(ABC):
             dict[PyAVSource, int],
             "how many readers each pipeline still has out",
         ] = {}
+        self._acquiring: Annotated[
+            bool, "a reader is opening and building outside the lock"
+        ] = False
 
     @abstractmethod
     def acquire(self) -> Opened:
@@ -236,9 +235,13 @@ class Source(ABC):
         current = self._current
         return current.buffer_bytes() if current is not None else None
 
-    def _reopen(self) -> Opened:
+    def buffer_complete(self) -> bool:
+        """Nothing more will come into the buffer without reading it."""
+        current = self._current
+        return current is None or current.buffer_complete()
+
+    def _reopen(self, last: Opened) -> Opened:
         """Open the source again after it was released."""
-        last = self.opened
         if self._reuse_urls:
             self._reuse_urls = False
             try:
@@ -264,12 +267,21 @@ class Source(ABC):
         *,
         profile: "str | None" = None,
         plan: "StreamPlan | None" = None,
+        accel: Acceleration | None = None,
     ) -> "Source":
-        """Say how to encode."""
+        """Say how to encode, and on what hardware (`None` keeps the last choice)."""
         self._plan = plan
         self._codec = codec
         self._profile = profile
-        logger.debug("configured for {} (profile {}, plan {})", codec, profile, plan)
+        if accel is not None:
+            self._accel = accel
+        logger.debug(
+            "configured for {} (profile {}, plan {}, {})",
+            codec,
+            profile,
+            plan,
+            self._accel,
+        )
         with self._lock:
             made = self._built_with
             if made is not None and made != self._key(codec, profile):
@@ -278,7 +290,7 @@ class Source(ABC):
 
     def _key(self, codec: VideoCodec, profile: str | None) -> tuple[object, ...]:
         """What a built pipeline depends on: if any of it changes, it is rebuilt."""
-        return (codec, profile, self.plan(), self.start_at, self.overlay)
+        return (codec, profile, self.plan(), self.start_at, self.overlay, self._accel)
 
     def reader(self, media: str) -> "tuple[PyAVSource, PacketReader]":
         """The source in use, and the reader for `media`."""
@@ -293,13 +305,53 @@ class Source(ABC):
                 self._pending = None
                 self._current = None
                 self.opened = replace(self.opened, container=None, audio_container=None)
-            if self.opened.container is None:
-                self.opened = self._reopen()
-            if self._current is None:
-                self._current = self._build(self.opened)
-            current = self._current
+            current = self._ensure_current()
             self._holders[current] = self._holders.get(current, 0) + 1
         return current, cast("PacketReader", getattr(current, media))
+
+    def _ensure_current(self) -> PyAVSource:
+        """The pipeline in use, made if there is none: called with the lock held, it
+        opens and builds outside it, and remakes one a seek made stale meanwhile."""
+        while self._current is None:
+            if self._acquiring:
+                _ = self._lock.wait(WAIT_TICK_SECONDS)
+                continue
+            codec = self._codec
+            if codec is None:
+                raise RuntimeError("configure the source before opening it")
+            self._acquiring = True
+            last = self.opened
+            self._lock.release()
+            try:
+                opened, built, key = self._acquire_pipeline(last, codec)
+            finally:
+                _ = self._lock.acquire()
+                self._acquiring = False
+                self._lock.notify_all()
+            if key != self._key(codec, self._profile):
+                logger.info("the source changed while it was opened; opening again")
+                self.opened = replace(opened, container=None, audio_container=None)
+                _close_in_background(built)
+                continue
+            self.opened = opened
+            self._current = built
+        return self._current
+
+    def _acquire_pipeline(
+        self, last: Opened, codec: VideoCodec
+    ) -> tuple[Opened, PyAVSource, tuple[object, ...]]:
+        """Open (unless `last` is still open) and build; what was opened is closed
+        again if the build fails, so the next attempt opens afresh."""
+        opened = last if last.container is not None else self._reopen(last)
+        key = self._key(codec, self._profile)
+        try:
+            built = self._build(opened, codec)
+        except BaseException:
+            with self._lock:
+                self.opened = replace(opened, container=None, audio_container=None)
+            _close_containers(opened)
+            raise
+        return opened, built, key
 
     def release(self, source: object) -> None:
         """Let go of `source`: the next reader acquires afresh."""
@@ -311,8 +363,11 @@ class Source(ABC):
                 self._holders[source] = remaining
             else:
                 _ = self._holders.pop(source, None)
+            failed = source.failure is not None
+            if failed and self._current is source:
+                self._resume_after(source)
             pending = self._pending if self._current is source else None
-            if pending is not None:
+            if pending is not None and not failed:
                 if remaining > 0:
                     return
                 self._pending = None
@@ -320,14 +375,30 @@ class Source(ABC):
                     self._lock.notify_all()
                     return
                 self._lock.notify_all()
-            if self._held and self._current is source:
+            if self._held and self._current is source and not failed:
                 return
             if self._current is source:
                 self._current = None
                 self.opened = replace(self.opened, container=None, audio_container=None)
             if remaining > 0:
                 return
-        threading.Thread(target=source.close, daemon=True, name="source-close").start()
+        _close_in_background(source)
+
+    def _resume_after(self, failed: PyAVSource) -> None:
+        """After a failure part-way, the next reader reopens where the picture got
+        to (a live source rejoins where it is now). Called with the lock held."""
+        position = failed.read_until
+        self._pending = None
+        self._reuse_urls = False
+        if not self.seekable or position is None:
+            logger.warning("the source failed ({}); reopening it", failed.failure)
+            return
+        self.start_at = position
+        logger.warning(
+            "the source failed at {:.1f}s ({}); reopening it there",
+            self.start_at,
+            failed.failure,
+        )
 
     def hold(self) -> None:
         """Keep the pipeline, and what it has buffered, when the readers let go."""
@@ -343,26 +414,20 @@ class Source(ABC):
         """Close what `acquire` opened."""
         with self._lock:
             self._held = False
-            if self._holders:
+            if self._holders or self._acquiring:
                 return
             self._drop_unread()
-            containers = (self.opened.container, self.opened.audio_container)
+            opened = self.opened
             self.opened = replace(self.opened, container=None, audio_container=None)
-        for container in containers:
-            if container is not None:
-                with contextlib.suppress(Exception):
-                    container.close()
+        _close_containers(opened)
 
     def warm(self) -> None:
         """Start decoding before the first reader arrives (the next item of a queue)."""
         with self._lock:
             if self._codec is None:
                 raise RuntimeError("configure the source before warming it")
-            if self.opened.container is None:
-                self.opened = self._reopen()
-            if self._current is None:
-                self._current = self._build(self.opened)
-            self._current.warm()
+            current = self._ensure_current()
+        current.warm()
 
     def _drop_unread(self) -> None:
         """Close a pipeline nobody is reading (warmed, then not used as it was
@@ -372,12 +437,9 @@ class Source(ABC):
             return
         self._current = None
         self.opened = replace(self.opened, container=None, audio_container=None)
-        threading.Thread(target=current.close, daemon=True, name="source-close").start()
+        _close_in_background(current)
 
-    def _build(self, opened: Opened) -> PyAVSource:
-        codec = self._codec
-        if codec is None:
-            raise RuntimeError("configure the source before opening it")
+    def _build(self, opened: Opened, codec: VideoCodec) -> PyAVSource:
         plan = self.plan()
         self._built_with = self._key(codec, self._profile)
         return PyAVSource(
@@ -396,7 +458,23 @@ class Source(ABC):
             buffered=self.seekable,
             overlay=self.overlay,
             subtitle_sinks=self.cues,
+            accel=self._accel,
         )
+
+
+def _close_in_background(pipeline: PyAVSource) -> None:
+    """Close `pipeline` on a thread of its own: closing waits for its workers."""
+    threading.Thread(target=pipeline.close, daemon=True, name="source-close").start()
+
+
+def _close_containers(opened: Opened) -> None:
+    for container in (opened.container, opened.audio_container):
+        if container is None:
+            continue
+        try:
+            container.close()
+        except Exception as exc:
+            logger.debug("closing a container failed: {}", brief(str(exc)))
 
 
 class PlainSource(Source):
@@ -411,9 +489,11 @@ class PlainSource(Source):
         try:
             probe, container = PyAVSource.probe_open(self.url)
         except Exception as exc:
-            raise SourceUnavailable(f"cannot open {self.url!r}: {exc}") from exc
+            raise SourceUnavailable(
+                f"cannot open {brief(self.url)!r}: {brief(str(exc))}"
+            ) from exc
 
         if not probe.video:
             container.close()
-            raise NoSuchStream(f"{self.url!r} has no video stream")
+            raise NoSuchStream(f"{brief(self.url)!r} has no video stream")
         return Opened(probe=probe, video=self.url, audio=None, container=container)
