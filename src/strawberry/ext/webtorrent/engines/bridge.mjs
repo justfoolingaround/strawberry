@@ -169,12 +169,13 @@ const operations = {
     const entry = touch(link)
     if (!entry) throw new Error('the torrent was closed')
     const { file, url } = urlOf(torrent, index)
-    entry.held = true
     if (entry.selected !== index) {
       if (entry.selected !== undefined) torrent.files[entry.selected]?.deselect()
       file.select()
       entry.selected = index
     }
+    // Held only once the selection stands: a request that fails holds nothing.
+    entry.held = true
     // Subtitles are read on demand; a missing one never costs the video.
     const found = []
     for (const number of subtitles) {

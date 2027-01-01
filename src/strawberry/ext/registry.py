@@ -568,6 +568,15 @@ class Extensions:
         found = await source.streams(url, max_height=max_height)
         return found if found is None else await self._served(found)
 
+    async def release(self, url: str) -> None:
+        """The item at `url` is done with; never raises."""
+        try:
+            source = await self._source(url, Capability.STREAMS)
+            if source is not None:
+                await source.release(url)
+        except ExtensionError as exc:
+            logger.warning("could not let go of a link: {}", type(exc).__name__)
+
     async def _served(self, found: Streams) -> Streams:
         """`found` as the player opens it: through the stream proxy when needed."""
         slot = self._slots.get(PROXY_ID)

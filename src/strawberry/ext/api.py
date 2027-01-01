@@ -375,6 +375,11 @@ class SourceExtension(Extension):
         _ = (url, max_height)
         return None
 
+    async def release(self, url: str) -> None:
+        """What `streams` gave for `url` is no longer played: let go of anything
+        kept for it. Called once per item, whether or not it played."""
+        _ = url
+
     def ytdlp_url(self, url: str) -> str | None:
         """Return the address to pass to yt-dlp."""
         _ = url

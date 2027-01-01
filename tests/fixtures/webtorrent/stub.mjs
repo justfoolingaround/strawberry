@@ -1,6 +1,7 @@
 // A stand-in for the webtorrent library: the same few calls the bridge makes, no network.
 // Links are test words: `silent` never gets metadata, `broken` fails, `slow` files are
-// served forever, `huge` has many files, `noisy` prints long lines, `wedge` blocks Node.
+// served forever, `huge` has many files, `noisy` prints long lines, `wedge` blocks Node,
+// `picky` refuses to select its fourth file.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -32,7 +33,10 @@ class Torrent extends EventEmitter {
     this.files = filesFor(link).map((path, i) => ({
       path,
       length: 1000 * (i + 1),
-      select () { console.error(`file ${i} selected`) },
+      select () {
+        if (link.includes('picky') && i === 3) throw new Error('cannot select that file')
+        console.error(`file ${i} selected`)
+      },
       deselect () { console.error(`file ${i} deselected`) },
       get streamURL () {
         return `${PATH}/${hash}/${path.split('/').map(encodeURIComponent).join('/')}`

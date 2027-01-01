@@ -2,12 +2,14 @@
 
 import asyncio
 import concurrent.futures
+from collections.abc import Callable
 
 from strawberry.common.logs import get_logger
 from strawberry.core.media.source import (
     Located,
     NoSuchStream,
     Resolver,
+    Source,
     SourceUnavailable,
     SubtitleFile,
 )
@@ -16,6 +18,23 @@ from strawberry.ext.api import ExtensionError
 from strawberry.ext.registry import Extensions
 
 logger = get_logger("sources")
+
+
+def extension_releaser(extensions: Extensions) -> Callable[[Source, str], None]:
+    """How to tie what an extension keeps for a link to the source playing it:
+    built on the event loop, used from any thread."""
+    loop = asyncio.get_running_loop()
+
+    def tie(source: Source, url: str) -> None:
+        def release() -> None:
+            if loop.is_closed():
+                logger.debug("the event loop is gone: nothing left to let go of")
+                return
+            _ = asyncio.run_coroutine_threadsafe(extensions.release(url), loop)
+
+        source.when_discarded(release)
+
+    return tie
 
 
 def extension_resolver(extensions: Extensions) -> Resolver:

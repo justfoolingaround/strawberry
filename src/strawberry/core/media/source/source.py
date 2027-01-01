@@ -3,6 +3,7 @@
 import threading
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Annotated, cast, override
 
@@ -114,6 +115,9 @@ class Source(ABC):
         self._picture: Annotated[
             bool, "the picture is sent (False for a voice channel's audio)"
         ] = True
+        self._on_discard: Annotated[
+            list[Callable[[], None]], "told once when the item is done with"
+        ] = []
         self.start_at: Annotated[
             float, "where the next reader starts, in seconds into the media"
         ] = 0.0
@@ -424,8 +428,18 @@ class Source(ABC):
         with self._lock:
             self._held = False
 
+    def when_discarded(self, callback: Callable[[], None]) -> None:
+        """Call `callback` once, when the item is done with (see `discard`)."""
+        self._on_discard.append(callback)
+
     def discard(self) -> None:
         """Close what `acquire` opened."""
+        told, self._on_discard = self._on_discard, []
+        for callback in told:
+            try:
+                callback()
+            except Exception:
+                logger.exception("a callback on discarding a source failed")
         with self._lock:
             self._held = False
             if self._holders or self._acquiring:

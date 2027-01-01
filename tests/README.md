@@ -240,6 +240,15 @@ first, then the source was fixed.
   picture came out, so the stall rule fired on a healthy encoder when it did not
   empty that backlog within one check (seen as a flaky test under load). They now
   age from its first answer. (`test_accel.py`)
+- **Torrent holds followed lookups, not playback.** The last two lookups were
+  held, so stopping, skipping, a failed item or one opened ahead and dropped kept
+  its torrent, and one file of a season pack ending could let go of the next. The
+  bridge also marked a torrent held before its file was selected, so a request
+  that failed there, or whose answer was lost or given up on, held it for good.
+  The item's source now lets go when it is done with, a torrent is let go once
+  no file of it is playing, and a failed request lets go of what it may have
+  held. (`test_torrent_extension.py`, `test_torrent_bridge.py`,
+  `test_link_lifetime.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

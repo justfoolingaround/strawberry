@@ -94,6 +94,15 @@ def test_browsing_other_torrents_never_drops_the_one_held_for_playback(bridge):
     ]
 
 
+def test_a_stream_that_fails_selecting_leaves_nothing_held(bridge):
+    """The bug this catches: the torrent was marked held before its file was
+    selected, so a failed selection kept it from being let go for good."""
+    assert not bridge.ask("stream", link="picky", index=3)["ok"]
+    for link in ("B", "C", "D"):
+        assert bridge.ask("inspect", link=link)["ok"]
+    assert "torrent destroyed picky" in lifetime(bridge.events())
+
+
 def test_releasing_a_torrent_nobody_holds_is_harmless(bridge):
     assert bridge.ask("release", link="never-opened")["ok"]
     assert bridge.ask("inspect", link="B")["ok"]

@@ -1,5 +1,6 @@
 """Torrents: listing a torrent's files and playing one while it downloads."""
 
+import asyncio
 from collections import OrderedDict
 from pathlib import PurePosixPath
 from typing import final, override
@@ -47,8 +48,10 @@ class TorrentExtension(SourceExtension):
 
     def __init__(self, engine: TorrentEngine | None = None) -> None:
         self._engine: TorrentEngine | None = engine
-        # torrents held for playback, least recently streamed first
-        self._held: OrderedDict[str, None] = OrderedDict()
+        # torrents held for playback, least recently streamed first, and the
+        # item links (a file each) holding each one
+        self._held: OrderedDict[str, set[str]] = OrderedDict()
+        self._letting_go: set[asyncio.Task[None]] = set()
 
     @override
     def attach(self, host: Host) -> None:
@@ -163,25 +166,57 @@ class TorrentExtension(SourceExtension):
                 timeout=METADATA_SECONDS,
             )
         except EngineError as exc:
+            self._unhold_unrecorded(link.base)
             raise ExtensionError(scrub(str(exc))) from None
-        await self._hold(link.base)
+        except asyncio.CancelledError:
+            self._unhold_unrecorded(link.base)
+            raise
+        await self._hold(link.base, url)
         return Streams(
             video=stream.url,
             title=links.title_of(chosen),
             subtitles=self._subtitle_links(sidecars, dict(stream.subtitles)),
         )
 
-    async def _hold(self, base: str) -> None:
-        """Keep `base` held for playback; release the least recent beyond the limit."""
-        assert self._engine is not None
-        self._held[base] = None
+    async def _hold(self, base: str, url: str) -> None:
+        """Keep `base` held for playback by `url`; past the limit, the least
+        recently streamed is let go (a safety net: playback releases its own)."""
+        self._held.setdefault(base, set()).add(url)
         self._held.move_to_end(base)
         while len(self._held) > KEEP_STREAMED:
             old, _ = self._held.popitem(last=False)
-            try:
-                await self._engine.release(old)
-            except EngineError as exc:
-                logger.warning("could not release a torrent: {}", scrub(str(exc)))
+            await self._release_base(old)
+
+    @override
+    async def release(self, url: str) -> None:
+        """The item at `url` stopped playing (or was never played): its torrent is
+        let go once no other item holds it."""
+        base = links.parse(url).base
+        holders = self._held.get(base)
+        if holders is None:
+            return
+        holders.discard(url)
+        if holders:
+            logger.debug("a torrent stays held for another of its files")
+            return
+        del self._held[base]
+        await self._release_base(base)
+
+    async def _release_base(self, base: str) -> None:
+        assert self._engine is not None
+        try:
+            await self._engine.release(base)
+        except EngineError as exc:
+            logger.warning("could not release a torrent: {}", scrub(str(exc)))
+
+    def _unhold_unrecorded(self, base: str) -> None:
+        """A stream request that failed or was given up on may still have left the
+        torrent held in the bridge: let it go, unless playback holds it anyway."""
+        if base in self._held:
+            return
+        task = asyncio.get_running_loop().create_task(self._release_base(base))
+        self._letting_go.add(task)
+        task.add_done_callback(self._letting_go.discard)
 
     @staticmethod
     def _sidecars(info: TorrentInfo, media: TorrentFile) -> list[TorrentFile]:

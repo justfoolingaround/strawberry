@@ -1,5 +1,7 @@
 """The extension's side of holding torrents, subtitles, selections and error text."""
 
+import asyncio
+
 import pytest
 
 from strawberry.ext.api import ExtensionError
@@ -130,3 +132,64 @@ async def test_a_selection_is_matched_against_the_files_the_torrent_has():
     )
     assert listing is not None
     assert [links.parse(v.url).select for v in listing.videos] == [(0,), (2,)]
+
+
+async def test_an_item_let_go_releases_its_torrent_once_no_other_file_holds_it():
+    """The bug this catches: holds followed the last two requests, not playback,
+    so stopping or skipping held on, and one file's end could drop another's."""
+    engine = FakeEngine(SEASON)
+    extensions = torrents(engine)
+    first, second = links.select_one(MAGNET, 0), links.select_one(MAGNET, 2)
+    for url in (first, second):
+        _ = await extensions.streams(url, max_height=720)
+    await extensions.release(first)
+    assert released(engine) == [], "the other episode of the pack still plays"
+    await extensions.release(second)
+    assert released(engine) == [MAGNET]
+    await extensions.release(second)
+    assert released(engine) == [MAGNET], "let go once"
+
+
+async def _never(*_args, **_kwargs):
+    await asyncio.Event().wait()
+
+
+async def _lost(*_args, **_kwargs):
+    raise EngineError("the answer was lost on the way")
+
+
+async def test_a_stream_request_that_fails_lets_go_of_what_the_bridge_may_hold():
+    """The bridge may have held the torrent before its answer went missing."""
+    engine = FakeEngine(SEASON)
+    engine.stream = _lost
+    extensions = torrents(engine)
+    with pytest.raises(ExtensionError):
+        await extensions.streams(links.select_one(MAGNET, 0), max_height=720)
+    await asyncio.sleep(0.01)
+    assert released(engine) == [MAGNET]
+
+
+async def test_a_stream_request_given_up_on_lets_go_too():
+    engine = FakeEngine(SEASON)
+    engine.stream = _never
+    extensions = torrents(engine)
+    asking = asyncio.create_task(
+        extensions.streams(links.select_one(MAGNET, 0), max_height=720)
+    )
+    await asyncio.sleep(0.05)
+    _ = asking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asking
+    await asyncio.sleep(0.01)
+    assert released(engine) == [MAGNET]
+
+
+async def test_a_failed_request_keeps_a_torrent_that_playback_holds():
+    engine = FakeEngine(SEASON)
+    extensions = torrents(engine)
+    _ = await extensions.streams(links.select_one(MAGNET, 0), max_height=720)
+    engine.stream = _lost
+    with pytest.raises(ExtensionError):
+        await extensions.streams(links.select_one(MAGNET, 2), max_height=720)
+    await asyncio.sleep(0.01)
+    assert released(engine) == []
