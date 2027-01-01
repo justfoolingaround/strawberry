@@ -161,3 +161,60 @@ async def test_a_login_discord_refuses_is_explained():
     error = controller.state().error
     await controller.close()
     assert error is not None and "token" in error and "4004" in error
+
+
+async def test_a_login_discord_refuses_is_not_tried_again(monkeypatch):
+    """The bug this catches: a refused token was sent again every 30 s forever,
+    which cannot help and is the kind of thing that gets an account noticed."""
+    from strawberry.app.player import controller as controller_module
+
+    monkeypatch.setattr(controller_module, "RECONNECT_BACKOFF", (0.01,))
+    attempts: list[int] = []
+
+    @contextlib.asynccontextmanager
+    async def refused():
+        attempts.append(1)
+        raise GatewayClosed(4004)
+        yield
+
+    controller = Controller(refused)
+    await controller.start()
+    await asyncio.sleep(0.5)
+    await controller.close()
+    assert len(attempts) == 1
+
+
+async def test_a_session_that_worked_is_tried_once_more_after_a_refusal(
+    monkeypatch,
+):
+    """A refusal after a working session may be passing (it is what the fake
+    sends on a drop): one more try, then no more if that is refused too."""
+    from strawberry.app.player import controller as controller_module
+
+    monkeypatch.setattr(controller_module, "RECONNECT_BACKOFF", (0.01,))
+    attempts: list[int] = []
+
+    class _Gateway:
+        async def wait(self) -> None:
+            raise GatewayClosed(4004)
+
+    class _Client:
+        gateway = _Gateway()
+
+    @contextlib.asynccontextmanager
+    async def once_then_refused():
+        attempts.append(1)
+        if len(attempts) > 1:
+            raise GatewayClosed(4004)
+        yield _Client()
+
+    controller = Controller(once_then_refused)
+    monkeypatch.setattr(controller._channels, "load", _nothing)
+    await controller.start()
+    await asyncio.sleep(0.5)
+    await controller.close()
+    assert len(attempts) == 2
+
+
+async def _nothing(*_args: object) -> None:
+    return None

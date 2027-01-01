@@ -273,12 +273,14 @@ class Controller:
         """Hold a Discord session open, and open another when it dies."""
         failures = 0
         while not self._closed:
+            connected = refused = False
             try:
                 async with self._factory() as client:
                     self._client = client
                     await self._channels.load(client)
                     self._error = None
                     failures = 0
+                    connected = True
                     self._ready.set()
                     self._publish()
                     await self._after_connect()
@@ -293,12 +295,17 @@ class Controller:
                     reason = CLOSE_CODE_MEANINGS.get(exc.code, str(exc))
                     self._error = f"{reason} (code {exc.code})"
                     logger.critical("{}", self._error)
+                    refused = not connected
             finally:
                 self._ready.clear()
                 self._client = None
                 await self._drop_session()
             self._publish()
             self._notice("error", self._error or "Discord connection lost")
+            if refused:
+                # Asking again cannot help, and repeated refused logins get noticed.
+                logger.critical("not connecting again: fix it and restart")
+                return
             delay = RECONNECT_BACKOFF[min(failures, len(RECONNECT_BACKOFF) - 1)]
             failures += 1
             await asyncio.sleep(delay)
