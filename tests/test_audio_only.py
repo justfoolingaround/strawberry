@@ -126,3 +126,23 @@ def test_without_the_picture_a_separate_video_file_is_not_read(tmp_path):
         assert source._video_buf.bytes_ahead == 0, "the pictures were read"
     finally:
         source.close()
+
+
+def _sound_packets(path) -> int:
+    source = PlainSource(str(path))
+    _ = source.configure(VIDEO_CODECS["H264"], picture=False)
+    held, reader = source.reader("audio")
+    count = sum(1 for _ in reader.iter_timed())
+    source.release(held)
+    source.discard()
+    return count
+
+
+def test_the_sound_is_sent_to_its_last_sample_whatever_its_rate(tmp_path):
+    """The bug this catches: at the end the resampler's last samples were thrown
+    away (and the decoder's never asked for), so a 44.1 kHz file lost its tail."""
+    usual = make_clip(tmp_path / "48k.mp4", seconds=1.0, width=160, height=120)
+    other = make_clip(
+        tmp_path / "44k.mp4", seconds=1.0, width=160, height=120, sample_rate=44_100
+    )
+    assert _sound_packets(other) == _sound_packets(usual)

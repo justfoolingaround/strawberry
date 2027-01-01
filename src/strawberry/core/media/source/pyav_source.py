@@ -1040,17 +1040,33 @@ class PyAVSource:
         return encoded_v
 
     def _flush_audio(self, emitted_a: int) -> int:
+        """At the end, all the sound still inside: the decoder's, then the
+        resampler's, then the encoder's (each holds some back)."""
         assert self.audio_encoder is not None and self.resampler is not None
+        tail: list[AudioFrame] = []
+        if self.audio_decoder is not None:
+            try:
+                tail = list(as_audio_decoder(self.audio_decoder).decode(None))
+            except (EOFError, FFmpegError) as exc:
+                logger.debug("the audio decoder had nothing to flush: {}", exc)
+        resampled: list[AudioFrame] = []
+        for frame in tail:
+            resampled += self.resampler.resample(frame)
         try:
-            _: list[AudioFrame] = self.resampler.resample(None)
-        except Exception as exc:
+            resampled += self.resampler.resample(None)
+        except (EOFError, FFmpegError, ValueError) as exc:
             logger.debug("the resampler had nothing to flush: {}", exc)
+        encoder = as_audio_encoder(self.audio_encoder)
+        for frame in resampled:
+            for encoded in encoder.encode(frame):
+                self._audio_buf.put(self._audio_pts(emitted_a), bytes(encoded))
+                emitted_a += 1
         try:
-            for encoded in as_audio_encoder(self.audio_encoder).encode(None):
+            for encoded in encoder.encode(None):
                 self._audio_buf.put(self._audio_pts(emitted_a), bytes(encoded))
                 emitted_a += 1
         except EOFError:
-            pass
+            logger.debug("the audio encoder was already flushed")
         return emitted_a
 
     def warm(self) -> None:

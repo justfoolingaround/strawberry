@@ -30,6 +30,7 @@ def make_clip(
     codec: str = "libx264",
     audio_codec: str = "aac",
     options: dict[str, str] | None = None,
+    sample_rate: int = SAMPLE_RATE,
 ) -> Path:
     """`options` add to or replace the encoder's (ultrafast, a key frame a second)."""
     container = av.open(str(path), "w")
@@ -39,7 +40,7 @@ def make_clip(
     video.options = {"preset": "ultrafast", "g": str(fps), **(options or {})}
     sound = None
     if audio:
-        sound = container.add_stream(audio_codec, rate=SAMPLE_RATE)
+        sound = container.add_stream(audio_codec, rate=sample_rate)
         sound.layout = "stereo"
 
     gradient = 40 + (np.arange(height, dtype=np.uint16) * 120 // height)
@@ -60,17 +61,17 @@ def make_clip(
     container.mux(video.encode())
 
     if sound is not None:
-        total = int(seconds * SAMPLE_RATE)
+        total = int(seconds * sample_rate)
         step = 1024
         for position in range(0, total, step):
             count = min(step, total - position)
             wave = 9000 * np.sin(
-                2 * np.pi * TONE_HZ * (position + np.arange(count)) / SAMPLE_RATE
+                2 * np.pi * TONE_HZ * (position + np.arange(count)) / sample_rate
             )
             pcm = np.repeat(wave.astype("<i2")[:, None], 2, axis=1)
             frame = av.AudioFrame(format="s16", layout="stereo", samples=count)
             frame.planes[0].update(pcm.tobytes())
-            frame.sample_rate = SAMPLE_RATE
+            frame.sample_rate = sample_rate
             frame.pts = position
             container.mux(sound.encode(frame))
         container.mux(sound.encode())

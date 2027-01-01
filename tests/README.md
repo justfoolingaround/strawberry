@@ -328,6 +328,10 @@ first, then the source was fixed.
   source bigger than any measured conversion took the same global pair. Now an
   item sent whole takes the pair qualified at its size, and an unmeasured
   conversion decodes in software with that size's encoder. (`test_diagnostics.py`)
+- **The end of the sound was thrown away.** At the end the resampler's last
+  samples were dropped and the decoder's never asked for, so a 44.1 kHz file
+  lost its last packet of sound. Now the decoder, the resampler and the encoder
+  are drained in turn. (`test_audio_only.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while
