@@ -243,8 +243,12 @@ class PyAVSource:
         overlay: FrameOverlay | None = None,
         subtitle_sinks: Mapping[int, LiveCues] | None = None,
         accel: Acceleration = SOFTWARE_ONLY,
+        picture: bool = True,
     ) -> None:
         self.accel: Acceleration = accel
+        self.picture: Annotated[
+            bool, "the picture is sent; without it, it is never decoded or kept"
+        ] = picture
         self._overlay: FrameOverlay | None = overlay
         self._subtitle_sinks: Mapping[int, LiveCues] = subtitle_sinks or {}
         self.start_seconds: Annotated[
@@ -349,10 +353,15 @@ class PyAVSource:
             self.codec.name,
             bitrate or 0,
         )
+        if not picture:
+            matches = remux_ok = False
         if matches and same_size and remux_ok and not self.fewer_frames:
             remux_ok = self._snap_start()
 
-        if matches and same_size and remux_ok and not self.fewer_frames:
+        if not picture:
+            self.reencoded = False
+            logger.info("audio only: the picture is not decoded")
+        elif matches and same_size and remux_ok and not self.fewer_frames:
             self.reencoded = False
             if self.codec.nal is not None:
                 name = ANNEXB_FILTER.get(codec_family(in_codec))
@@ -432,6 +441,8 @@ class PyAVSource:
         buffers = _buffers(float(self.out_rate), buffered)
         self._video_buf: FrameBuffer[VideoPayload] = buffers.video
         self._audio_buf: FrameBuffer[bytes] = buffers.audio
+        if not picture:
+            self._video_buf.end()  # nobody reads it: it must not hold the demuxer
         self._thread: threading.Thread = context_thread(self._decode_loop)
 
     @property
@@ -536,9 +547,14 @@ class PyAVSource:
 
     def _decode_and_encode(self) -> None:
         want_audio = self.audio_encoder is not None and self.resampler is not None
-        streams: list[VideoStream | AudioStream | SubtitleStream] = [self.video_stream]
+        streams: list[VideoStream | AudioStream | SubtitleStream] = []
+        if self.picture:
+            streams.append(self.video_stream)
         if want_audio and self.audio_container is None and self.audio_stream:
             streams.append(self.audio_stream)
+        if not streams:
+            logger.info("nothing to read here: the audio has its own source")
+            return
         streams.extend(
             s
             for s in self.container.streams.subtitles
@@ -1054,11 +1070,18 @@ class PyAVSource:
     def buffered_until(self) -> float | None:
         """How far into the media what is made reaches (the earlier of the
         streams), for showing how much is ready."""
-        ends = [self._video_buf.buffered_until]
-        if self.audio_encoder is not None:
-            ends.append(self._audio_buf.buffered_until)
+        ends = [b.buffered_until for b in self._sent_buffers()]
         known = [e for e in ends if e is not None]
         return min(known) if known else None
+
+    def _sent_buffers(self) -> list[FrameBuffer[VideoPayload] | FrameBuffer[bytes]]:
+        """The buffers someone reads: the picture's only if it is sent."""
+        buffers: list[FrameBuffer[VideoPayload] | FrameBuffer[bytes]] = []
+        if self.picture:
+            buffers.append(self._video_buf)
+        if self.audio_encoder is not None:
+            buffers.append(self._audio_buf)
+        return buffers
 
     def drops(self) -> tuple[int, int]:
         """Video frames and audio packets thrown away because the sender was
@@ -1068,11 +1091,7 @@ class PyAVSource:
     def buffer_bytes(self) -> tuple[int, float]:
         """What is made and waiting (picture and sound), in bytes, and the
         rate it is being made at, in bytes per second."""
-        buffers: list[FrameBuffer[VideoPayload] | FrameBuffer[bytes]] = [
-            self._video_buf
-        ]
-        if self.audio_encoder is not None:
-            buffers.append(self._audio_buf)
+        buffers = self._sent_buffers()
         return (
             sum(b.bytes_ahead for b in buffers),
             sum(b.fill_rate() for b in buffers),
@@ -1081,12 +1100,7 @@ class PyAVSource:
     def buffer_complete(self) -> bool:
         """Nothing more will be made until what is buffered is read: it reached
         the end, failed, or filled a buffer (which holds up the demuxer)."""
-        buffers: list[FrameBuffer[VideoPayload] | FrameBuffer[bytes]] = [
-            self._video_buf
-        ]
-        if self.audio_encoder is not None:
-            buffers.append(self._audio_buf)
-        return any(b.complete for b in buffers)
+        return any(b.complete for b in self._sent_buffers())
 
     def close(self) -> None:
         """Stop decoding, then release PyAV, in that order; only once, and never

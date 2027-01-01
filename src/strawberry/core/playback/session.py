@@ -34,6 +34,10 @@ from strawberry.core.transport.state import ConnectionSnapshot
 logger = get_logger("streamer")
 
 
+class NothingToSend(ValueError):
+    """A playback would have no track: nothing could ever end it."""
+
+
 class PlaybackStats(NamedTuple):
     slips: int
     dropped_video: int
@@ -260,6 +264,8 @@ def _start(
     with_audio = source.has_audio if audio is None else audio
     switch = SourceSwitch(source, lambda: controls.running <= 1)
     parties = (1 if video_fps is not None else 0) + (1 if with_audio else 0)
+    if parties == 0:
+        raise NothingToSend("the source has no sound, and no picture is sent")
     gate = MediaGate(parties, on_release=timeline.begin_run)
     controls.on_restart(gate.restart)
     controls.on_stop(lambda: gate.restart(STOPPED_EPOCH))

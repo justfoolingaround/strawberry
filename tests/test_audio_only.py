@@ -1,0 +1,128 @@
+"""Audio only: the sound of a video, with its picture never made.
+
+The audio mode used to build the whole picture pipeline and never read it. Once
+the unread pictures filled their buffer, the one thread reading the file waited
+for room that never came, and the sound stopped for good partway through.
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import cast
+
+import pytest
+
+from strawberry.core.media.codecs.specs import VIDEO_CODECS
+from strawberry.core.media.source import PlainSource
+from strawberry.core.media.source import pyav_source as pyav_module
+from strawberry.core.media.source.types import MediaSource
+from strawberry.core.playback import session as session_module
+from strawberry.core.playback.session import NothingToSend
+
+from .support.media import make_clip
+from .support.webui import join, until
+
+SMALL_READ_AHEAD = 0.3
+"""Seconds read ahead, so that unread pictures would fill their buffer at once."""
+
+
+@pytest.fixture
+def small_buffers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pyav_module, "READ_AHEAD_SECONDS", SMALL_READ_AHEAD)
+
+
+def test_without_the_picture_the_whole_sound_is_read_and_no_picture_made(
+    tmp_path, small_buffers
+):
+    clip = make_clip(tmp_path / "v.mp4", seconds=4.0)
+    source = PlainSource(str(clip))
+    _ = source.configure(VIDEO_CODECS["H264"], picture=False)
+    current, reader = source.reader("audio")
+    packets: list[object] = []
+    done = threading.Event()
+
+    def read() -> None:
+        packets.extend(reader.iter_timed())
+        done.set()
+
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        assert done.wait(20), f"the sound stopped after {len(packets)} packets"
+        assert len(packets) >= 3.5 / 0.02
+        assert current.video_encoder is None, "a picture was being made"
+        assert current.buffer_bytes()[0] == 0, "what was read is all there was"
+    finally:
+        source.release(current)
+        source.discard()
+
+
+async def test_the_audio_mode_plays_a_video_to_its_end(web, fake, small_buffers):
+    http, controller = web
+    await http.post("/api/settings", json={"mode": "audio"})
+    await join(http, fake)
+    await http.post("/api/queue", json={"file": "long.mp4"})
+    await until(lambda: controller.state().status == "playing", "playing")
+    await until(
+        lambda: controller.state().current is None, "the end of the item", timeout=30
+    )
+    assert controller.state().error is None
+
+
+class _Silent:
+    has_audio = False
+
+
+class _Conn:
+    def bind_clock(self, clock: object) -> None:
+        pass
+
+
+def test_a_playback_with_nothing_to_send_is_refused():
+    """A video without sound in a voice channel started no track, and then
+    waited for one to end."""
+    with pytest.raises(NothingToSend):
+        _ = session_module._start(
+            cast("session_module.SendConnection", _Conn()),
+            cast("MediaSource", _Silent()),
+            video_fps=None,
+            pause_event=None,
+        )
+
+
+async def test_a_video_without_sound_in_the_audio_mode_fails_and_the_queue_goes_on(
+    web, fake, library, logs
+):
+    http, controller = web
+    _ = make_clip(library / "mute.mp4", seconds=2.0, audio=False)
+    await http.post("/api/settings", json={"mode": "audio"})
+    await join(http, fake)
+    await http.post("/api/queue", json={"file": "mute.mp4"})
+    await http.post("/api/queue", json={"file": "first.mp4"})
+    await until(
+        lambda: (
+            controller.state().current is not None
+            and controller.state().current.title == "first"
+        ),
+        "the next item",
+        timeout=30,
+    )
+    failed = [e.message for e in logs.records if "playback failed" in e.message]
+    assert any("mute" in m and "no sound" in m for m in failed), failed
+
+
+def test_without_the_picture_a_separate_video_file_is_not_read(tmp_path):
+    """Sound in a second file (as a site serves it): the file of pictures was read
+    through anyway, fetching a whole video for nothing."""
+    from strawberry.core.media.source.pyav_source import PyAVSource
+
+    pictures = make_clip(tmp_path / "v.mp4", seconds=3.0, audio=False)
+    sound = make_clip(tmp_path / "a.mp4", seconds=3.0)
+    source = PyAVSource(
+        str(pictures), audio_source=str(sound), buffered=True, picture=False
+    )
+    try:
+        packets = list(source.audio.iter_timed())
+        assert len(packets) >= 2.5 / 0.02
+        assert source._video_buf.bytes_ahead == 0, "the pictures were read"
+    finally:
+        source.close()

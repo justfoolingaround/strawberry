@@ -205,6 +205,19 @@ first, then the source was fixed.
   the slate, or filled its buffer at a low bitrate. A buffer now says when it is
   complete, and the screen comes down; it is not put up for one either.
   (`test_buffer.py`, `test_webui_stall.py`, `test_stall.py`)
+- **A refused token was sent again forever.** A fatal close (a rejected token,
+  refused intents) was retried every 30 s for as long as the remote ran, which
+  cannot help and is the kind of repeated failed login that gets noticed. A
+  connection that was never ready now stops at the first refusal; one that
+  worked gets one more try. (`test_webui_unit.py`)
+- **The audio mode stopped partway through a video.** It built the whole
+  picture pipeline and never read it; once the unread pictures filled their
+  buffer, the one thread reading the file waited for good and the sound stopped.
+  The picture is now never decoded in that mode (a second file of pictures is
+  not even read). A video without sound started a playback with no track at all,
+  which nothing could end; it is refused, and the queue goes on. Files of sound
+  alone are no longer offered from torrents, since they cannot be opened.
+  (`test_audio_only.py`, `test_torrent.py`)
 
 ### Open issues found while testing
 

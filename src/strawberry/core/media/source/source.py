@@ -111,6 +111,9 @@ class Source(ABC):
         self._codec: VideoCodec | None = None
         self._profile: str | None = None
         self._accel: Acceleration = SOFTWARE_ONLY
+        self._picture: Annotated[
+            bool, "the picture is sent (False for a voice channel's audio)"
+        ] = True
         self.start_at: Annotated[
             float, "where the next reader starts, in seconds into the media"
         ] = 0.0
@@ -268,11 +271,14 @@ class Source(ABC):
         profile: "str | None" = None,
         plan: "StreamPlan | None" = None,
         accel: Acceleration | None = None,
+        picture: bool = True,
     ) -> "Source":
-        """Say how to encode, and on what hardware (`None` keeps the last choice)."""
+        """Say how to encode, and on what hardware (`None` keeps the last choice);
+        without `picture`, only the sound is read."""
         self._plan = plan
         self._codec = codec
         self._profile = profile
+        self._picture = picture
         if accel is not None:
             self._accel = accel
         logger.debug(
@@ -290,7 +296,15 @@ class Source(ABC):
 
     def _key(self, codec: VideoCodec, profile: str | None) -> tuple[object, ...]:
         """What a built pipeline depends on: if any of it changes, it is rebuilt."""
-        return (codec, profile, self.plan(), self.start_at, self.overlay, self._accel)
+        return (
+            codec,
+            profile,
+            self.plan(),
+            self.start_at,
+            self.overlay,
+            self._accel,
+            self._picture,
+        )
 
     def reader(self, media: str) -> "tuple[PyAVSource, PacketReader]":
         """The source in use, and the reader for `media`."""
@@ -459,6 +473,7 @@ class Source(ABC):
             overlay=self.overlay,
             subtitle_sinks=self.cues,
             accel=self._accel,
+            picture=self._picture,
         )
 
 

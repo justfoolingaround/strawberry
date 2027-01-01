@@ -64,12 +64,18 @@ def test_a_torrent_file_link_carries_its_selection_in_the_fragment():
     assert (parsed.base, parsed.select) == (url, (2,))
 
 
-def test_only_audio_and_video_files_are_media():
+def test_only_video_files_are_media():
+    """A file of sound alone was offered and then failed to open: it has no
+    picture, and every source needs one."""
+
     def file(path):
         return TorrentFile(index=0, path=path, size=1)
 
-    assert all(links.is_media(file(p)) for p in ["a/b.MKV", "x.mp3", "y.webm"])
-    assert not any(links.is_media(file(p)) for p in ["a.srt", "b.jpg", "c.nfo", "d"])
+    assert all(links.is_media(file(p)) for p in ["a/b.MKV", "y.webm", "z.ts"])
+    assert not any(
+        links.is_media(file(p))
+        for p in ["a.srt", "b.jpg", "c.nfo", "d", "x.mp3", "s.flac", "t.opus"]
+    )
     assert links.title_of(file("Show/S01E02 - Pilot.mkv")) == "Pilot · S1 E2"
 
 

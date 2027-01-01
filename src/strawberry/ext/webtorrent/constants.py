@@ -25,17 +25,10 @@ MEDIA_SUFFIXES: Final = frozenset(
         ".wmv",
         ".flv",
         ".ogv",
-        ".mp3",
-        ".flac",
-        ".m4a",
-        ".ogg",
-        ".opus",
-        ".wav",
-        ".aac",
-        ".wma",
     }
 )
-"""File extensions offered for playback."""
+"""File extensions offered for playback: video only, since a source needs a picture
+(a file of sound alone cannot be opened, so it is not offered)."""
 
 SELECT: Final = "so"
 """BEP 53 file selection parameter."""

@@ -200,7 +200,7 @@ class VoiceSession:
         media.rtx_enabled = rtx
         async with contextlib.AsyncExitStack() as stack:
             _ = stack.push_async_callback(media.close)
-            _ = src.configure(media.video_codec)
+            _ = src.configure(media.video_codec, picture=False)
             async with stream_voice_audio(
                 media, src, pause_event=pause_event, repeat=repeat
             ) as pb:
