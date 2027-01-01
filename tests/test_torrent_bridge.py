@@ -142,7 +142,9 @@ def test_a_torrent_still_being_read_is_kept_after_release_until_reading_stops(br
     ], "slowA outlived three inspections while read, then became the newest idle"
 
 
-def test_playing_another_file_of_the_torrent_drops_the_previous_selection(bridge):
+def test_every_file_asked_for_stays_selected_until_the_torrent_is_let_go(bridge):
+    """The bug this catches: opening the next episode of a pack ahead deselected
+    the one still playing, which then stopped downloading."""
     first = bridge.ask("stream", link="A", index=0, subtitles=[1, 9])
     assert first["ok"] and [s["index"] for s in first["subtitles"]] == [1], (
         "a missing subtitle is left out and the video is still served"
@@ -154,8 +156,8 @@ def test_playing_another_file_of_the_torrent_drops_the_previous_selection(bridge
     assert events == [
         "file 0 selected",
         "subtitle file missing",
-        "file 0 deselected",
         "file 3 selected",
+        "file 0 deselected",
         "file 3 deselected",
     ], "subtitles are never selected; they are read on demand"
 

@@ -8,10 +8,14 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from strawberry.app.models import Item, Settings
 from strawberry.app.player.prefetch import Prefetch
 from strawberry.app.queue.playlist import Entry
 from strawberry.core.media.accel import SOFTWARE_ONLY
+from strawberry.core.media.source import SourceUnavailable
+from strawberry.core.media.source.resolved import ResolvedSource
 from strawberry.ext.api import SourceExtension, Streams
 from strawberry.ext.registry import Extensions
 
@@ -59,4 +63,44 @@ async def test_a_link_opened_ahead_and_not_wanted_is_let_go(tmp_path):
     ahead.start(entry, None, Settings())
     await until(lambda: ahead.ready(entry.item.id), "the item opened ahead")
     ahead.drop()
+    await until(lambda: served.released == [URL], "the link let go")
+
+
+async def test_a_link_that_will_not_open_is_let_go(tmp_path, monkeypatch):
+    """The bug this catches: the extension held the torrent as soon as it gave
+    the address; when the file there would not open no source ever existed to
+    let it go."""
+    monkeypatch.setattr(ResolvedSource, "RETRY_SECONDS", 0.01)
+    served, ahead, entry = _setup(tmp_path)
+    broken = tmp_path / "not-media.mp4"
+    broken.write_text("this is no video")
+    served.clip = str(broken)
+    with pytest.raises(SourceUnavailable):
+        _ = await ahead.take(entry)
+    await until(lambda: served.released == [URL], "the link let go")
+
+
+async def test_the_same_link_queued_twice_is_let_go_when_both_are_done(tmp_path):
+    """The bug this catches: the item playing and the same link opened ahead
+    shared one hold, so the first to finish let go of the other's."""
+    served, ahead, entry = _setup(tmp_path)
+    again = entry.model_copy(
+        update={"item": entry.item.model_copy(update={"id": "q2"})}
+    )
+    first = await ahead.take(entry)
+    second = await ahead.take(again)
+    first.discard()
+    await asyncio.sleep(0.1)
+    assert served.released == [], "the second still plays it"
+    second.discard()
+    await until(lambda: served.released == [URL], "let go once both are done")
+
+
+async def test_a_link_opened_ahead_that_will_not_open_is_let_go(tmp_path, monkeypatch):
+    monkeypatch.setattr(ResolvedSource, "RETRY_SECONDS", 0.01)
+    served, ahead, entry = _setup(tmp_path)
+    broken = tmp_path / "not-media.mp4"
+    broken.write_text("this is no video")
+    served.clip = str(broken)
+    ahead.start(entry, None, Settings())
     await until(lambda: served.released == [URL], "the link let go")

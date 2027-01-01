@@ -2,7 +2,9 @@
 
 import asyncio
 import concurrent.futures
-from collections.abc import Callable
+import threading
+from collections import Counter
+from typing import final
 
 from strawberry.common.logs import get_logger
 from strawberry.core.media.source import (
@@ -20,21 +22,53 @@ from strawberry.ext.registry import Extensions
 logger = get_logger("sources")
 
 
-def extension_releaser(extensions: Extensions) -> Callable[[Source, str], None]:
-    """How to tie what an extension keeps for a link to the source playing it:
-    built on the event loop, used from any thread."""
-    loop = asyncio.get_running_loop()
+@final
+class LinkHolds:
+    """What extensions keep for a link (a torrent, say) lasts while any source
+    plays it: the same link queued twice is let go when both are done with."""
 
-    def tie(source: Source, url: str) -> None:
-        def release() -> None:
-            if loop.is_closed():
-                logger.debug("the event loop is gone: nothing left to let go of")
+    def __init__(self, extensions: Extensions) -> None:
+        self._extensions = extensions
+        self._playing: Counter[str] = Counter()
+        self._lock = threading.Lock()
+
+    def tie(self, source: Source, url: str) -> None:
+        """`source` plays `url`: let go of it when the last such source is discarded.
+        Called on the event loop; the discard may come from any thread."""
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            self._playing[url] += 1
+
+        def discarded() -> None:
+            with self._lock:
+                self._playing[url] -= 1
+                if self._playing[url] > 0:
+                    return
+                del self._playing[url]
+            self._release(url, loop)
+
+        source.when_discarded(discarded)
+
+    def failed(self, url: str) -> None:
+        """Opening `url` failed after it was looked up: let go of what that kept,
+        unless another source still plays it. Called on the event loop."""
+        with self._lock:
+            if self._playing[url] > 0:
                 return
-            _ = asyncio.run_coroutine_threadsafe(extensions.release(url), loop)
+            del self._playing[url]
+        self._release(url, asyncio.get_running_loop())
 
-        source.when_discarded(release)
+    def _release(self, url: str, loop: asyncio.AbstractEventLoop) -> None:
+        if loop.is_closed():
+            logger.debug("the event loop is gone: nothing left to let go of")
+            return
+        done = asyncio.run_coroutine_threadsafe(self._extensions.release(url), loop)
+        done.add_done_callback(_report_release)
 
-    return tie
+
+def _report_release(done: "concurrent.futures.Future[None]") -> None:
+    if not done.cancelled() and done.exception() is not None:
+        logger.warning("letting go of a link failed: {!r}", done.exception())
 
 
 def extension_resolver(extensions: Extensions) -> Resolver:

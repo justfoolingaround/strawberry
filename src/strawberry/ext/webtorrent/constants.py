@@ -86,8 +86,8 @@ SAFE_DIAGNOSTIC: Final = re.compile(r"[a-zA-Z ]+")
 SUBTITLE_LIMIT: Final = 16
 """Subtitle files of one torrent file that are given an address."""
 
-KEEP_STREAMED: Final = 2
-"""Torrents held for playback at once: the one playing and the one opened ahead."""
+KEEP_STREAMED: Final = 4
+"""Torrents held at most (playback lets go of its own; past this, something did not)."""
 
 SELECTION_LIMIT: Final = 10_000
 """Most file numbers one `so=` selection may name; the rest are ignored."""

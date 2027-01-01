@@ -289,6 +289,15 @@ first, then the source was fixed.
   picture buffer where it had got to, so it always started over. Recovery now
   has to get past where the last runs failed, and the sound alone reopens where
   it was. (`test_playback.py`, `test_source_lifecycle.py`)
+- **Torrent holds still leaked or dropped one in use.** A file that would not
+  open after its torrent was held left no source to let it go; the same link
+  queued twice shared one hold; a third torrent let go of one still playing; the
+  release after a cancelled request could land after a newer request's hold;
+  and opening the next episode ahead deselected the one playing in the bridge.
+  Holds now count sources per link, a failed open lets go, requests for one
+  torrent take turns, the limit is only a logged safety net, and every file
+  asked for stays selected until the torrent is let go. (`test_link_lifetime.py`,
+  `test_torrent_extension.py`, `test_torrent_bridge.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

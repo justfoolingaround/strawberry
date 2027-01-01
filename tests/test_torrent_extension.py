@@ -8,6 +8,7 @@ from strawberry.ext.api import ExtensionError
 from strawberry.ext.webtorrent import links
 from strawberry.ext.webtorrent.engines import EngineError
 
+from .support.webui import until
 from .test_torrent import MAGNET, SEASON, SUBBED, FakeEngine, torrents
 
 OTHER = "magnet:?xt=urn:btih:" + "b" * 40
@@ -18,14 +19,27 @@ def released(engine: FakeEngine) -> list[str]:
     return [asked[1] for asked in engine.asked if asked[0] == "release"]
 
 
-async def test_the_torrent_playing_and_the_one_opened_ahead_stay_held():
+async def test_held_torrents_are_let_go_by_playback_not_by_newer_ones():
+    """The bug this catches: only the last two streamed were held, so a third
+    (a late open, say) let go of one still playing."""
     engine = FakeEngine(SEASON)
     extensions = torrents(engine)
-    for url in (MAGNET, OTHER, links.select_one(MAGNET, 2)):
+    for url in (MAGNET, OTHER, THIRD, links.select_one(MAGNET, 2)):
         _ = await extensions.streams(links.select_one(url, 0), max_height=720)
-    assert released(engine) == [], "two torrents, however often played"
-    _ = await extensions.streams(links.select_one(THIRD, 0), max_height=720)
-    assert released(engine) == [OTHER], "the least recently played goes, not MAGNET"
+    assert released(engine) == [], "three torrents playing or opened, all held"
+
+
+async def test_past_the_safety_limit_the_least_recent_is_let_go(logs):
+    """Playback lets go of its own; more held than that means a leak."""
+    from strawberry.ext.webtorrent.constants import KEEP_STREAMED
+
+    engine = FakeEngine(SEASON)
+    extensions = torrents(engine)
+    many = [f"magnet:?xt=urn:btih:{str(n) * 40}" for n in range(KEEP_STREAMED + 1)]
+    for url in many:
+        _ = await extensions.streams(links.select_one(url, 0), max_height=720)
+    assert released(engine) == [many[0]]
+    assert any("letting one go" in e.message for e in logs.at("WARNING"))
 
 
 async def test_a_failed_release_is_logged_and_playback_goes_on(logs):
@@ -36,8 +50,9 @@ async def test_a_failed_release_is_logged_and_playback_goes_on(logs):
 
     engine.release = refuse
     extensions = torrents(engine)
-    for url in (MAGNET, OTHER, THIRD):
-        streams = await extensions.streams(links.select_one(url, 0), max_height=720)
+    url = links.select_one(MAGNET, 0)
+    streams = await extensions.streams(url, max_height=720)
+    await extensions.release(url)
     assert streams is not None and streams.video == "http://127.0.0.1:1/0"
     assert any("could not release" in e.message for e in logs.at("WARNING"))
 
@@ -150,10 +165,6 @@ async def test_an_item_let_go_releases_its_torrent_once_no_other_file_holds_it()
     assert released(engine) == [MAGNET], "let go once"
 
 
-async def _never(*_args, **_kwargs):
-    await asyncio.Event().wait()
-
-
 async def _lost(*_args, **_kwargs):
     raise EngineError("the answer was lost on the way")
 
@@ -165,23 +176,27 @@ async def test_a_stream_request_that_fails_lets_go_of_what_the_bridge_may_hold()
     extensions = torrents(engine)
     with pytest.raises(ExtensionError):
         await extensions.streams(links.select_one(MAGNET, 0), max_height=720)
-    await asyncio.sleep(0.01)
-    assert released(engine) == [MAGNET]
+    await until(lambda: released(engine) == [MAGNET], "the torrent let go")
 
 
 async def test_a_stream_request_given_up_on_lets_go_too():
     engine = FakeEngine(SEASON)
-    engine.stream = _never
+    entered = asyncio.Event()
+
+    async def never(*_args, **_kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    engine.stream = never
     extensions = torrents(engine)
     asking = asyncio.create_task(
         extensions.streams(links.select_one(MAGNET, 0), max_height=720)
     )
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(entered.wait(), 5)
     _ = asking.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asking
-    await asyncio.sleep(0.01)
-    assert released(engine) == [MAGNET]
+    await until(lambda: released(engine) == [MAGNET], "the torrent let go")
 
 
 async def test_a_failed_request_keeps_a_torrent_that_playback_holds():
@@ -193,3 +208,29 @@ async def test_a_failed_request_keeps_a_torrent_that_playback_holds():
         await extensions.streams(links.select_one(MAGNET, 2), max_height=720)
     await asyncio.sleep(0.01)
     assert released(engine) == []
+
+
+async def test_a_request_given_up_on_never_undoes_a_newer_hold():
+    """The bug this catches: the release after a cancelled request ran unordered
+    with the next request for the same torrent, and could land after it."""
+    engine = FakeEngine(SEASON)
+    real_stream = engine.stream
+    calls = [0]
+
+    async def first_never_answers(*args, **kwargs):
+        calls[0] += 1
+        if calls[0] == 1:
+            await asyncio.Event().wait()
+        return await real_stream(*args, **kwargs)
+
+    engine.stream = first_never_answers
+    extensions = torrents(engine)
+    url = links.select_one(MAGNET, 0)
+    given_up = asyncio.create_task(extensions.streams(url, max_height=720))
+    await until(lambda: calls[0] == 1, "the first request to be waiting")
+    newer = asyncio.create_task(extensions.streams(url, max_height=720))
+    await asyncio.sleep(0)
+    _ = given_up.cancel()
+    assert await newer is not None
+    await asyncio.sleep(0.05)
+    assert released(engine) == [], "the newer request holds it"

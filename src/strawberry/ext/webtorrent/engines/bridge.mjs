@@ -87,7 +87,7 @@ function open (link, timeoutMs) {
     torrent.once('ready', () => {
       if (torrent.destroyed) return
       clearTimeout(timer)
-      ready.set(link, { torrent, held: false, selected: undefined })
+      ready.set(link, { torrent, held: false, selected: new Set() })
       retire()
       resolve(torrent)
     })
@@ -169,10 +169,11 @@ const operations = {
     const entry = touch(link)
     if (!entry) throw new Error('the torrent was closed')
     const { file, url } = urlOf(torrent, index)
-    if (entry.selected !== index) {
-      if (entry.selected !== undefined) torrent.files[entry.selected]?.deselect()
+    // Every file asked for stays selected until the torrent is let go: the next
+    // episode opened ahead must not stop the one playing from downloading.
+    if (!entry.selected.has(index)) {
       file.select()
-      entry.selected = index
+      entry.selected.add(index)
     }
     // Held only once the selection stands: a request that fails holds nothing.
     entry.held = true
@@ -191,8 +192,8 @@ const operations = {
     const entry = touch(link)
     if (entry) {
       entry.held = false
-      if (entry.selected !== undefined) entry.torrent.files[entry.selected]?.deselect()
-      entry.selected = undefined
+      for (const index of entry.selected) entry.torrent.files[index]?.deselect()
+      entry.selected.clear()
       retire()
     }
     return {}

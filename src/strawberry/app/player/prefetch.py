@@ -8,7 +8,7 @@ from typing import Annotated, final
 from strawberry.app.models import Settings
 from strawberry.app.player.stage import Stage
 from strawberry.app.queue.playlist import Entry
-from strawberry.app.sources import extension_releaser, extension_resolver
+from strawberry.app.sources import LinkHolds, extension_resolver
 from strawberry.common.logs import context, get_logger, hidden
 from strawberry.core.facade import open_source
 from strawberry.core.media.accel import Acceleration
@@ -29,6 +29,7 @@ class Prefetch:
         self._max_height = max_height
         self._extensions = extensions
         self._accel = accel
+        self._holds = LinkHolds(extensions)
         self._ahead: Annotated[
             tuple[str, asyncio.Task[Source]] | None,
             "the item being opened ahead of its turn: (item id, task)",
@@ -42,19 +43,28 @@ class Prefetch:
             if item_id == entry.item.id:
                 return await task
             discard_when_done(task)
-        source = await asyncio.to_thread(
-            open_source,
-            entry.target,
-            resolver=self._resolver(entry),
-            max_height=self._max_height(),
-        )
+        try:
+            source = await asyncio.to_thread(
+                open_source,
+                entry.target,
+                resolver=self._resolver(entry),
+                max_height=self._max_height(),
+            )
+        except Exception:
+            self._failed(entry)
+            raise
         self._tie(entry, source)
         return source
 
     def _tie(self, entry: Entry, source: Source) -> None:
         """What the extension keeps for the item's link lasts as long as its source."""
         if entry.resolve:
-            extension_releaser(self._extensions)(source, entry.target)
+            self._holds.tie(source, entry.target)
+
+    def _failed(self, entry: Entry) -> None:
+        """The link was looked up (a torrent held, say) but would not open."""
+        if entry.resolve:
+            self._holds.failed(entry.target)
 
     def _resolver(self, entry: Entry) -> Resolver | None:
         """How to look the item's link up, if it is a link to look up. Built on
@@ -98,7 +108,9 @@ class Prefetch:
         self._ahead = (next_entry.item.id, opening)
 
     def _tie_opened(self, entry: Entry, done: "asyncio.Future[Source]") -> None:
-        if not done.cancelled() and done.exception() is None:
+        if done.cancelled() or done.exception() is not None:
+            self._failed(entry)
+        else:
             self._tie(entry, done.result())
 
     def _open(

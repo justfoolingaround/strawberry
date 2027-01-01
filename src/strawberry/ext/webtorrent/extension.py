@@ -52,6 +52,8 @@ class TorrentExtension(SourceExtension):
         # item links (a file each) holding each one
         self._held: OrderedDict[str, set[str]] = OrderedDict()
         self._letting_go: set[asyncio.Task[None]] = set()
+        # one request at a time per torrent: a late release never undoes a newer hold
+        self._turns: dict[str, asyncio.Lock] = {}
 
     @override
     def attach(self, host: Host) -> None:
@@ -158,33 +160,39 @@ class TorrentExtension(SourceExtension):
         if link.select is None and len(media) > 1:
             logger.info("torrent has {} media files; playing the largest", len(media))
         sidecars = self._sidecars(info, chosen)
-        try:
-            stream = await self._engine.stream(
-                link.base,
-                chosen.index,
-                subtitles=tuple(f.index for f in sidecars),
-                timeout=METADATA_SECONDS,
-            )
-        except EngineError as exc:
-            self._unhold_unrecorded(link.base)
-            raise ExtensionError(scrub(str(exc))) from None
-        except asyncio.CancelledError:
-            self._unhold_unrecorded(link.base)
-            raise
-        await self._hold(link.base, url)
+        async with self._turn(link.base):
+            try:
+                stream = await self._engine.stream(
+                    link.base,
+                    chosen.index,
+                    subtitles=tuple(f.index for f in sidecars),
+                    timeout=METADATA_SECONDS,
+                )
+            except EngineError as exc:
+                self._unhold_unrecorded(link.base)
+                raise ExtensionError(scrub(str(exc))) from None
+            except asyncio.CancelledError:
+                self._unhold_unrecorded(link.base)
+                raise
+            self._held.setdefault(link.base, set()).add(url)
+            self._held.move_to_end(link.base)
+        await self._keep_within_limit()
         return Streams(
             video=stream.url,
             title=links.title_of(chosen),
             subtitles=self._subtitle_links(sidecars, dict(stream.subtitles)),
         )
 
-    async def _hold(self, base: str, url: str) -> None:
-        """Keep `base` held for playback by `url`; past the limit, the least
-        recently streamed is let go (a safety net: playback releases its own)."""
-        self._held.setdefault(base, set()).add(url)
-        self._held.move_to_end(base)
+    def _turn(self, base: str) -> asyncio.Lock:
+        return self._turns.setdefault(base, asyncio.Lock())
+
+    async def _keep_within_limit(self) -> None:
+        """A safety net: playback lets go of what it holds, so more than the limit
+        held means something did not; the least recently streamed goes."""
         while len(self._held) > KEEP_STREAMED:
-            old, _ = self._held.popitem(last=False)
+            old, _ = next(iter(self._held.items()))
+            logger.warning("more torrents held than ever play at once; letting one go")
+            del self._held[old]
             await self._release_base(old)
 
     @override
@@ -203,11 +211,16 @@ class TorrentExtension(SourceExtension):
         await self._release_base(base)
 
     async def _release_base(self, base: str) -> None:
+        """Let the bridge drop `base`, unless a request that finished first holds it."""
         assert self._engine is not None
-        try:
-            await self._engine.release(base)
-        except EngineError as exc:
-            logger.warning("could not release a torrent: {}", scrub(str(exc)))
+        async with self._turn(base):
+            if base in self._held:
+                logger.debug("a torrent let go of is held again; keeping it")
+                return
+            try:
+                await self._engine.release(base)
+            except EngineError as exc:
+                logger.warning("could not release a torrent: {}", scrub(str(exc)))
 
     def _unhold_unrecorded(self, base: str) -> None:
         """A stream request that failed or was given up on may still have left the
