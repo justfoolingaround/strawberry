@@ -258,11 +258,17 @@ class FrameBuffer[T: VideoPayload]:
                     return Landing(self._base + offset, entry.pts)
             return None
 
+    def holds(self, landing: Landing) -> bool:
+        """Whether `landing` is still inside what is kept (not trimmed since)."""
+        with self._cond:
+            index = landing.index
+            return self._base <= index <= self._base + len(self._entries)
+
     def move_to(self, landing: Landing) -> bool:
         """Put the reader at `landing`. False if it has since been trimmed."""
         with self._cond:
             index = landing.index
-            if index < self._base or index > self._base + len(self._entries):
+            if not self.holds(landing):
                 return False
             self._cursor = index
             self._cond.notify_all()

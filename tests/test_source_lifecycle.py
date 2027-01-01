@@ -556,6 +556,30 @@ def test_the_sound_alone_that_fails_part_way_reopens_where_it_got_to(clip):
     source.discard()
 
 
+def test_a_buffered_seek_the_sound_can_no_longer_take_moves_neither(clip):
+    """The bug this catches: the picture's reader was moved, then the sound's
+    landing was found trimmed; the picture stayed moved and the sound did not."""
+    from strawberry.core.media.source.buffer import Landing
+    from strawberry.core.media.source.pyav_source import BufferLanding
+
+    source = _source(clip)
+    try:
+        source.warm()
+        _until(lambda: (source.buffered_until or 0.0) > 1.0)
+        for _, _ in zip(range(20), source.video.iter_timed(), strict=False):
+            pass
+        landing = source.plan_buffered_seek(0.2)
+        assert landing is not None and landing.audio is not None
+        trimmed = BufferLanding(video=landing.video, audio=Landing(index=-1, pts=0.0))
+        assert not source.apply_buffered_seek(trimmed)
+        following = next(source.video.iter_timed())
+        assert following.pts > 0.5, "the picture's reader moved alone"
+        assert source.apply_buffered_seek(landing)
+        assert next(source.video.iter_timed()).pts < 0.5
+    finally:
+        source.close()
+
+
 def test_only_whole_number_cuts_of_unreferenced_pictures_are_skipped():
     from strawberry.core.media.source.dropahead import length_size
 

@@ -348,6 +348,13 @@ first, then the source was fixed.
   mode a skip during opening only settled the item's end, so it was shown as
   playing before it ended. Now it is looked at as soon as the sound is open.
   (`test_audio_only.py`)
+- **A buffered seek could move the picture and not the sound.** The picture's
+  reader was moved first, then the sound's landing was found trimmed; the seek
+  failed with the picture already moved. Both landings are now checked, under
+  the lock they share, before either moves. (`test_source_lifecycle.py`)
+- **Changing subtitles on the buffering screen restarted from the wrong place.**
+  It ended the stall first and then read the position, which by then was the
+  slate's. The item's position is now taken first. (`test_stall.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

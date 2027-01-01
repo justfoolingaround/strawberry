@@ -1089,12 +1089,16 @@ class PyAVSource:
         return BufferLanding(video, audio)
 
     def apply_buffered_seek(self, landing: BufferLanding) -> bool:
-        """Move both read positions."""
+        """Move both read positions, or neither (the buffers share one lock)."""
+        audio = landing.audio
         with self._video_buf.lock:
-            if not self._video_buf.move_to(landing.video):
+            if not self._video_buf.holds(landing.video) or (
+                audio is not None and not self._audio_buf.holds(audio)
+            ):
                 return False
-            if landing.audio is not None and not self._audio_buf.move_to(landing.audio):
-                return False
+            _ = self._video_buf.move_to(landing.video)
+            if audio is not None:
+                _ = self._audio_buf.move_to(audio)
             return True
 
     @property

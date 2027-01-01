@@ -83,3 +83,16 @@ async def test_a_held_item_that_reached_its_end_says_nothing_more_will_come(fake
         await until(item.buffer_complete, "the end of the held item")
         assert playback.buffer_complete
         assert slate.buffer_complete(), "a slate never has anything to wait for"
+
+
+async def test_redrawing_during_a_stall_starts_again_where_the_item_stopped(fake, clip):
+    """The bug this catches: a subtitle change on the buffering screen ended the
+    stall first, then read the position: the slate's, not the item's."""
+    async with playing(fake, clip) as (playback, item, slate):
+        await until(lambda: playback.position > 1.5, "the clip to play on")
+        assert playback.stall(slate)
+        at = playback.position
+        await asyncio.sleep(0.3)
+        landed = playback.refresh()
+        assert landed is not None and abs(landed - at) <= 0.1, (landed, at)
+        assert playback.source is item

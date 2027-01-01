@@ -234,8 +234,9 @@ class Playback:
         None for a source that reads nothing ahead, where it takes effect at once."""
         if not self.source.seekable or self.source.buffered_until is None:
             return None
+        at = self.position  # while stalled, ending it would give the slate's
         self._end_stall()
-        target = self.source.seek(self.position)
+        target = self.source.seek(at)
         self.timeline.expect(target)
         self.controls.restart()
         return target
