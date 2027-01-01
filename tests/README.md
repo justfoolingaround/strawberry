@@ -332,6 +332,13 @@ first, then the source was fixed.
   samples were dropped and the decoder's never asked for, so a 44.1 kHz file
   lost its last packet of sound. Now the decoder, the resampler and the encoder
   are drained in turn. (`test_audio_only.py`)
+- **Skip-decode could leave out what the decoder needed.** A packet was judged
+  by its slices alone, so one that also carried new parameter sets, or whose
+  lengths did not add up, went undecoded; and after a missing picture, the one
+  the cadence would keep instead was skipped for sitting in an odd slot. Now
+  only packets read to their end holding nothing but unreferenced slices (and
+  SEI, delimiters, filler) are skipped, and never right after a gap.
+  (`test_source_lifecycle.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

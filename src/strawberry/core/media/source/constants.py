@@ -132,5 +132,8 @@ DROP_RATIO_SLACK = 0.01
 H264_SLICE_TYPES = frozenset({1, 5})
 """NAL unit types of H.264 coded slices (non-IDR and IDR)."""
 
+H264_DISPOSABLE_TYPES = frozenset({1, 6, 9, 12})
+"""NAL types a packet left undecoded may hold: slices, SEI, delimiters, filler."""
+
 AVCC_VERSION = 1
 """First byte of an MP4-style (avcC) H.264 header, whose NALs are length-prefixed."""

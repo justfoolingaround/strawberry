@@ -581,3 +581,24 @@ def test_only_whole_number_cuts_of_unreferenced_pictures_are_skipped():
     assert drop.skip(5.0 + 2 / 60, unreferenced)
     assert not DropAhead(Fraction(50), Fraction(30), 4).active, "three in five"
     assert not DropAhead(Fraction(30), Fraction(30), 4).active
+
+
+def test_a_picture_is_skipped_only_when_nothing_about_it_is_in_doubt():
+    """The bug this catches: a packet was judged by its slices alone, so one
+    carrying new parameter sets, or cut short, went undecoded; and after a
+    missing picture the one the cadence would keep was skipped for being odd."""
+    unreferenced = b"\x00\x00\x00\x03\x01\xaa\xbb"
+    with_sps = b"\x00\x00\x00\x02\x67\x64" + unreferenced
+    cut_short = unreferenced + b"\x00\x00\x00\x09\x01\xaa"
+    with_sei = b"\x00\x00\x00\x02\x06\x05" + unreferenced
+    drop = DropAhead(Fraction(60), Fraction(30), 4)
+    drop.kept(0.0)
+    assert not drop.skip(1 / 60, with_sps), "parameter sets change the decoder"
+    drop.kept(2 / 60)
+    assert not drop.skip(3 / 60, cut_short), "lengths that do not add up"
+    drop.kept(4 / 60)
+    assert drop.skip(5 / 60, with_sei), "an SEI alongside changes nothing"
+    drop.kept(6 / 60)
+    assert drop.skip(7 / 60, unreferenced)
+    # slot 8 (kept) never arrives: 9 may be what the cadence keeps instead
+    assert not drop.skip(9 / 60, unreferenced)

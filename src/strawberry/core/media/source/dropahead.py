@@ -8,22 +8,29 @@ from strawberry.core.media.source.constants import (
     AVCC_VERSION,
     DROP_GRID_SLACK,
     DROP_RATIO_SLACK,
+    H264_DISPOSABLE_TYPES,
     H264_SLICE_TYPES,
 )
 
 
-def _nal_headers(data: bytes, length_size: int | None) -> Iterator[int]:
-    """The first byte of each NAL unit: length-prefixed (MP4) or start codes."""
+def _nal_headers(data: bytes, length_size: int | None) -> list[int] | None:
+    """The first byte of each NAL unit: length-prefixed (MP4) or start codes; None
+    when the lengths do not add up to the packet (it cannot be read safely)."""
     if length_size is not None:
+        headers: list[int] = []
         at = 0
-        while at + length_size < len(data):
+        while at < len(data):
             size = int.from_bytes(data[at : at + length_size], "big")
             at += length_size
             if size <= 0 or at + size > len(data):
-                return
-            yield data[at]
+                return None
+            headers.append(data[at])
             at += size
-        return
+        return headers
+    return list(_start_coded(data))
+
+
+def _start_coded(data: bytes) -> Iterator[int]:
     at = data.find(b"\x00\x00\x01")
     while 0 <= at < len(data) - 3:
         yield data[at + 3]
@@ -31,11 +38,12 @@ def _nal_headers(data: bytes, length_size: int | None) -> Iterator[int]:
 
 
 def _unreferenced(data: bytes, length_size: int | None) -> bool:
-    """Whether every H.264 slice in a packet has nal_ref_idc 0: no other picture
-    is predicted from it, so it can go undecoded (what skip_frame=NONREF does)."""
-    slices = [
-        h for h in _nal_headers(data, length_size) if h & 0x1F in H264_SLICE_TYPES
-    ]
+    """Whether a packet holds only slices with nal_ref_idc 0 (and what no decoder
+    keeps: SEI, delimiters, filler). Parameter sets or anything unread: decode."""
+    headers = _nal_headers(data, length_size)
+    if not headers or any(h & 0x1F not in H264_DISPOSABLE_TYPES for h in headers):
+        return False
+    slices = [h for h in headers if h & 0x1F in H264_SLICE_TYPES]
     return bool(slices) and all(h & 0x60 == 0 for h in slices)
 
 
@@ -66,6 +74,11 @@ class DropAhead:
         self._period: float = 1.0 / float(in_rate)
         self._nal_length: int | None = nal_length
         self._anchor: float | None = None
+        # Packets come in decode order: every slot up to `_through` has been seen
+        # (or kept); those seen beyond it wait in `_ahead`. A gap below a slot may
+        # be a missing picture, which shifts what the cadence keeps.
+        self._through: int = 0
+        self._ahead: set[int] = set()
         self.skipped: int = 0
 
     @property
@@ -88,6 +101,19 @@ class DropAhead:
         slot = self._slot(seconds)
         if slot is None or slot % self._step:
             self._anchor = seconds
+            self._through, self._ahead = 0, set()
+            return
+        # kept pictures come out in order: nothing before this one is still due
+        self._through = max(self._through, slot)
+        self._ahead = {s for s in self._ahead if s > self._through}
+
+    def _saw(self, slot: int) -> None:
+        if slot <= self._through:
+            return
+        self._ahead.add(slot)
+        while self._through + 1 in self._ahead:
+            self._through += 1
+            self._ahead.discard(self._through)
 
     def skip(self, seconds: float | None, data: bytes) -> bool:
         """Whether the packet shown at `seconds` can go undecoded: on the grid, not
@@ -95,7 +121,12 @@ class DropAhead:
         if seconds is None or not self.active:
             return False
         slot = self._slot(seconds)
-        if slot is None or slot <= 0 or slot % self._step == 0:
+        if slot is None or slot <= 0:
+            return False
+        self._saw(slot)
+        if self._through < slot:
+            return False  # one before it not seen: if missing, the cadence keeps this
+        if slot % self._step == 0:
             return False
         if not _unreferenced(data, self._nal_length):
             return False
