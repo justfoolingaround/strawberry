@@ -13,7 +13,7 @@ from typing import Annotated, Protocol, final
 
 from strawberry.core.media.frames import Timed, VideoPayload
 from strawberry.core.media.source.types import MediaSource, PacketReader
-from strawberry.core.playback.constants import AUDIO_INTERVAL, OPUS_SILENCE, SILENT
+from strawberry.core.playback.constants import OPUS_SILENCE, SILENT
 
 
 class _Reader(Protocol):
@@ -29,10 +29,10 @@ class _Silence:
         self._closed = False
 
     def iter_timed(self) -> Iterator[Timed[bytes]]:
-        count = 0
+        # No timestamps: the run starts where the picture does (a seek 10 minutes
+        # in included), and the sender paces these by count.
         while not self._closed and not self._alone():
-            yield Timed(count * AUDIO_INTERVAL, OPUS_SILENCE)
-            count += 1
+            yield Timed(None, OPUS_SILENCE)
 
     def close(self) -> None:
         self._closed = True

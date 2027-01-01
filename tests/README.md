@@ -307,6 +307,11 @@ first, then the source was fixed.
 - **Runners could lose an item or undo each other.** An item queued while the
   last one's stream closed was left unplayed, and stopping one runner cleared
   the state of the next one started meanwhile. (`test_runner_handover.py`)
+- **A silent video sought far in waited as long as the seek.** The silence
+  standing in for its sound counted from zero on every run, and a run starts at
+  the earlier of the two tracks, so after a seek to 60 s the picture (and the
+  position shown) waited a minute. The silence now carries no timestamps and is
+  paced by count. (`test_silent_seek.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while
