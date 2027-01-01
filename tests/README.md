@@ -256,6 +256,11 @@ first, then the source was fixed.
   stops playback with the item kept at the front of the queue, a skip during the
   wait is honoured, and three resumes Discord never confirms end the session.
   (`test_stream_drops.py`, `test_e2e_voice.py`)
+- **A reopened stream forgot the pause and seeked a live stream.** After a drop
+  (or a settings change) the item came back playing even if it was paused, and a
+  live stream was told to seek to a position that means nothing to a new
+  connection. Now the pause carries over and a live stream rejoins where it is.
+  (`test_stream_drops.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

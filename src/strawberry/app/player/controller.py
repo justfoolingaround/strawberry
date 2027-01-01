@@ -212,6 +212,9 @@ class Controller:
         self._slate_detail: str = ""
         self._playback: Playback | None = None
         self._last_position: float = 0.0
+        self._last_seekable: Annotated[
+            bool, "the item last played on the stream could be repositioned"
+        ] = True
         self._current: Item | None = None
         self._entry: Annotated[
             Entry | None, "what `_current` is played from (kept for taking its picture)"
@@ -1253,7 +1256,7 @@ class Controller:
             if reason == FAILED:
                 self._fail(f"{entry.item.title}: it kept failing to play")
             if reason == "restage":
-                return self._last_position
+                return self._picked_up(entry)
             if reason == "live_edge":
                 return 0.0
         except asyncio.CancelledError:
@@ -1275,6 +1278,13 @@ class Controller:
             if stage is not None and self._stages.stage is stage:
                 self._back_to_slate(stage)
         return None
+
+    def _picked_up(self, entry: Entry) -> float:
+        """Where an item reopened under it starts again: where it was, paused if
+        it was; a live stream is not repositioned (it rejoins where it is now)."""
+        if self._paused:
+            self._start_paused.add(entry.item.id)
+        return self._last_position if self._last_seekable else 0.0
 
     def _announce(self, entry: Entry) -> Stage | None:
         """Show that `entry` is being opened; returns the open stage, if any."""
@@ -1438,6 +1448,7 @@ class Controller:
                 _ = media.cancel()
             stop_review()
         self._last_position = playback.position
+        self._last_seekable = playback.seekable
         if reason == MEDIA_LOST:
             return await self._after_drop(entry)
         return reason
@@ -1467,7 +1478,8 @@ class Controller:
                 kind="error",
             )
             self.playlist.add(entry, front=True)
-            self._start_at[entry.item.id] = max(0.0, self._last_position)
+            if self._last_seekable:
+                self._start_at[entry.item.id] = max(0.0, self._last_position)
             self._halt = True
             return GAVE_UP
         delay = REOPEN_BACKOFF_SECONDS * (1 << (len(self._drops) - 1))

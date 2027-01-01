@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from strawberry.app.player import controller as controller_module
+from strawberry.core.media.source import Source
 
 from .support.webui import join, until
 
@@ -73,3 +74,43 @@ async def test_a_skip_while_waiting_to_reopen_is_not_undone(
     said = [e.message for e in logs.records]
     assert "long: skip" in said
     assert "long: restage" not in said, "the skipped item was not reopened"
+
+
+async def test_a_paused_item_stays_paused_when_its_stream_is_reopened(
+    web, fake, monkeypatch
+):
+    monkeypatch.setattr(controller_module, "REOPEN_BACKOFF_SECONDS", 0.05)
+    http, controller = web
+    await join(http, fake)
+    await http.post("/api/queue", json={"file": "long.mp4"})
+    await until(lambda: controller.state().status == "playing", "playing")
+    await until(lambda: controller.state().position >= 0.5, "a moment in")
+    await http.post("/api/player/pause")
+    await until(lambda: controller.state().status == "paused", "paused")
+    await _drop(controller)
+    await until(lambda: _creates(fake) == 2, "the stream reopened")
+    await until(lambda: controller._playback is not None, "the item back on")
+    assert controller.state().status == "paused", "the pause outlives the drop"
+
+
+async def test_a_live_stream_reopened_is_not_repositioned(web, fake, monkeypatch):
+    """Its position means nothing to a new connection: it rejoins where it is."""
+    monkeypatch.setattr(controller_module, "REOPEN_BACKOFF_SECONDS", 0.05)
+    monkeypatch.setattr(Source, "seekable", property(lambda self: False))
+    seeks: list[float] = []
+    real_seek = Source.seek
+
+    def seek(self: Source, seconds: float) -> float:
+        seeks.append(seconds)
+        return real_seek(self, seconds)
+
+    monkeypatch.setattr(Source, "seek", seek)
+    http, controller = web
+    await join(http, fake)
+    await http.post("/api/queue", json={"file": "long.mp4"})
+    await until(lambda: controller.state().status == "playing", "playing")
+    await until(lambda: controller.state().position >= 0.5, "a moment in")
+    await _drop(controller)
+    await until(lambda: _creates(fake) == 2, "the stream reopened")
+    await until(lambda: controller.state().status == "playing", "playing again")
+    assert seeks == [], "a live stream is not seeked"
