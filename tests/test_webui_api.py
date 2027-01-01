@@ -766,7 +766,10 @@ async def test_an_adult_item_is_known_as_one_however_it_reached_the_queue(shop_w
         resolve=True,
         titled=True,
     )
-    assert controller._restored(saved).item.adult
+    restored = controller._restored(saved)
+    assert restored is not None and restored.item.adult
+    await http.post("/api/settings", json={"adult": "off"})
+    assert controller._restored(saved) is None, "adult sources are off: left out"
 
 
 class Gallery(SourceExtension):
