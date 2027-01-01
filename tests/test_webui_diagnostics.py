@@ -303,3 +303,32 @@ async def test_a_survey_in_voice_only_mode_never_goes_live(remote, fake):
     await asyncio.sleep(0.3)
     assert controller._stages.stage is None
     assert not [k for k, _ in fake.stream_events if k == "create"], "no Go Live"
+
+
+async def test_every_policy_for_an_item_looks_at_the_stream_it_decodes(web):
+    """The bug this catches: the size the stream grew to came from the biggest
+    video stream, while playback decoded the first one."""
+    from types import SimpleNamespace
+    from typing import cast
+
+    from strawberry.app.models import Settings
+    from strawberry.core.media.source import ProbedVideo, Source
+
+    _http, controller = web
+    controller.settings = Settings()
+    small = ProbedVideo(
+        codec="h264",
+        width=640,
+        height=360,
+        fps=30.0,
+        frame_rate="30/1",
+        duration=None,
+        bit_rate=None,
+    )
+    big = small.model_copy(
+        update={"width": 1920, "height": 1080, "fps": 60.0, "frame_rate": "60/1"}
+    )
+    two = cast("Source", SimpleNamespace(probe=SimpleNamespace(video=(small, big))))
+    assert not controller._grow_for(two), "it decodes the small one"
+    swapped = cast("Source", SimpleNamespace(probe=SimpleNamespace(video=(big, small))))
+    assert controller._grow_for(swapped)

@@ -98,6 +98,7 @@ from strawberry.core.media.accel import Acceleration
 from strawberry.core.media.codecs.specs import VIDEO_CODECS
 from strawberry.core.media.probe import Recommendation
 from strawberry.core.media.source import (
+    ProbedVideo,
     Source,
     SourceUnavailable,
     VideoPlan,
@@ -1400,7 +1401,7 @@ class Controller:
     def _accel_for(self, source: Source, plan: VideoPlan) -> Acceleration:
         """The encoder and decoder for this item: the usual ones, or those the
         survey measured for turning a source this big into the stream's size."""
-        video = max(source.probe.video, key=lambda v: v.width * v.height, default=None)
+        video = _decoded_video(source)
         native = None if video is None else (video.width, video.height, video.fps)
         accel = self.device.acceleration_for(
             self.settings.hardware, native, (plan.width, plan.height, plan.fps)
@@ -1416,8 +1417,7 @@ class Controller:
     def _passthrough(self, source: Source) -> tuple[int, int, int] | None:
         """The stream's size for sending this item's pictures as they are: no
         decode or encode, so even a Pi keeps 1080p60. None if it must re-encode."""
-        # The first video stream: the one the source decodes.
-        video = next(iter(source.probe.video), None)
+        video = _decoded_video(source)
         if video is None or source.overlay is not None:
             return None
         point = passthrough_point(self.settings, video, self.settings.codec)
@@ -1427,7 +1427,7 @@ class Controller:
 
     def _grow_for(self, source: Source) -> bool:
         """With "auto" quality, the stream must be big enough for this item."""
-        video = max(source.probe.video, key=lambda v: v.width * v.height, default=None)
+        video = _decoded_video(source)
         if video is None:
             return False
         grown = grow_floor(
@@ -1779,6 +1779,12 @@ def _discard_late(opening: "asyncio.Future[Source]") -> None:
         return
     logger.debug("discarding a source that opened after its item moved on")
     opening.result().discard()
+
+
+def _decoded_video(source: Source) -> ProbedVideo | None:
+    """The first video stream: the one the source decodes, so every policy for the
+    item (pass-through, size, hardware) is chosen for the same stream."""
+    return next(iter(source.probe.video), None)
 
 
 def _resume_from(ended: "asyncio.Future[str]", start: float) -> float | None:
