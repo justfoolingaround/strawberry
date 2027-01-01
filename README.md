@@ -23,7 +23,7 @@ cp strawberry.example.yaml strawberry.yaml  # optional: tune the stream, folders
 docker compose up
 ```
 
-Open http://localhost:8080 (the remote listens on 127.0.0.1 only; the container shares the host network, so this is Linux. To expose it, put a reverse proxy in front, or set `web.host`). The password is generated on first start and printed once; it is kept (hashed) in the data volume, so restarts neither change it nor log you out.
+Open http://localhost:8080 (the remote listens on 127.0.0.1 only; the container shares the host network, so this is Linux. To expose it, put a reverse proxy in front, or set `web.host`). The password is generated on first start. A container's output is kept, so it is not printed there: it is left in `/data/login-password.txt` in the data volume (`docker compose exec strawberry cat /data/login-password.txt`; delete it once noted). Only its hash is kept, so restarts neither change it nor log you out.
 
 The image has no Node, webtorrent or ffmpeg binary, so torrents are unavailable in it and the device survey offers only PyAV's own encoders (not `ffmpeg:h264_nvenc`). On a Raspberry Pi, hardware encoding and decoding need the media devices passed in: uncomment the `devices:` and `group_add:` lines in `compose.yaml`, then run `docker compose exec strawberry strawberry-webui diagnose` once. For torrents or the system ffmpeg's NVENC, run it yourself (below).
 

@@ -9,7 +9,8 @@ web:
   host: 127.0.0.1               # this machine only; 0.0.0.0 listens on every interface
   port: 8080
   # The password is kept as a hash. Leave all three unset and one is generated
-  # on first start, printed once, and remembered across restarts. Otherwise:
+  # on first start, shown once on a terminal (elsewhere left in login-password.txt
+  # in the state folder), and remembered across restarts. Otherwise:
   # password_file: /run/secrets/strawberry_password
   # password_hash: scrypt$...   (from `strawberry-webui hash-password`)
   # password: plain             (works, but the hash or file is better)
