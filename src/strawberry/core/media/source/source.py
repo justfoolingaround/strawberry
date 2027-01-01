@@ -251,6 +251,7 @@ class Source(ABC):
         """Open the source again after it was released."""
         if self._reuse_urls:
             self._reuse_urls = False
+            container = None
             try:
                 probe, container = PyAVSource.probe_open(last.video)
                 audio_container = None
@@ -266,6 +267,8 @@ class Source(ABC):
                 )
             except Exception as exc:
                 logger.info("reopening for a seek failed ({}); acquiring afresh", exc)
+                if container is not None:
+                    container.close()  # the picture's half opened; the sound's did not
         return self.acquire()
 
     def configure(

@@ -363,6 +363,16 @@ first, then the source was fixed.
 - **A pause during the last short wait let one more frame out.** Pause was
   checked before the last sleep before a send, not after it. A frame now waits
   through a pause that began while it slept. (`test_playback.py`)
+- **The stream's size was chosen for a stream that was not played.** With two
+  video streams, the size and hardware were chosen for the biggest while the
+  first was decoded. Every policy now looks at the first.
+  (`test_webui_diagnostics.py`)
+- **A Twitch variant with no stated frame rate counted as a slow one.** A
+  missing FRAME-RATE read as 0, so a 1080p variant that may be 60 fps passed
+  on a device that keeps up with 1080p30 only. Only a 60 fps point takes it now.
+  (`test_twitch_live.py`)
+- **A reopen whose sound failed left the picture's container open.** It is
+  closed before acquiring afresh. (`test_source_lifecycle.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

@@ -626,3 +626,39 @@ def test_a_picture_is_skipped_only_when_nothing_about_it_is_in_doubt():
     assert drop.skip(7 / 60, unreferenced)
     # slot 8 (kept) never arrives: 9 may be what the cadence keeps instead
     assert not drop.skip(9 / 60, unreferenced)
+
+
+def test_a_reopen_whose_sound_fails_closes_the_picture_it_opened(
+    clip, tmp_path, monkeypatch
+):
+    """The bug this catches: the picture's container was opened, the sound's
+    failed, and the first was left to the garbage collector."""
+    from strawberry.core.media.source import source as source_module
+    from strawberry.core.media.source.pyav_source import PyAVSource
+
+    closed: list[str] = []
+
+    class _Container:
+        def __init__(self, url: str) -> None:
+            self.url = url
+
+        def close(self) -> None:
+            closed.append(self.url)
+
+    source = PlainSource(str(clip))
+    first = source.acquire()
+    if first.container is not None:
+        first.container.close()
+
+    def picture_only(url: str):
+        if url.endswith("sound.m4a"):
+            raise OSError("the sound's address has expired")
+        return first.probe, _Container(url)
+
+    last = source_module.Opened(first.probe, first.video, str(tmp_path / "sound.m4a"))
+    fresh = source_module.Opened(first.probe, first.video, None)
+    monkeypatch.setattr(PyAVSource, "probe_open", staticmethod(picture_only))
+    monkeypatch.setattr(source, "acquire", lambda: fresh)
+    source._reuse_urls = True
+    assert source._reopen(last) is fresh
+    assert closed == [first.video]
