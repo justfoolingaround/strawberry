@@ -344,6 +344,10 @@ first, then the source was fixed.
   meanwhile, and once A had ended nothing started what it found. Now the answer
   is kept only while A still owns it, and it starts the queue if A has ended.
   (`test_autoplay.py`)
+- **A skip while the sound opened still showed the item playing.** In the audio
+  mode a skip during opening only settled the item's end, so it was shown as
+  playing before it ended. Now it is looked at as soon as the sound is open.
+  (`test_audio_only.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

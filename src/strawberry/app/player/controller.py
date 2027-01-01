@@ -1550,6 +1550,9 @@ class Controller:
         async with voice.open_audio(
             source, codec=self.settings.codec, repeat=False
         ) as playback:
+            if ended.done():
+                logger.info("{} while the sound opened; not playing it", ended.result())
+                return ended.result()
             self._playback = playback
             self._status = "playing"
             self._phase = None

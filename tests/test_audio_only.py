@@ -7,11 +7,14 @@ for room that never came, and the sound stopped for good partway through.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import threading
 from typing import cast
 
 import pytest
 
+from strawberry import VoiceSession
 from strawberry.core.media.codecs.specs import VIDEO_CODECS
 from strawberry.core.media.source import PlainSource
 from strawberry.core.media.source import pyav_source as pyav_module
@@ -146,3 +149,37 @@ def test_the_sound_is_sent_to_its_last_sample_whatever_its_rate(tmp_path):
         tmp_path / "44k.mp4", seconds=1.0, width=160, height=120, sample_rate=44_100
     )
     assert _sound_packets(other) == _sound_packets(usual)
+
+
+async def test_a_skip_while_the_sound_opens_never_shows_it_playing(
+    web, fake, small_buffers, monkeypatch
+):
+    """The bug this catches: a skip while the sound opened only settled the
+    item's end, so it was shown playing, and its senders ran, before it ended."""
+    http, controller = web
+    await http.post("/api/settings", json={"mode": "audio"})
+    await join(http, fake)
+    opened = VoiceSession.open_audio
+    shown: list[tuple[str, str | None]] = []
+    skipped = asyncio.Event()
+
+    @contextlib.asynccontextmanager
+    async def skipped_meanwhile(self, source, **options):
+        async with opened(self, source, **options) as playback:
+            controller._interrupt_current("skip")
+            skipped.set()
+            yield playback
+
+    publish = controller._publish
+
+    def noted() -> None:
+        current = controller._current
+        shown.append((controller._status, current.title if current else None))
+        publish()
+
+    monkeypatch.setattr(VoiceSession, "open_audio", skipped_meanwhile)
+    monkeypatch.setattr(controller, "_publish", noted)
+    await http.post("/api/queue", json={"file": "first.mp4"})
+    _ = await asyncio.wait_for(skipped.wait(), 20)
+    await until(lambda: controller._runner is None, "the item to end")
+    assert ("playing", "first") not in shown
