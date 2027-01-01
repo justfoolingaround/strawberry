@@ -360,6 +360,9 @@ first, then the source was fixed.
   told to let go, so a sender from before a switch could take the new run's
   first picture (its key frame, often). The check now comes first.
   (`test_buffer.py`)
+- **A pause during the last short wait let one more frame out.** Pause was
+  checked before the last sleep before a send, not after it. A frame now waits
+  through a pause that began while it slept. (`test_playback.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

@@ -214,6 +214,11 @@ class Track[P]:
             if delivered[0] == 0:
                 first_rel = rel
             self._sleep_until_due(rel, lag, epoch)
+            while self.controls.paused:  # paused during the last sleep: hold it too
+                if not self.controls.wait_while_paused(epoch):
+                    raise _Stopped
+                self._raise_if_stale(epoch)
+                self._sleep_until_due(rel, lag, epoch)
             self._raise_if_stopped()
             self._raise_if_stale(epoch)
 

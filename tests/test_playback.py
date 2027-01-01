@@ -467,3 +467,37 @@ def test_a_track_that_gives_up_ends_the_playback_without_waiting_for_the_other()
     assert controls.finished and controls.failure == "broken" and called == ["ended"]
     assert not controls.track_finished(epoch), "the other track ends into nothing"
     assert called == ["ended"], "the callback runs once"
+
+
+def test_a_pause_during_the_last_wait_before_a_frame_holds_that_frame(monkeypatch):
+    """The bug this catches: pause was checked before the last short sleep but
+    not after it, so a pause arriving then let one more frame out."""
+    from strawberry.core.playback import track as track_module
+
+    timeline = Timeline()
+    controls = PlaybackControls(timeline)
+    recorder = _Recorder("video", controls, 2)
+    resumed: list[float] = []
+    real_sleep = time.sleep
+
+    def resume() -> None:
+        resumed.append(time.perf_counter())
+        controls.resume()
+
+    class _Clock:
+        perf_counter = staticmethod(time.perf_counter)
+
+        @staticmethod
+        def sleep(seconds: float) -> None:
+            if len(recorder.sent) == 1 and not resumed and not controls.paused:
+                controls.pause()
+                threading.Timer(0.2, resume).start()
+            real_sleep(seconds)
+
+    monkeypatch.setattr(track_module, "time", _Clock)
+    items = [Timed(0.0, b"x"), Timed(0.01, b"y")]
+    thread = Track(_Source(items), recorder, timeline, controls, interval=0.01).spawn()
+    thread.join(timeout=10)
+    controls.stop()
+    assert len(recorder.sent) == 2 and resumed
+    assert recorder.sent[1][0] >= resumed[0], "a frame went out while paused"
