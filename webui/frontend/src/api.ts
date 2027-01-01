@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import { endpoint } from "./base";
 import {
+  DiagnosticsSchema,
   DirectorySchema,
   type EnqueueManyRequest,
   ExtensionsSchema,
@@ -133,6 +134,10 @@ export const api = {
   saveExtensionSettings: (id: string, values: Record<string, Json>) =>
     request(SettingsFormSchema, "PUT", `/extensions/${enc(id)}/settings`, { values }),
   stats: () => request(StatsSchema, "GET", "/stats"),
+  diagnostics: (signal?: AbortSignal) => request(DiagnosticsSchema, "GET", "/diagnostics", undefined, signal),
+  /** Survey this machine's encoders and decoders (refused while playing). */
+  startDiagnostics: () => request(DiagnosticsSchema, "POST", "/diagnostics", {}),
+  cancelDiagnostics: () => request(DiagnosticsSchema, "DELETE", "/diagnostics"),
   history: (limit = DEFAULT_HISTORY) => request(PlayedSchema, "GET", `/history?limit=${limit}`),
   /** Take one thing out of the history: every time it was played. */
   forgetPlay: (p: Pick<Played, "kind" | "detail">) =>

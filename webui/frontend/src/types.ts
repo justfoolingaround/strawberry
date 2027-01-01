@@ -68,6 +68,8 @@ const Settings = v.object({
   subtitles: v.picklist(["auto", "off"]),
   /** languages shown automatically, best first */
   subtitle_languages: v.array(v.string()),
+  /** "auto" uses what the device survey found best; "off" keeps to the CPU */
+  hardware: v.picklist(["auto", "off"]),
 });
 
 const SubtitleTrack = v.object({
@@ -362,6 +364,80 @@ const ListingEntry = v.object({
   duration: nullable(v.number()),
 });
 
+const ProbeJob = v.object({
+  kind: v.picklist(["fixture", "encode", "decode", "pipeline"]),
+  width: v.number(),
+  height: v.number(),
+  fps: v.number(),
+  encoder: v.string(),
+  decoder: v.string(),
+  scale: v.string(),
+  clip: v.string(),
+  /** the bitrate it was encoded at, in bits a second; 0 for the default */
+  bitrate: v.number(),
+});
+
+const ProbeResult = v.object({
+  job: ProbeJob,
+  status: v.picklist(["ok", "unavailable", "failed", "timeout", "invalid"]),
+  reason: v.string(),
+  /** what went wrong, safe to show */
+  explanation: v.string(),
+  /** what would fix it, when something would */
+  remedy: v.string(),
+  fps: v.number(),
+  cores: v.number(),
+  /** pipelines: how many times faster than real time */
+  realtime: v.number(),
+  frames: v.number(),
+  keyframes: v.number(),
+});
+
+const Qualified = v.object({
+  point: v.object({ width: v.number(), height: v.number(), fps: v.number() }),
+  encoder: v.string(),
+  decoder: v.string(),
+  realtime: v.number(),
+  cores: v.number(),
+});
+
+const Recommendation = v.object({
+  encoder: v.string(),
+  decoders: v.array(v.tuple([v.string(), v.string()])),
+  scale: v.string(),
+  qualified: v.array(Qualified),
+  prefer_codecs: v.array(v.string()),
+  rationale: v.array(v.string()),
+});
+
+const Survey = v.object({
+  version: v.number(),
+  machine: v.string(),
+  cpus: v.number(),
+  pyav: v.string(),
+  libavcodec: v.string(),
+  results: v.array(ProbeResult),
+  recommendation: Recommendation,
+  /** when it was made, in seconds since 1970; 0 when saved before surveys had dates */
+  made_at: v.number(),
+});
+
+export const DiagnosticsSchema = v.object({
+  state: v.picklist(["idle", "running", "done", "failed", "cancelled"]),
+  results: v.array(ProbeResult),
+  survey: nullable(Survey),
+  error: nullable(v.string()),
+  /** counts surveys started since the server started */
+  run: v.number(),
+  /** a stop was asked for; the test in hand is finishing */
+  stopping: v.boolean(),
+  /** whether a survey may start now, and why not */
+  can_start: v.boolean(),
+  blocked: v.string(),
+});
+export type Diagnostics = v.InferOutput<typeof DiagnosticsSchema>;
+export type ProbeResultOut = v.InferOutput<typeof ProbeResult>;
+
 export const LinkListingSchema = v.object({
   multiple: v.boolean(),
   title: nullable(v.string()),
@@ -379,10 +455,12 @@ const QueueTitle = v.optional(
     ),
   ),
 );
+/** The longest link the server queues (a magnet with many trackers runs past 2 KB). */
+const URL_LIMIT = 8192;
 const ChosenItem = v.object({
   url: v.pipe(
     v.string(),
-    v.check((s) => Array.from(s).length <= 2048),
+    v.check((s) => Array.from(s).length <= URL_LIMIT),
   ),
   title: QueueTitle,
   duration: v.optional(nullable(v.pipe(v.number(), v.minValue(0)))),

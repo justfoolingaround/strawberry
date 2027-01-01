@@ -29,11 +29,13 @@ const PURE = [
   "shortcuts",
   "subtitles",
   "extensionSettings",
+  "diagnostics",
 ];
 const STATE = [
   "api",
   "addLink",
   "artwork",
+  "deviceSurvey",
   "entries",
   "mediasession",
   "nav",

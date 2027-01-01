@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import * as v from "valibot";
 import { describe, expect, it } from "vitest";
 import {
+  DiagnosticsSchema,
   DirectorySchema,
   EnqueueManySchema,
   ExtensionsSchema,
@@ -36,6 +37,7 @@ describe("what the server sends", () => {
     ["ws-notice", WsMessageSchema],
     ["extensions", ExtensionsSchema],
     ["extension-settings", SettingsFormSchema],
+    ["diagnostics", DiagnosticsSchema],
   ] as const)("%s fits its schema", (name, schema) => {
     const result = v.safeParse(schema, fixture(name));
     expect(result.success ? [] : result.issues.map((i) => v.getDotPath(i))).toEqual([]);

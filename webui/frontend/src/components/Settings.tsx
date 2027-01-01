@@ -8,6 +8,7 @@ import { setTheme, type Theme, theme } from "../theme";
 import { notifications, setNotifications, toast } from "../toasts";
 import type { SettingsUpdate } from "../types";
 import { ExtensionsGroup } from "./Extensions";
+import { HardwareGroup } from "./Hardware";
 import type { Option } from "./ui";
 import {
   Button,
@@ -144,6 +145,8 @@ export function Settings() {
             supporting="Viewers see a status screen between videos instead of the stream ending."
           />
         </Group>
+
+        <HardwareGroup onChange={(hardware) => change({ hardware }, "restart")} />
 
         <Group title="Playback">
           <SwitchRow

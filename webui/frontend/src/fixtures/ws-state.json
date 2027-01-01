@@ -23,7 +23,8 @@
       "subtitles": "auto",
       "subtitle_languages": ["en"],
       "incognito": false,
-      "adult": "off"
+      "adult": "off",
+      "hardware": "auto"
     },
     "current": {
       "auto": false,

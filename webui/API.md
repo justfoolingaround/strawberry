@@ -132,6 +132,9 @@ while playing, so drift is corrected continuously.
 | `GET /api/state` | | `State` |
 | `GET /api/stats` | | `Stats`: latencies (gateway, media heartbeat), video/audio rates, NACK/PLI/FIR/RTX, drops, buffer, process (`cpu_percent` is per core, so 193 is about two cores; `cores` is the whole machine; `busiest_threads` is what adds up to `cpu_percent`) |
 | `GET /api/health` | | `{ok: true}`, no login needed (container health check) |
+| `GET /api/diagnostics` | | `DiagnosticsStatus`: `{state: idle\|running\|done\|failed\|cancelled, results, survey, error, run, stopping, can_start, blocked}`; `results` grows while running, `survey` is the kept one (with `made_at`, seconds since 1970), `run` counts surveys started, `stopping` says a stop was asked and the probe in hand is finishing, `can_start`/`blocked` say whether a survey may start now and why not |
+| `POST /api/diagnostics` | | `DiagnosticsStatus` (starts the device survey; `409` with `blocked` as the reason while playing or while one runs; an idle open stream is closed for the survey and reopened after) |
+| `DELETE /api/diagnostics` | | `DiagnosticsStatus` (stops it after the probe in hand; `409` when none runs) |
 | `GET /api/directory` | | `Directory` (guilds with voice channels) |
 | `POST /api/voice/join` | `{channel_id, guild_id?}` | `State` |
 | `POST /api/voice/leave` | | `State` |
@@ -252,6 +255,34 @@ exponential backoff (0.5s up to 10s) and re-fetch `/api/state` on reconnect.
   The response and `position` report where it landed.
 - **Prefetch.** 30 s before an item ends the next is opened and its first
   seconds are decoded, so the change has no gap.
+
+## Hardware and the device survey
+
+- **The survey.** `strawberry-webui diagnose [--json]`, or `POST /api/diagnostics`,
+  times every encoder and decoder this machine has (PyAV's own, and the system
+  ffmpeg's `ffmpeg:h264_nvenc`/`ffmpeg:h264_qsv` where PyAV's cannot open), alone
+  and as a whole pipeline at 1080p60, 1080p30, 720p60, 720p30 and 480p30. Each
+  probe runs in its own process with a deadline, so a hung driver is reported,
+  not waited on. A failed probe says why and what would fix it (`explanation`,
+  `remedy`: an old NVIDIA driver, a missing Quick Sync runtime, a missing device).
+  The result is kept in the state folder (`device.json`) until PyAV, FFmpeg, the
+  core count or the machine changes.
+- **Using it.** `Settings.hardware` (`"auto"`, default, or `"off"`;
+  `POST /api/settings {hardware}`): auto encodes and decodes on what the survey
+  recommends, keeps "auto" quality within the sizes and rates that kept up (a Pi 4
+  makes 720p60 and 1080p30, so a 60 fps item plays at 720p60), and asks yt-dlp and
+  Twitch for renditions at those rates (H.264 first when it decodes in hardware).
+  A setting chosen by hand is kept as chosen. Off is software, as before.
+  Changing it restarts the stream once. Without a survey, everything stays in
+  software at the sizes asked for.
+- **Playback comes first.** A survey is refused while something plays; queueing
+  something during a survey stops it after the probe in hand. A stopped or failed
+  survey is not kept and changes nothing. Probes encode at the bitrate the stream
+  would use for that size and rate, and a pipeline counts only if nearly every
+  picture comes out, in order.
+- **A stalled encoder.** A system-ffmpeg encoder that stops taking pictures, or
+  takes them and returns none, is killed after a few seconds; the item and the
+  idle slate carry on in software.
 
 ## Picking up where it stopped, and the report of what was played
 

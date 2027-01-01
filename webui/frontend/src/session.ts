@@ -45,7 +45,7 @@ function signOut(): void {
 setUnauthorizedHandler(signOut);
 
 /** What went wrong in words, or null when the login screen takes over. */
-function failureOf(e: unknown): string | null {
+export function failureOf(e: unknown): string | null {
   if (!(e instanceof ApiError)) return String(e);
   return e.status === UNAUTHORIZED ? null : e.detail;
 }

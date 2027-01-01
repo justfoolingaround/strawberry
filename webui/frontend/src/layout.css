@@ -363,3 +363,22 @@
 .ext-form { display: flex; flex-direction: column; gap: var(--md-sys-space-4); }
 .ext-secret { display: flex; flex-direction: column; align-items: flex-start; gap: var(--md-sys-space-2); }
 .ext-secret .field { align-self: stretch; }
+
+/* -- hardware survey ------------------------------------------------------------ */
+.hw { display: flex; flex-direction: column; }
+.hw-advice { display: flex; flex-direction: column; gap: var(--md-sys-space-1); color: var(--md-sys-color-on-surface); padding-block: var(--md-sys-space-1); }
+.hw-actions { display: flex; flex-wrap: wrap; gap: var(--md-sys-space-2); }
+.hw-verdict { color: var(--md-sys-color-on-surface-variant); }
+.hw-details { display: flex; flex-direction: column; gap: var(--md-sys-space-4); }
+.hw-section { display: flex; flex-direction: column; gap: var(--md-sys-space-2); }
+.hw-section h3 { margin: 0; }
+.hw-section p { margin: 0; }
+.hw-probes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--md-sys-space-2); }
+.hw-probe { display: flex; align-items: flex-start; gap: var(--md-sys-space-3); }
+.hw-probe .icon { flex: none; width: var(--md-comp-icon-small); height: var(--md-comp-icon-small); margin-top: var(--md-sys-space-1); }
+.hw-probe-text { display: flex; flex-direction: column; min-width: 0; user-select: text; }
+.hw-probe-detail { color: var(--md-sys-color-on-surface-variant); overflow-wrap: anywhere; }
+.hw-tone-ok .icon { color: var(--md-sys-color-primary); }
+.hw-tone-warn .icon { color: var(--md-sys-color-tertiary); }
+.hw-tone-error .icon { color: var(--md-sys-color-error); }
+.hw-report { width: 100%; box-sizing: border-box; resize: vertical; color: var(--md-sys-color-on-surface); background: var(--md-sys-color-surface-container-highest); border: none; border-radius: var(--md-sys-shape-corner-small); padding: var(--md-sys-space-2); }
