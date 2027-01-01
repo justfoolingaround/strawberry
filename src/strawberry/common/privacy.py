@@ -1,5 +1,6 @@
 """Links made safe to show: to people watching, and to a log."""
 
+from collections.abc import Callable
 from urllib.parse import parse_qsl, urlsplit
 
 from strawberry.common.constants import (
@@ -8,19 +9,28 @@ from strawberry.common.constants import (
     LOGGED_PATH_CHARS,
     MAGNET_HASH_CHARS,
     MAGNET_PATTERN,
+    UNREADABLE_LINK,
 )
 
 
 def shareable(text: str) -> str:
     """`text` with each link cut to its host and each magnet to a short hash: for
     what others may see (the stream's status screen, notices, errors)."""
-    return LINK_PATTERN.sub(lambda m: f"<{_host(m.group())}>", _magnets(text))
+    return LINK_PATTERN.sub(lambda m: f"<{_safely(_host, m.group())}>", _magnets(text))
 
 
 def loggable(text: str) -> str:
     """`text` with each link stripped of credentials, query and fragment, its path
     cut short, and each magnet reduced to a short hash: for a log line."""
-    return LINK_PATTERN.sub(lambda m: _bare(m.group()), _magnets(text))
+    return LINK_PATTERN.sub(lambda m: _safely(_bare, m.group()), _magnets(text))
+
+
+def _safely(cut: Callable[[str], str], link: str) -> str:
+    """`cut(link)`, or a stand-in for a link too malformed to take apart."""
+    try:
+        return cut(link)
+    except ValueError:
+        return UNREADABLE_LINK
 
 
 def _magnets(text: str) -> str:

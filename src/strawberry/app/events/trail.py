@@ -2,7 +2,7 @@
 
 from strawberry.app.events.constants import TRAIL_QUEUE_TITLES
 from strawberry.app.models import State
-from strawberry.common.logs import get_logger
+from strawberry.common.logs import get_logger, hidden, is_private
 
 logger = get_logger("state")
 
@@ -11,8 +11,9 @@ def facts(state: State) -> dict[str, str]:
     channel = state.channel
     current = state.current
     queued = [item.title for item in state.queue]
-    shown = ", ".join(queued[:TRAIL_QUEUE_TITLES])
-    more = len(queued) - TRAIL_QUEUE_TITLES
+    # while incognito the queue is only counted: its titles are all "(private)"
+    shown = "" if is_private() else ", ".join(queued[:TRAIL_QUEUE_TITLES])
+    more = 0 if is_private() else len(queued) - TRAIL_QUEUE_TITLES
     return {
         "status": state.status,
         "phase": state.phase or "-",
@@ -22,7 +23,9 @@ def facts(state: State) -> dict[str, str]:
             if channel is None
             else f"{channel.channel_name or '?'} ({channel.channel_id})"
         ),
-        "playing": "-" if current is None else f"{current.title!r} ({current.id})",
+        "playing": (
+            "-" if current is None else f"{hidden(repr(current.title))} ({current.id})"
+        ),
         "seekable": str(state.seekable),
         "buffering": "waiting" if state.buffering is not None else "-",
         "queue": f"{len(queued)} [{shown}{f', +{more}' if more > 0 else ''}]",

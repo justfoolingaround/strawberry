@@ -613,7 +613,11 @@ class Controller:
             raise CommandError("there is nothing to pick up", HTTPStatus.NOT_FOUND)
         if saved.player is not None:
             try:
-                self.settings = Settings.model_validate_json(saved.player.settings)
+                restored = Settings.model_validate_json(saved.player.settings)
+                if self.settings.incognito and not restored.incognito:
+                    # a saved session never turns incognito off behind the person
+                    restored = restored.model_copy(update={"incognito": True})
+                self.settings = restored
                 set_private(self.settings.incognito)
                 self.extensions.adult = self.settings.adult != "off"
                 self._book.incognito = self.settings.incognito

@@ -7,6 +7,7 @@ import re
 import secrets
 import sys
 import threading
+import traceback
 import types
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
@@ -155,15 +156,33 @@ def _patch(record: "Record") -> None:
         extra = cast("dict[str, object]", record["extra"])
         if "item" in extra:
             extra["item"] = PRIVATE_TEXT
+    _inline_exception(record)
     _hide_tokens(record)
 
 
+def _inline_exception(record: "Record") -> None:
+    """Write a logged exception (and what caused it) into the message, where it is
+    cleaned like the rest: its text can hold links, tokens and addresses."""
+    caught = record["exception"]
+    if caught is None or caught.value is None:
+        return
+    told = "".join(traceback.format_exception(caught.value)).rstrip()
+    record["message"] = f"{record['message']}\n{told}"
+    record["exception"] = None
+
+
+def _clean(text: str) -> str:
+    text = loggable(_TOKEN.sub(REDACTED, text))
+    return text if _show_addresses else _ADDRESS.sub(_address_tag, text)
+
+
 def _hide_tokens(record: "Record") -> None:
-    message = loggable(_TOKEN.sub(REDACTED, record["message"]))
-    if not _show_addresses:
-        message = _ADDRESS.sub(_address_tag, message)
-    record["message"] = message
+    record["message"] = _clean(record["message"])
     extra = cast("dict[str, object]", record["extra"])
+    for name, value in tuple(extra.items()):
+        # the structured log writes the extras as they are, not their summary
+        if isinstance(value, str) and name not in HIDDEN_EXTRAS:
+            extra[name] = _clean(value)
     shown = {name: value for name, value in extra.items() if name not in HIDDEN_EXTRAS}
     extra["fields"] = (
         "  ["

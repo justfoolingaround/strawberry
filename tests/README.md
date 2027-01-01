@@ -261,6 +261,17 @@ first, then the source was fixed.
   live stream was told to seek to a position that means nothing to a new
   connection. Now the pause carries over and a live stream rejoins where it is.
   (`test_stream_drops.py`)
+- **A survey in voice-only mode started a Go Live.** After a survey the idle
+  stream was "brought back" without checking the mode, so a voice-only session
+  began streaming. The stream manager now refuses voice-only outright.
+  (`test_webui_diagnostics.py`)
+- **Incognito and link cleaning missed whole outputs.** The state trail logged
+  every title incognito or not; an exception's text and its causes were written
+  past the cleaning; the structured log kept raw fields; titles reached the
+  status screen uncleaned; a malformed link (`https://[x`) made the cleaning
+  raise; a magnet in capitals was not recognised; and picking up the last session
+  could turn incognito off over the configuration. (`test_logging.py`,
+  `test_privacy.py`, `test_webui_session.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

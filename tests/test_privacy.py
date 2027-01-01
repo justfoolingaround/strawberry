@@ -142,3 +142,39 @@ def test_incognito_set_from_the_start_hides_what_is_watched(fake, library):
         assert is_private() and controller._book.incognito
     finally:
         set_private(False)
+
+
+@pytest.mark.parametrize(
+    ("clean_up", "shown"), [(shareable, "<<link>>"), (loggable, "<link>")]
+)
+def test_a_malformed_link_is_hidden_not_a_crash(clean_up, shown):
+    """The bug this catches: a title holding `https://[broken` made the cleaning
+    itself raise, taking the log line or the error with it."""
+    assert clean_up(f"see https://[broken{SIGNATURE} now") == f"see {shown} now"
+
+
+def test_a_magnet_in_capitals_is_cut_like_any_other():
+    shouting = MAGNET.replace("magnet:", "MAGNET:")
+    assert clean(loggable(shouting)) and clean(shareable(shouting))
+
+
+def test_the_status_screen_shows_no_link_from_a_title():
+    """The bug this catches: titles went onto the screen everyone watching sees
+    as they were, a signed link in one included."""
+    from strawberry.app.models import Item
+    from strawberry.app.quality.buffering import Buffering
+    from strawberry.app.screens.status import buffering_message, status_message
+
+    titled = Item(id="q1", title=f"watch {SIGNED}", kind="url", detail="-")
+    up_next = status_message("idle", f"from {SIGNED}", [titled], None)
+    buffering = buffering_message(
+        title=titled.title,
+        stream="720p30",
+        position=1.0,
+        duration=None,
+        reading=Buffering(have=1, need=2, eta=None),
+        channel=None,
+    )
+    for shown in (up_next.detail, *up_next.upcoming, *buffering.facts):
+        assert clean(shown), shown
+    assert up_next.upcoming == ("watch <cdn.example.com>",)

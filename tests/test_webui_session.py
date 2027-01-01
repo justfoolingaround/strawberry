@@ -15,6 +15,7 @@ from strawberry.app.library.files import MediaFolder
 from strawberry.app.player.controller import Controller
 from strawberry.app.resume.ledger import Ledger
 from strawberry.app.resume.records import SavedChannel, SavedItem
+from strawberry.common.logs import is_private, set_private
 
 from .support.webui import LIGHT, PASSWORD, join, until
 
@@ -425,7 +426,7 @@ async def test_incognito_leaves_no_plays_and_no_queue_in_the_ledger(
 async def test_incognito_keeps_what_is_watched_out_of_the_log(
     fake, library, tmp_path, capfd
 ):
-    from strawberry.common.logs import hidden, is_private
+    from strawberry.common.logs import hidden
 
     async with started(fake, library, Ledger(tmp_path / "l.sqlite3")) as (http, _):
         assert hidden("A Title") == "A Title"
@@ -434,3 +435,26 @@ async def test_incognito_keeps_what_is_watched_out_of_the_log(
         await http.post("/api/queue", json={"file": "first.mp4"})
         await http.post("/api/settings", json={"incognito": False})
     assert not is_private()
+
+
+async def test_a_restored_session_never_turns_incognito_off(fake, library, tmp_path):
+    """The bug this catches: picking the last session up restored its settings,
+    incognito off included, over a configuration that asked for incognito."""
+    path = tmp_path / "ledger.sqlite3"
+    await _stopped_mid_song(fake, library, path)
+    fake.voice_states = [{"channel_id": fake.channel_id, "user_id": "555"}]
+    controller = Controller(
+        lambda: Strawberry(fake.token),
+        MediaFolder(library),
+        settings=LIGHT.model_copy(update={"incognito": True}),
+        ledger=Ledger(path),
+    )
+    await controller.start()
+    try:
+        await controller.wait_ready(10)
+        await until(lambda: controller.state().current is not None, "picked up")
+        assert controller.settings.incognito
+        assert is_private()
+    finally:
+        await controller.close()
+        set_private(False)

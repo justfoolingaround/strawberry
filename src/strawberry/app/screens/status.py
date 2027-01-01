@@ -10,6 +10,7 @@ from strawberry.app.screens.constants import (
 )
 from strawberry.app.screens.slate_art import Kind as StatusKind
 from strawberry.app.screens.slate_art import Message
+from strawberry.common.privacy import shareable
 
 
 def channel_label(channel: Channel | None) -> str:
@@ -44,7 +45,7 @@ def buffering_message(
         kind="buffering",
         headline="Buffering",
         detail=reading.text,
-        facts=(title, stream, where),
+        facts=(shareable(title), stream, where),
         progress=reading.fraction,
         channel=channel_label(channel),
     )
@@ -66,8 +67,8 @@ def status_message(
     return Message(
         kind=kind,
         headline=headline,
-        detail=detail,
-        upcoming=tuple(item.title for item in queue[:TITLES_LISTED]),
+        detail=shareable(detail),
+        upcoming=tuple(shareable(item.title) for item in queue[:TITLES_LISTED]),
         queued=len(queue),
         channel=channel_label(channel),
     )

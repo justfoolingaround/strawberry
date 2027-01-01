@@ -67,8 +67,11 @@ ADDRESS_SALT_BYTES = 16
 LINK_PATTERN = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{1,15}://[^\s'\"<>]+")
 """A link of any scheme (http, rtmp, rtsp, ws ...), up to whitespace or a quote."""
 
-MAGNET_PATTERN = re.compile(r"\bmagnet:\?[^\s'\"<>]+")
+MAGNET_PATTERN = re.compile(r"\bmagnet:\?[^\s'\"<>]+", re.IGNORECASE)
 """A magnet link, trackers and all."""
+
+UNREADABLE_LINK = "<link>"
+"""What a link too malformed to take apart is shown and logged as."""
 
 MAGNET_HASH_CHARS = 8
 """How much of a magnet's info hash is kept, to tell two apart."""

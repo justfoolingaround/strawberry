@@ -25,6 +25,7 @@ from strawberry.common.logs import (
     get_logger,
     level_for_verbosity,
     playing,
+    set_private,
 )
 
 # Built from parts: a dummy in the shape of a Discord token, which secret
@@ -238,6 +239,72 @@ def test_the_trail_names_what_changed_and_nothing_else(logs):
     assert "phase: Connecting to Discord... -> -" in messages[2]
 
 
+def test_the_trail_names_no_title_while_incognito(logs):
+    """The bug this catches: the state trail logged every title as it changed,
+    incognito or not."""
+    from strawberry.app.models import Item
+
+    def item(title: str, id: str) -> Item:
+        return Item(id=id, title=title, kind="url", detail="-")
+
+    fields = {
+        "status": "idle",
+        "ready": True,
+        "channel": None,
+        "settings": Settings(),
+        "position": 0.0,
+        "position_at": 0.0,
+        "duration": None,
+        "seekable": False,
+    }
+    trail = StateTrail()
+    set_private(True)
+    try:
+        trail.observe(State(**fields, current=None, queue=[]))
+        trail.observe(
+            State(
+                **fields,
+                current=item("Secret Film", "q1"),
+                queue=[item("Hidden Show", "q2")],
+            )
+        )
+    finally:
+        set_private(False)
+    said = " ".join(e.message for e in logs.records if e.component == "state")
+    assert "Secret Film" not in said and "Hidden Show" not in said
+    assert "(private) (q1)" in said and "queue: 0 [] -> 1 []" in said
+
+
+def test_an_exception_and_its_causes_reach_the_log_cleaned(configured):
+    """The bug this catches: an exception's text (and its cause's) was written
+    outside the message, past the cleaning: signed links and all."""
+    from .test_privacy import SIGNED, clean
+
+    file = configured("DEBUG")
+    try:
+        try:
+            raise OSError(f"could not read {SIGNED}")
+        except OSError as inner:
+            raise RuntimeError(f"gave up on {SIGNED}") from inner
+    except RuntimeError:
+        get_logger("t").exception("it failed")
+    text = written(file)
+    assert "RuntimeError: gave up on https://cdn.example.com" in text
+    assert "OSError: could not read https://cdn.example.com" in text
+    assert clean(text), text
+
+
+def test_the_structured_log_keeps_no_secret_in_its_fields(configured):
+    from .test_privacy import SIGNED, clean
+
+    file = configured("DEBUG", structured=True)
+    with logger.contextualize(source=SIGNED):
+        get_logger("t").info("with a field")
+    text = written(file)
+    assert "cdn.example.com" in text
+    assert clean(text), text
+
+
 def test_a_command_is_logged_with_named_arguments_and_no_secrets(logs):
     class Player:
         @command
@@ -401,7 +468,6 @@ def test_a_callback_that_kept_the_first_items_context_names_the_item_playing_now
 
 def test_while_private_the_item_and_command_arguments_are_hidden(configured):
     from strawberry.app.player.commands import command
-    from strawberry.common.logs import set_private
 
     @command
     def enqueue(url: str) -> None:
