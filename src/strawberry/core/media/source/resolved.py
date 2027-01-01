@@ -14,6 +14,10 @@ from tenacity import (
 )
 
 from strawberry.common.logs import get_logger
+from strawberry.core.media.source.constants import (
+    RESOLVE_ATTEMPTS,
+    RESOLVE_RETRY_SECONDS,
+)
 from strawberry.core.media.source.errors import brief as brief
 from strawberry.core.media.source.pyav_source import PyAVSource
 from strawberry.core.media.source.resolve.constants import HIGHEST
@@ -55,10 +59,8 @@ def _worth_resolving_again(failure: BaseException) -> bool:
 class ResolvedSource(Source):
     """A link, looked up to addresses and looked up again on every acquisition."""
 
-    ATTEMPTS: Annotated[
-        ClassVar[int], "Look up, prove it opens, and if it does not, look up again."
-    ] = 3
-    RETRY_SECONDS: ClassVar[float] = 3.0
+    ATTEMPTS: ClassVar[int] = RESOLVE_ATTEMPTS
+    RETRY_SECONDS: ClassVar[float] = RESOLVE_RETRY_SECONDS
 
     def __init__(
         self, query: str, resolve: Resolver, max_height: int = HIGHEST

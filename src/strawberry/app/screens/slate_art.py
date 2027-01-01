@@ -90,9 +90,8 @@ CUT_MARKS = frozenset({"Mn", "Mc", "Me", "Cf"})
 
 @final
 class _Lettering:
-    """Draws text. What the bundled font covers is drawn with it, so Latin looks the
-    same on any host; anything else goes to Skia's paragraph engine, which shapes
-    scripts like Devanagari and borrows an installed font for each character."""
+    """Draws text in the bundled font where it covers it (Latin), and otherwise with
+    Skia's paragraph engine, which shapes any script with an installed font."""
 
     def __init__(self, face: skia.Typeface) -> None:
         self._face: skia.Typeface = face

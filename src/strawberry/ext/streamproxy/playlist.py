@@ -17,10 +17,8 @@ from strawberry.ext.streamproxy.constants import (
 
 @final
 class Numbering:
-    """Gives each kept segment of one playlist a number that never repeats or skips.
-
-    Leaving segments out of a live playlist would otherwise make the player see
-    the sequence jump; with these numbers it sees only new segments arriving."""
+    """Numbers each kept segment of one playlist without repeats or gaps, so a
+    player sees no jump where segments were left out, only new ones arriving."""
 
     def __init__(self) -> None:
         self._seen: dict[str, int] = {}
@@ -72,10 +70,8 @@ def rewrite(
     segments: SegmentFilter | None = None,
     keep_all: bool = False,
 ) -> Rewritten:
-    """`text` (the playlist at `base`) with every address pointing at `local(address)`.
-
-    A media playlist also loses what `segments` rejects; `numbering` keeps the
-    sequence a live playlist shows the player unbroken."""
+    """`text` (the playlist at `base`) pointing at `local(address)`, less what
+    `segments` rejects; `numbering` keeps a live playlist's sequence unbroken."""
     playlist = m3u8.loads(text)
 
     def point(uri: str | None, suffix: str) -> str | None:

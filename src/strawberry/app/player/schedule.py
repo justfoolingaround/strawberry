@@ -6,6 +6,7 @@ Nothing here wakes up on a fixed beat: a review says when it next needs to run
 
 import asyncio
 from collections.abc import Callable
+from typing import final
 
 from strawberry.app.player.constants import (
     MIN_REVIEW_SECONDS,
@@ -49,6 +50,7 @@ def earliest(*delays: float | None) -> float | None:
     return min(due) if due else None
 
 
+@final
 class Review:
     """Calls `review` soon after a nudge, and again when its returned delay runs out."""
 
@@ -72,7 +74,8 @@ class Review:
     def nudge_from_thread(self) -> None:
         try:
             _ = self._loop.call_soon_threadsafe(self.nudge)
-        except RuntimeError:
+        except RuntimeError as exc:
+            logger.debug("no more reviews: the loop has closed ({})", exc)
             self._stopped = True
 
     def stop(self) -> None:

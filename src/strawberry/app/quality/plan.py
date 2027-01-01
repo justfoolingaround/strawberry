@@ -138,9 +138,8 @@ def grow_floor(
     native: tuple[int, int, float],
     caps: Recommendation | None = None,
 ) -> tuple[int, int, int] | None:
-    """The floor "auto" needs for an item of `native` size and rate, or None if
-    the stream as it is already carries it. It stays within `caps`: on a device
-    that makes 720p60 and 1080p30, a 60 fps item gets 720p60."""
+    """The floor "auto" needs for an item of `native` size and rate within `caps`
+    (720p60 for a 60 fps item, where 1080p60 does not keep up), or None."""
     have_w, have_h, have_fps = _auto_within(settings, caps, floor or AUTO_START)
     width, height, rate = native
     want_w = (
@@ -190,9 +189,8 @@ def measured_move(
     native: tuple[int, int, float],
     size: tuple[int, int, int],
 ) -> Qualified | None:
-    """How the survey made `size` from a source bigger than it, if it did, from
-    one at least as big as this one: the decoder and encoder for that item
-    (scaling or rate cuts move the work). A 4K source is not a 1080p one."""
+    """How the survey made `size` from a source at least as big as this one, if it
+    did: the pair for that item (a 4K source is not a 1080p one)."""
     if caps is None or _sent_whole(native, size):
         return None
     return next(
@@ -211,10 +209,8 @@ def measured_pair(
     native: tuple[int, int, float] | None,
     size: tuple[int, int, int],
 ) -> tuple[str, str] | None:
-    """The (decoder, encoder) the survey qualified for an item of `native` size
-    sent as `size`, when no conversion of one that big was measured: the pair
-    measured at `size` itself, not one that only kept up elsewhere. A bigger
-    source decodes in software then: nothing says the hardware keeps up."""
+    """The pair qualified at `size` itself, for an item no measured conversion
+    covers; a bigger one decodes in software, as nothing says hardware keeps up."""
     if caps is None:
         return None
     measured = next(

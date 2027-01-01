@@ -7,6 +7,8 @@ into 16:9; instead it is scaled to fit and padded with black bars.
 
 from __future__ import annotations
 
+from typing import final
+
 import av
 import av.filter
 from av import VideoFrame
@@ -15,6 +17,7 @@ from strawberry.core.media.accel import ScaleMode
 from strawberry.core.media.source.constants import FULL_RANGE, PLANAR_420
 
 
+@final
 class Fitter:
     """Scale to fit inside `width` x `height`, centre, pad with black; crop to
     `display` first when a hardware decoder hands out the coded size (1088 rows)."""

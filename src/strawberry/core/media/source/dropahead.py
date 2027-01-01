@@ -56,9 +56,8 @@ def length_size(extradata: bytes | None) -> int | None:
 
 @final
 class DropAhead:
-    """For a whole-number cut (60 to 30 keeps every other picture), the grid of
-    pictures kept, learned from those the cadence keeps, tells which packets it
-    will drop; those no picture refers to are not decoded at all."""
+    """For a whole-number cut (60 to 30), tells from the grid of kept pictures which
+    packets will be dropped; those no picture refers to are not decoded at all."""
 
     def __init__(
         self,

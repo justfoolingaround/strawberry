@@ -229,9 +229,8 @@ class Playback:
         return target
 
     def refresh(self) -> float | None:
-        """Make what is buffered ahead again from here, because how it is drawn has
-        changed (a subtitle track): frames already made keep the old picture.
-        None for a source that reads nothing ahead, where it takes effect at once."""
+        """Make what is buffered ahead again from here, as how it is drawn changed (a
+        subtitle track); None where nothing is read ahead, as it applies at once."""
         if not self.source.seekable or self.source.buffered_until is None:
             return None
         at = self.position  # while stalled, ending it would give the slate's

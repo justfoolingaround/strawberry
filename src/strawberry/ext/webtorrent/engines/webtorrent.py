@@ -67,7 +67,7 @@ def find_module() -> Path | None:
     return None
 
 
-class _File(BaseModel):
+class _File(BaseModel, frozen=True):
     index: int
     path: str
     length: int
@@ -78,7 +78,7 @@ class _Subtitle(BaseModel, frozen=True):
     url: str
 
 
-class _Answer(BaseModel):
+class _Answer(BaseModel, frozen=True):
     id: int | None = None
     ok: bool = True
     error: str | None = None

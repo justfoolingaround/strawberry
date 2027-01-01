@@ -1,5 +1,7 @@
 """A line in the log for every change of what the player is doing."""
 
+from typing import final
+
 from strawberry.app.events.constants import TRAIL_QUEUE_TITLES
 from strawberry.app.models import State
 from strawberry.common.logs import get_logger, hidden, is_private
@@ -39,6 +41,7 @@ def facts(state: State) -> dict[str, str]:
     }
 
 
+@final
 class StateTrail:
     def __init__(self) -> None:
         self._last: dict[str, str] | None = None

@@ -92,3 +92,9 @@ ENCODER_FLAG = "V"
 
 V4L2_PTS_SLACK = 2
 """Ticks a V4L2 picture's time may be off its packet's (the block rounds to us)."""
+
+HARDWARE_DECODERS = (V4L2_H264, CUVID_H264)
+"""The in-process hardware decoders that can be set up."""
+
+HARDWARE_ENCODERS = (V4L2_H264, NVENC_H264, QSV_H264)
+"""The in-process hardware encoders that can be set up."""

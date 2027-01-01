@@ -14,11 +14,8 @@ from strawberry.core.media.source.constants import (
 
 @final
 class EncodeLoad:
-    """Measures how much of real time decoding and encoding take, and decides which
-    frames to leave out so an encoder slower than the source still runs evenly.
-
-    A live source cannot be waited for; an encoder that is too slow otherwise falls
-    behind until the sender drops a whole backlog at once, which is the stutter."""
+    """Measures the share of real time decoding and encoding take, and leaves frames
+    out evenly when they are slower than a live source, rather than all at once."""
 
     def __init__(self) -> None:
         self._busy: float = 0.0

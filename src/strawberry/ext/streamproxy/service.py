@@ -41,9 +41,8 @@ class StreamProxy:
         *,
         follow: bool = False,
     ) -> Streams:
-        """`streams` served locally; `segments` may cut HLS segments out. `follow`
-        serves a live playlist as one stream, read on a steady clock (for a stream
-        meant to be watched at its live edge, which ffmpeg's reader falls behind)."""
+        """`streams` served locally; `segments` may cut HLS segments out; `follow`
+        serves a live playlist as one stream on a steady clock (ffmpeg lags it)."""
         if not needs_proxy(streams.headers, hls=streams.hls, cutting=segments):
             return streams
         self._server.start()

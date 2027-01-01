@@ -159,9 +159,8 @@ class FrameBuffer[T: VideoPayload]:
             self._cond.notify_all()
 
     def get(self) -> Entry[T] | None:
-        """The next entry, waiting for one; None once ended and drained, or
-        `SourceFailed` once drained if the producer failed. A wait given up on
-        (see `cancel`) raises `ReadCancelled`."""
+        """The next entry, waiting for one; None once drained, `SourceFailed` if the
+        producer failed, and `ReadCancelled` for a wait given up on (`cancel`)."""
         with self._cond:
             while True:
                 if self._stopped:

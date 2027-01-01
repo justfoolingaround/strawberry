@@ -251,9 +251,8 @@ class ProxyServer:
     async def _look(
         self, session: Session, upstream: str, queue: asyncio.Queue[Piece | None]
     ) -> None:
-        """Queue the playlist's new segments until it ends or fails, then the end.
-
-        Whatever stops it, the end is queued: a player is never left waiting."""
+        """Queue the playlist's new segments until it ends or fails, then the end
+        (whatever stops it): a player is never left waiting."""
         try:
             await self._reload(session, upstream, queue)
         except asyncio.CancelledError:

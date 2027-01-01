@@ -12,7 +12,6 @@ from av.video.stream import VideoStream
 
 from strawberry.common.logs import get_logger
 from strawberry.core.media.accel.constants import (
-    CUVID_H264,
     SOFTWARE,
     V4L2_DECODE_BUFFERS,
     V4L2_H264,
@@ -27,9 +26,6 @@ from strawberry.core.media.source.types import Decoder
 from strawberry.core.media.typed_av import as_video_decoder, video_context
 
 logger = get_logger("sources")
-
-HARDWARE_DECODERS = (V4L2_H264, CUVID_H264)
-"""The in-process hardware decoders this module knows how to set up."""
 
 
 @final
@@ -52,10 +48,8 @@ class PacedDecoder:
         self._discard: set[int] = set()
 
     def _restamp(self, frames: list[VideoFrame]) -> None:
-        """Give each picture the time of the packet it came from. The V4L2 block
-        hands times back shifted (a stream starting below zero wraps by 2^32 us,
-        4294 s): the shift is learned against the packets given, and learned again
-        if a picture stops matching one."""
+        """Give each picture its packet's time. V4L2 hands times back shifted (below
+        zero wraps by 2^32 us): the shift is learned, and relearned on a mismatch."""
         for frame in frames:
             if frame.pts is None or not self._waiting:
                 continue

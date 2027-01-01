@@ -718,9 +718,8 @@ class PyAVSource:
         return opened.encoder
 
     def _open_decoder(self, family: str) -> Decoder[VideoFrame]:
-        """The hardware decoder asked for, if it opens. Its pictures sit in uncached
-        memory (the CPU reads them 5-9x slower): one that must be scaled is copied
-        out first, or, where that is not known to be needed, decoded in software."""
+        """The hardware decoder asked for, if it opens. Its pictures are in uncached
+        memory (5-9x slower): scaled ones are copied out or decoded in software."""
         name = self.accel.decoder_for(family)
         stream = self.video_stream.codec_context
         scaled = stream.width > self.width or stream.height > self.height
@@ -771,6 +770,7 @@ class PyAVSource:
         try:
             return [*self.video_decoder.decode(packet)]
         except EOFError:
+            logger.trace("the video decoder has given all it had")
             return []
         except (FFmpegError, DecoderStalled) as exc:
             if self.decoder_name == SOFTWARE:
@@ -798,6 +798,7 @@ class PyAVSource:
         try:
             return encoder.encode(frame)
         except EOFError:
+            logger.trace("the video encoder has given all it had")
             return []
         except (FFmpegError, EncoderFailed) as exc:
             if self._stop.is_set():

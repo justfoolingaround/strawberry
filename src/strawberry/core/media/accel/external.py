@@ -190,9 +190,8 @@ class SystemEncoder:
             self._ended.set()
 
     def _watch(self) -> None:
-        """Kill a child that stopped reading, stopped making pictures or closed its
-        output while alive, so a producer blocked on it wakes with an error. Runs
-        until we end the child ourselves, not merely until its output ends."""
+        """Kill a child that stopped reading or making pictures, or closed its output
+        alive, so a blocked producer wakes; runs until we end the child ourselves."""
         while not self._closing.wait(SYSTEM_WATCH_SECONDS):
             if self._child.poll() is not None:
                 return  # gone: the next encode says why

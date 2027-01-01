@@ -156,9 +156,8 @@ class InnerTube:
             return answer
 
     async def video(self, video_id: str) -> VideoFacts | None:
-        """The title, length and channel of a video, or None if nobody says.
-
-        An answer is kept a few minutes: a link is named when queued, then played."""
+        """The title, length and channel of a video, or None if nobody says; kept a
+        few minutes, as a link is named when queued and again when played."""
         kept = self._facts.get(video_id)
         if kept is not None:
             return kept

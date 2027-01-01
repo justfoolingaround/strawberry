@@ -10,9 +10,8 @@ from strawberry.ext.streamproxy.constants import TIMELINE_SEGMENTS
 
 @final
 class Timeline:
-    """Seconds into one followed stream, mapped to when they were captured.
-
-    Written by the proxy's thread as segments go out, read by the player's."""
+    """Seconds into one followed stream, mapped to when they were captured:
+    written by the proxy's thread as segments go out, read by the player's."""
 
     def __init__(self) -> None:
         self._lock: threading.Lock = threading.Lock()

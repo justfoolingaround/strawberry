@@ -134,11 +134,8 @@ def _address_tag(match: re.Match[str]) -> str:
 
 
 def _current_play(record: "Record") -> None:
-    """Give a line from an older play's context what is playing now.
-
-    Socket callbacks keep the context of when the socket opened, which is
-    the first item of a session; without this they name that item forever.
-    """
+    """Give a line from an older play's context what is playing now: socket
+    callbacks keep the context of the session's first item, and named it forever."""
     extra = cast("dict[str, object]", record["extra"])
     token = extra.get("play_token")
     if token is None or token == _playing[0]:

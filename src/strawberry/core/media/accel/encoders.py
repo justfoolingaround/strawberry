@@ -21,9 +21,6 @@ from strawberry.core.media.accel.constants import (
 )
 from strawberry.core.media.typed_av import video_context
 
-HARDWARE_ENCODERS = (V4L2_H264, NVENC_H264, QSV_H264)
-"""The in-process hardware encoders this module knows how to set up."""
-
 
 class EncoderSetup(Frozen):
     """What one hardware encoder is told, for one picture size and rate."""

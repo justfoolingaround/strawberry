@@ -65,10 +65,8 @@ def next_segments(
     segments: SegmentFilter | None,
     edge: int,
 ) -> Next:
-    """The segments of `text` (the playlist at `base`) numbered after `newest`.
-
-    The first look (`newest` None) starts `edge` segments from the end. What a source
-    cuts is never sent; what it announces ahead is, once a real segment is kept."""
+    """The segments of `text` (at `base`) after `newest`, or the last `edge` at first;
+    cut segments never go out, announced ones do once a real one is kept."""
     playlist = m3u8.loads(text)
     unwanted = frozenset[int]() if segments is None else segments.unwanted(playlist)
     first = int(playlist.media_sequence or 0)

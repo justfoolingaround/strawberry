@@ -85,9 +85,8 @@ class YouTubeExtension(SourceExtension):
 
     @override
     async def streams(self, url: str, *, max_height: int) -> Streams | None:
-        """Return playback addresses respecting the requested height.
-
-        A video known not to be live skips the lookup's live-only steps."""
+        """Playback addresses within the requested height; a video known not to be
+        live skips the lookup's live-only steps."""
         service = self._service()
         if await self._finished(url):
             try:

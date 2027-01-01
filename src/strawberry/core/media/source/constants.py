@@ -135,5 +135,11 @@ H264_SLICE_TYPES = frozenset({1, 5})
 H264_DISPOSABLE_TYPES = frozenset({1, 6, 9, 12})
 """NAL types a packet left undecoded may hold: slices, SEI, delimiters, filler."""
 
+RESOLVE_ATTEMPTS = 3
+"""Look up a link, prove it opens, and if it does not, look up again: this often."""
+
+RESOLVE_RETRY_SECONDS = 3.0
+"""How long to wait between those lookups."""
+
 AVCC_VERSION = 1
 """First byte of an MP4-style (avcC) H.264 header, whose NALs are length-prefixed."""

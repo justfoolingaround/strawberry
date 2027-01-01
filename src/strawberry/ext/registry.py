@@ -403,9 +403,8 @@ class Extensions:
         return slot
 
     def settings_form(self, extension_id: str) -> SettingsForm:
-        """An extension's settings, as the settings screen shows them.
-
-        LookupError when there is no such extension with settings."""
+        """An extension's settings, as the settings screen shows them; LookupError
+        when there is no such extension with settings."""
         return form(self._settings_of(self._configurable(extension_id)))
 
     def change_settings(

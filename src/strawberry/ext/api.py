@@ -53,9 +53,8 @@ class ExtensionError(Exception):
 
 
 class ExtensionSettings(BaseModel):
-    """What a person may set for one extension. Every field has a default, its
-    `title` and `description` are what the settings screen shows, and a
-    `SecretStr` field is never shown back, only whether it is set."""
+    """What a person may set for one extension: every field has a default and a
+    title; a `SecretStr` is never shown back, only whether it is set."""
 
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True, extra="forbid")
 
@@ -323,9 +322,8 @@ class Extension:
         _ = preference
 
     def configure(self, settings: ExtensionSettings) -> None:
-        """What was set for it, given before `attach` and again on every change.
-
-        Only an extension whose manifest names `settings` is given them."""
+        """What was set for it, before `attach` and on every change (only for an
+        extension whose manifest names `settings`)."""
         _ = settings
 
     def attach(self, host: Host) -> None:
