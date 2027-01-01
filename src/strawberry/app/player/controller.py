@@ -1156,13 +1156,15 @@ class Controller:
             # not if something queued meanwhile has started the next runner
             self._reset_playing()
 
-    def _reset_playing(self) -> None:
+    def _reset_playing(self, keep_error: bool = False) -> None:
+        """Nothing is playing; why the last item failed stays up if `keep_error`."""
         self._playback = None
         self._current = self._entry = None
         self._paused = False
         self._status = "idle"
         self._phase = None
-        self._slate_kind, self._slate_detail = "idle", ""
+        if not (keep_error and self._slate_kind == "error"):
+            self._slate_kind, self._slate_detail = "idle", ""
 
     def _interrupt_current(self, why: str) -> None:
         if self._interrupt is not None and not self._interrupt.done():
@@ -1192,7 +1194,7 @@ class Controller:
             # A runner cancelled for a new one must not reset what the new one does.
             if mine or self._runner is None:
                 self._ahead.drop()
-                self._reset_playing()
+                self._reset_playing(keep_error=True)  # a stop clears it after
                 self._publish()
 
     async def _work_through_queue(self) -> bool:
@@ -1445,7 +1447,8 @@ class Controller:
     def _back_to_slate(self, stage: Stage) -> None:
         if stage.playback.controls.paused:
             stage.playback.resume()
-        self._slate_kind, self._slate_detail = "idle", ""
+        if self._slate_kind != "error":  # why it failed stays until what comes next
+            self._slate_kind, self._slate_detail = "idle", ""
         stage.art.show(self._slate_message())
         stage.playback.play_source(stage.slate)
 

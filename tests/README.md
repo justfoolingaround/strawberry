@@ -373,6 +373,10 @@ first, then the source was fixed.
   (`test_twitch_live.py`)
 - **A reopen whose sound failed left the picture's container open.** It is
   closed before acquiring afresh. (`test_source_lifecycle.py`)
+- **Why an item failed was wiped off the stream at once.** The error slate was
+  drawn, then the return to the slate, and the queue winding down, drew the
+  idle one over it. It now stays until the next item opens or playback is
+  stopped. (`test_webui_playback.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

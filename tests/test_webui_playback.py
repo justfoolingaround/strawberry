@@ -559,3 +559,33 @@ async def test_an_item_that_keeps_failing_says_so_and_the_queue_moves_on(
     collecting.cancel()
     errors = [m for m in pushed if m["type"] == "notice" and m["kind"] == "error"]
     assert any("first" in m["message"] and "failing" in m["message"] for m in errors)
+
+
+async def test_why_an_item_failed_stays_on_the_stream_until_what_comes_next(
+    web, fake, monkeypatch
+):
+    """The bug this catches: the error slate was drawn, then the return to the
+    slate at the end of the item drew the idle one over it at once."""
+    from strawberry.core.playback import track as track_module
+
+    monkeypatch.setattr(track_module, "RESTART_DELAY", 0.01)
+    http, controller = web
+    await join(http, fake)
+    original = controller._take_source
+
+    async def broken(entry):
+        source = await original(entry)
+
+        def refuse(media):
+            raise RuntimeError("the file went bad")
+
+        monkeypatch.setattr(source, "reader", refuse)
+        return source
+
+    monkeypatch.setattr(controller, "_take_source", broken)
+    await http.post("/api/queue", json={"file": "first.mp4"})
+    await until(lambda: controller.state().error is not None, "the failure", 30)
+    await until(lambda: controller._runner is None, "the queue to wind down")
+    assert controller._slate_kind == "error"
+    await http.post("/api/queue", json={"file": "shows/second.mp4"})
+    await until(lambda: controller._slate_kind != "error", "the next item")
