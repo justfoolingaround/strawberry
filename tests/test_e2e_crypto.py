@@ -9,7 +9,7 @@ import pytest
 from strawberry.core.signaling.gateway import DiscordGateway
 from strawberry.core.transport import StreamConnection, base_connection
 
-from .support.client import go_live
+from .support.client import NEEDS_AES, go_live
 from .support.decode import decode_video
 from .support.fake_discord import AES, XCHACHA, FakeDiscord
 
@@ -85,6 +85,7 @@ async def test_an_unusable_cipher_fails_fast(
     assert closed, "the half-made connection was closed whole"
 
 
+@NEEDS_AES
 async def test_a_server_choosing_a_different_supported_mode_is_followed(
     monkeypatch, clip
 ):

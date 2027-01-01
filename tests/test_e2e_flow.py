@@ -21,9 +21,14 @@ import pytest
 
 from strawberry.core.signaling.gateway import DiscordGateway
 
-from .support.client import go_live, voice_audio
+from .support.client import NEEDS_AES, go_live, voice_audio
 from .support.decode import decode_opus, decode_video
-from .support.fake_discord import AES, XCHACHA, FakeDiscord, VoiceSession
+from .support.fake_discord import (
+    AES,
+    XCHACHA,
+    FakeDiscord,
+    VoiceSession,
+)
 
 pytestmark = pytest.mark.usefixtures("fast_time")
 
@@ -90,7 +95,7 @@ async def test_vp9_descriptor_describes_the_plain_frame(clip):
     assert session.descriptor_failures == []
 
 
-@pytest.mark.parametrize("mode", [AES, XCHACHA])
+@pytest.mark.parametrize("mode", [pytest.param(AES, marks=NEEDS_AES), XCHACHA])
 async def test_either_transport_cipher_works(clip, mode):
     session = (await viewed(clip, modes=(mode,))).session
     assert session.mode == mode

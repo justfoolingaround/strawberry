@@ -11,13 +11,21 @@ import contextlib
 from dataclasses import dataclass
 
 import aiohttp
+import pytest
 
 from strawberry.core.media.source import PlainSource
 from strawberry.core.playback import play as stream
 from strawberry.core.playback import play_voice as stream_voice_audio
 from strawberry.core.signaling.gateway import DiscordGateway, create_gateway_connection
+from strawberry.core.transport import base_connection
 
-from .fake_discord import FakeDiscord
+from .fake_discord import AES, FakeDiscord
+
+NEEDS_AES = pytest.mark.skipif(
+    not base_connection.ENCRYPTION_MODES[AES].available(),
+    reason="this machine's libsodium cannot do AES-256-GCM (no AES in the CPU)",
+)
+"""For a test that has the client choose AES-GCM: a Pi 4 cannot, and uses XChaCha."""
 
 
 @dataclass
