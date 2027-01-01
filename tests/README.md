@@ -272,6 +272,10 @@ first, then the source was fixed.
   raise; a magnet in capitals was not recognised; and picking up the last session
   could turn incognito off over the configuration. (`test_logging.py`,
   `test_privacy.py`, `test_webui_session.py`)
+- **Artwork skipped the certificate check.** The still taken for audio-only
+  artwork opened links itself, without the verified options playback uses. Every
+  open now gets the same options; a trusted certificate opens as a control.
+  (`test_source_network.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

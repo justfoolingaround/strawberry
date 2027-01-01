@@ -164,9 +164,10 @@ def _self_signed(folder: Path) -> tuple[Path, Path]:
     return cert, secret
 
 
-def test_a_server_whose_certificate_nobody_vouches_for_is_refused(mkv, tmp_path):
-    """The bug this catches: certificate checks were off for every network open,
-    so anyone between here and a media host could serve the stream."""
+@pytest.fixture
+def https(mkv, tmp_path):
+    """A clip served over HTTPS with a certificate no authority signed: its URL
+    and the certificate, to trust it by."""
     cert, secret = _self_signed(tmp_path)
     body = mkv.read_bytes()
 
@@ -186,9 +187,33 @@ def test_a_server_whose_certificate_nobody_vouches_for_is_refused(mkv, tmp_path)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        url = f"https://127.0.0.1:{server.server_port}/v.mkv"
-        with pytest.raises(FFmpegError):
-            probe.open_container(url).close()
+        yield f"https://127.0.0.1:{server.server_port}/v.mkv", cert
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a_server_whose_certificate_nobody_vouches_for_is_refused(https):
+    """The bug this catches: certificate checks were off for every network open,
+    so anyone between here and a media host could serve the stream."""
+    url, _ = https
+    with pytest.raises(FFmpegError):
+        probe.open_container(url).close()
+
+
+def test_the_same_server_opens_once_its_certificate_is_trusted(https, monkeypatch):
+    """The control: what refused the server above is the certificate check."""
+    url, cert = https
+    monkeypatch.setattr(probe.certifi, "where", lambda: str(cert))
+    probe.open_container(url).close()
+
+
+def test_artwork_checks_certificates_too(https, monkeypatch):
+    """The bug this catches: the still taken for audio-only artwork opened links
+    on its own, with no certificate check."""
+    from strawberry.app.library.still import still
+
+    url, cert = https
+    assert still(url) is None
+    monkeypatch.setattr(probe.certifi, "where", lambda: str(cert))
+    assert still(url) is not None

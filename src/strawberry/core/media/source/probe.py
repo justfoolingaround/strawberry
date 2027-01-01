@@ -51,16 +51,25 @@ def stalled(source: str, seconds: float) -> SourceStalled:
     return SourceStalled(f"nothing arrived from {host_of(source)} for {seconds:.0f}s")
 
 
-def open_container(source: str) -> InputContainer:
-    """The one place `av.open` is called, so the options cannot be missed. A
-    network source gets open and read deadlines; a file waits on its disk."""
-    if not is_network(source):
-        return av.open(source, container_options=dict(CONTAINER_OPTIONS))
+def container_options(source: str) -> dict[str, str]:
+    """What every `av.open` of `source` is given: a network source gets a read
+    deadline and certificates checked."""
     options = dict(CONTAINER_OPTIONS)
+    if not is_network(source):
+        return options
     options["rw_timeout"] = str(round(NETWORK_READ_SECONDS * MICROSECONDS))
     # FFmpeg's TLS finds no certificates of its own: without these every HTTPS
     # open fails verifying, and with verifying off any certificate passes.
     options["tls_verify"], options["ca_file"] = "1", certifi.where()
+    return options
+
+
+def open_container(source: str) -> InputContainer:
+    """The one place media is opened for playback. A network source gets open and
+    read deadlines; a file waits on its disk."""
+    options = container_options(source)
+    if not is_network(source):
+        return av.open(source, container_options=options)
     try:
         return av.open(
             source,

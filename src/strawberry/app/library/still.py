@@ -15,6 +15,7 @@ from PIL import Image
 
 from strawberry.app.library.constants import OPEN_TIMEOUT, QUALITY, WIDTH
 from strawberry.common.logs import get_logger
+from strawberry.core.media.source.probe import container_options
 from strawberry.core.media.typed_av import image_of
 
 logger = get_logger("still")
@@ -24,7 +25,9 @@ def still(source: str, at: float = 0.0, *, width: int = WIDTH) -> bytes | None:
     """A JPEG of `source` at `at` seconds, `width` wide; None if it has no
     picture or cannot be read. Blocks, so call it from a worker thread."""
     try:
-        with av.open(source, timeout=OPEN_TIMEOUT) as container:
+        with av.open(
+            source, container_options=container_options(source), timeout=OPEN_TIMEOUT
+        ) as container:
             if not container.streams.video:
                 return None
             stream = container.streams.video[0]
