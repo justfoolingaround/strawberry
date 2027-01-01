@@ -37,12 +37,18 @@ class RestartTally:
             int, "of `count`, the ones that failed (the rest ended cleanly)"
         ] = 0
         self.since: float = time.monotonic()
+        self.at: Annotated[float | None, "media time of the last frame sent"] = None
+        self.reached: Annotated[
+            float | None, "the furthest a failed run got: recovery must pass it"
+        ] = None
 
     def record(
         self, reason: str, *, exc_info: bool = False, failed: bool = True
     ) -> None:
         self.count += 1
         self.errors += failed
+        if self.at is not None:
+            self.reached = max(self.reached or self.at, self.at)
         if self.count <= self.VERBOSE_FAILURES:
             self.log.opt(exception=exc_info).error(
                 "{}: {} (attempt {}, retrying in {:.0f}s)",
@@ -61,6 +67,12 @@ class RestartTally:
             time.monotonic() - self.since,
             reason,
         )
+
+    def passed(self, at: float | None) -> bool:
+        """Whether a run sending media at `at` is past where the last ones failed:
+        replaying up to the same broken place again is no recovery."""
+        self.at = at
+        return at is None or self.reached is None or at > self.reached
 
     def ok(self) -> None:
         """Reset the tally after the source has actually delivered."""

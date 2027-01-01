@@ -283,6 +283,12 @@ first, then the source was fixed.
   and sent the picture after it first; and a live stream joined between key
   frames sent pictures referring to ones never sent. (`test_diagnostics.py`,
   `test_source_lifecycle.py`)
+- **A source failing at the same place was retried for ever.** Ten seconds of
+  media sent counted as recovered even when each reopening replayed the same
+  stretch from the start; and with no picture the reopening asked the empty
+  picture buffer where it had got to, so it always started over. Recovery now
+  has to get past where the last runs failed, and the sound alone reopens where
+  it was. (`test_playback.py`, `test_source_lifecycle.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

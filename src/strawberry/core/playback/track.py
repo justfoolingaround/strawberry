@@ -219,7 +219,7 @@ class Track[P]:
 
             self.sink.send(item.payload, rel)
             delivered[0] += 1
-            self._note_progress(delivered[0], restarts, rel - first_rel)
+            self._note_progress(delivered[0], restarts, rel - first_rel, item.pts)
 
     def _raise_if_stopped(self) -> None:
         if self.controls.stopped:
@@ -253,14 +253,14 @@ class Track[P]:
         time.sleep(max(delay, MIN_SLEEP))
 
     def _note_progress(
-        self, delivered: int, restarts: RestartTally, played: float
+        self, delivered: int, restarts: RestartTally, played: float, at: float | None
     ) -> None:
-        """`played`: seconds of media sent in this run."""
+        """`played`: seconds of media sent in this run; `at`: where in the media."""
         if delivered == 1:
             self.log.info("first frame from {}", type(self.source).__name__)
         elif delivered == 2:
             self.log.info("sent first packet to the wire")
-        if played >= RECOVERED_SECONDS:
+        if restarts.passed(at) and played >= RECOVERED_SECONDS:
             restarts.ok()
 
     def _begin(self, first: Timed[P], epoch: int) -> None:

@@ -498,12 +498,15 @@ def test_a_seek_is_not_stuck_behind_a_slow_reopen(clip, slow):
 class BreaksOnce(PlainSource):
     """Its first container breaks part-way; a reopen reads cleanly."""
 
+    FAIL_AFTER = 150
+
     def acquire(self):
         opened = super().acquire()
         if getattr(self, "broke", False):
             return opened
         self.broke = True
-        return replace(opened, container=Watched(opened.container, fail_after=150))
+        broken = Watched(opened.container, fail_after=self.FAIL_AFTER)
+        return replace(opened, container=broken)
 
 
 @pytest.mark.parametrize("held", [False, True], ids=["let-go", "held"])
@@ -526,6 +529,29 @@ def test_a_file_that_fails_part_way_reopens_where_it_got_to(clip, held):
     second, _ = source.reader("video")
     assert second is not first
     assert 0.5 < second.start_seconds == pytest.approx(max(times))
+    source.release(second)
+    source.discard()
+
+
+def test_the_sound_alone_that_fails_part_way_reopens_where_it_got_to(clip):
+    """The bug this catches: with no picture the reopening asked the (empty)
+    picture buffer where it had got to, so it started from the beginning and
+    replayed the same stretch for ever."""
+
+    class SoundBreaksOnce(BreaksOnce):
+        FAIL_AFTER = 60  # of fewer packets: the sound's alone
+
+    source = SoundBreaksOnce(str(clip))
+    _ = source.configure(H264, picture=False)
+    first, reader = source.reader("audio")
+    times = []
+    with pytest.raises(SourceFailed):
+        for item in reader.iter_timed():
+            times.append(item.pts)
+    source.release(first)
+    second, _ = source.reader("audio")
+    assert second is not first
+    assert 0.5 < second.start_seconds == pytest.approx(max(times), abs=0.05)
     source.release(second)
     source.discard()
 

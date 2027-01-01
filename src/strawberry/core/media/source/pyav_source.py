@@ -1083,8 +1083,10 @@ class PyAVSource:
 
     @property
     def read_until(self) -> float | None:
-        """How far into the media the picture's reader has got."""
-        return self._video_buf.read_until
+        """How far into the media the picture's reader has got (the sound's, when
+        there is no picture), for picking a failed source up where it was."""
+        buffer = self._video_buf if self.picture else self._audio_buf
+        return buffer.read_until
 
     @property
     def buffered_until(self) -> float | None:

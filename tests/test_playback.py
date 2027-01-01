@@ -228,9 +228,12 @@ class _Broken:
 
     seekable = True
 
-    def __init__(self, good_first: int = 0) -> None:
+    def __init__(self, good_first: int = 0, *, resumes: bool = False) -> None:
         self.opened = 0
         self.good_first = good_first
+        # each reopening picks up where the last got to, as a seekable file does;
+        # otherwise it plays the same stretch from the start again
+        self.resumes = resumes
 
     def reader(self, media: str) -> tuple[object, object]:
         self.opened += 1
@@ -241,7 +244,8 @@ class _Broken:
 
     def iter_timed(self):
         if self.opened <= self.good_first:
-            yield from [Timed(i * 0.001, b"x") for i in range(40)]
+            start = (self.opened - 1) * 0.04 if self.resumes else 0.0
+            yield from [Timed(start + i * 0.001, b"x") for i in range(40)]
         raise RuntimeError("the pipeline broke")
 
 
@@ -280,7 +284,8 @@ def test_a_repeating_source_or_one_that_recovers_is_not_given_up_on(monkeypatch)
     monkeypatch.setattr(track_module, "RESTART_DELAY", 0.01)
     # Recovered: the 40 frames of a good read (0.039 s) count as sustained here.
     monkeypatch.setattr(track_module, "RECOVERED_SECONDS", 0.03)
-    for repeat, source in ((True, _Broken()), (False, _Broken(good_first=20))):
+    recovering = _Broken(good_first=20, resumes=True)
+    for repeat, source in ((True, _Broken()), (False, recovering)):
         controls = PlaybackControls(Timeline())
         controls.repeat = repeat
         controls.expect_tracks(1)
@@ -301,6 +306,30 @@ def test_a_source_that_plays_a_little_then_fails_each_time_is_given_up_on(
     from strawberry.core.playback import track as track_module
 
     monkeypatch.setattr(track_module, "RESTART_DELAY", 0.01)
+    source = _Broken(good_first=1_000)
+    controls = PlaybackControls(Timeline())
+    controls.repeat = False
+    controls.expect_tracks(1)
+    thread = _track(source, controls).spawn()
+    deadline = time.monotonic() + 10
+    while not controls.finished and time.monotonic() < deadline:
+        time.sleep(0.01)
+    controls.stop()
+    thread.join(timeout=5)
+    assert controls.finished and controls.failure is not None
+    assert source.opened == 5
+
+
+def test_a_source_that_fails_at_the_same_place_each_time_is_given_up_on(
+    monkeypatch,
+):
+    """The bug this catches: each reopening replayed the same stretch from the
+    start, long enough to count as recovered, then failed at the same place;
+    so it was retried for ever."""
+    from strawberry.core.playback import track as track_module
+
+    monkeypatch.setattr(track_module, "RESTART_DELAY", 0.01)
+    monkeypatch.setattr(track_module, "RECOVERED_SECONDS", 0.03)
     source = _Broken(good_first=1_000)
     controls = PlaybackControls(Timeline())
     controls.repeat = False
