@@ -53,17 +53,23 @@ function titleOf(r: ProbeResultOut): string {
   }
 }
 
+/** How much faster than real time a pipeline must run for the server to use it:
+ * the backend's HEADROOM (strawberry/core/media/probe/constants.py). */
+export const HEADROOM = 1.25;
+
 /** One probe as a row: what ran, and how it went or why it did not. A pipeline
- * that works but runs slower than real time cannot keep up, and says so. */
+ * only works when it runs with the headroom the server asks for; one that barely
+ * keeps up is not used, and one slower than real time cannot keep up at all. */
 export function resultLine(r: ProbeResultOut): ResultLine {
   const job = r.job;
   const title = titleOf(r);
   if (r.status === "ok") {
     if (job.kind === "pipeline") {
-      const detail = `${r.realtime.toFixed(2)}× real time on ${r.cores.toFixed(1)} cores`;
-      return r.realtime < 1
-        ? { title, verdict: "Too slow", detail, tone: "warn" }
-        : { title, verdict: "Works", detail, tone: "ok" };
+      const speed = `${r.realtime.toFixed(2)}× real time on ${r.cores.toFixed(1)} cores`;
+      if (r.realtime >= HEADROOM) return { title, verdict: "Works", detail: speed, tone: "ok" };
+      if (r.realtime < 1) return { title, verdict: "Too slow", detail: speed, tone: "warn" };
+      const detail = `${speed}; it needs ${HEADROOM.toFixed(2)}× to be used`;
+      return { title, verdict: "No headroom", detail, tone: "warn" };
     }
     const detail =
       job.kind === "fixture" ? "Made" : `${Math.round(r.fps)} fps on ${r.cores.toFixed(1)} cores`;
@@ -80,10 +86,12 @@ export const probeKey = (r: ProbeResultOut, index: number): string => {
   return `${index}:${j.kind}:${j.encoder}:${j.decoder}:${j.width}x${j.height}@${j.fps}:${j.scale}`;
 };
 
-/** The probes worth showing: a test clip only when making it failed, since then
- * it explains why nothing else ran. */
+/** The probes worth showing: the saved survey's once one is done, else the latest
+ * attempt's (while it runs, and after it failed or was stopped, when nothing it
+ * measured was kept); a test clip only when making it failed, since then it
+ * explains why nothing else ran. */
 export const shownResults = (d: Diagnostics): ProbeResultOut[] => {
-  const results = d.state === "running" || !d.survey ? d.results : d.survey.results;
+  const results = d.state === "done" && d.survey ? d.survey.results : d.results;
   return results.filter((r) => r.job.kind !== "fixture" || r.status !== "ok");
 };
 
@@ -124,5 +132,23 @@ export function surveyStatus(d: Diagnostics): string {
       const on = testedOn(d.survey.made_at);
       return `Tested${on ? ` on ${on}` : ""}: ${d.survey.machine}, ${d.survey.cpus} cores.`;
     }
+  }
+}
+
+/** What is copied for a support request: everything the server said, the latest
+ * attempt (and why it failed) beside the saved survey and its advice. */
+export const supportReport = (d: Diagnostics): string => JSON.stringify(d, null, 1);
+
+/** The heading over the probes: whose they are. */
+export function resultsHeading(d: Diagnostics): string {
+  switch (d.state) {
+    case "running":
+      return "This test so far";
+    case "failed":
+      return "The test that failed";
+    case "cancelled":
+      return "The test that was stopped";
+    default:
+      return "Every test";
   }
 }

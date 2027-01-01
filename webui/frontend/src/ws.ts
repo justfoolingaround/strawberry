@@ -1,7 +1,7 @@
 import * as v from "valibot";
 import { endpoint } from "./base";
 import { auth, refetchState, setState, wsStatus } from "./session";
-import { notify } from "./toasts";
+import { notify, toast } from "./toasts";
 import { type WsMessage, WsMessageSchema } from "./types";
 
 let socket: WebSocket | null = null;
@@ -9,6 +9,8 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let attempt = 0;
 let everOpened = false;
 let wanted = false;
+/** Whether it was already said that the server sends what this page does not know. */
+let warned = false;
 
 const BACKOFF_FIRST_MS = 500;
 const BACKOFF_MAX_MS = 10_000;
@@ -47,6 +49,18 @@ function parseMessage(data: unknown): WsMessage | null {
   }
 }
 
+/** Act on one pushed message. One this page does not know means the server is
+ * newer than the page: said once, not dropped in silence. */
+export function receive(data: unknown): void {
+  const msg = parseMessage(data);
+  if (msg?.type === "state") setState(msg.state);
+  else if (msg?.type === "notice") notify(msg);
+  else if (!warned) {
+    warned = true;
+    toast("The server sent an update this page does not know. Reload to update it.", "error");
+  }
+}
+
 function open(): void {
   if (!wanted) return;
   wsStatus.value = "connecting";
@@ -60,11 +74,7 @@ function open(): void {
     if (everOpened) void refetchState();
     everOpened = true;
   };
-  ws.onmessage = (ev) => {
-    const msg = parseMessage(ev.data);
-    if (msg?.type === "state") setState(msg.state);
-    else if (msg?.type === "notice") notify(msg);
-  };
+  ws.onmessage = (ev) => receive(ev.data);
   ws.onclose = (ev) => {
     if (socket !== ws) return;
     socket = null;

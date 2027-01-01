@@ -393,12 +393,16 @@ const ProbeResult = v.object({
   keyframes: v.number(),
 });
 
+const PlanPoint = v.object({ width: v.number(), height: v.number(), fps: v.number() });
+
 const Qualified = v.object({
-  point: v.object({ width: v.number(), height: v.number(), fps: v.number() }),
+  point: PlanPoint,
   encoder: v.string(),
   decoder: v.string(),
   realtime: v.number(),
   cores: v.number(),
+  /** what was decoded to make `point`, when it was not `point` itself (scaled or rate-cut) */
+  source: nullable(PlanPoint),
 });
 
 const Recommendation = v.object({
@@ -408,6 +412,8 @@ const Recommendation = v.object({
   qualified: v.array(Qualified),
   prefer_codecs: v.array(v.string()),
   rationale: v.array(v.string()),
+  /** what the largest clip can be turned into, when it cannot be sent as it is */
+  transitions: v.array(Qualified),
 });
 
 const Survey = v.object({

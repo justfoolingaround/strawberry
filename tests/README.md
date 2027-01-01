@@ -218,6 +218,20 @@ first, then the source was fixed.
   which nothing could end; it is refused, and the queue goes on. Files of sound
   alone are no longer offered from torrents, since they cannot be opened.
   (`test_audio_only.py`, `test_torrent.py`)
+- **A source that failed after a moment was retried for ever.** 30 frames (0.6 s
+  of sound) counted as a recovery, so a corrupt stretch that played a little and
+  failed never ran out of tries; failures of one position also counted against
+  the next. Recovery now takes 10 s of sending, each position starts its own
+  count, and a live source that only ever ends cleanly has ended rather than
+  failed. (`test_playback.py`)
+- **The web remote trusted stale answers.** Hardware polls could overwrite the
+  answer to a start or stop; a hung request left buttons disabled; pipelines
+  without the server's headroom were shown as working; progress ran on while
+  buffering or disconnected; an unreachable server was shown as a failed login;
+  leaving search while it loaded left it loading for good; polls overlapped; and
+  incognito still handed titles and artwork to the phone's lock screen.
+  (frontend: `deviceSurvey`, `diagnostics`, `session`, `searching`, `usePolling`,
+  `mediasession`, `ws` tests)
 
 ### Open issues found while testing
 

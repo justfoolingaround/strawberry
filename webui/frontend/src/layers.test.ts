@@ -40,6 +40,7 @@ const STATE = [
   "mediasession",
   "nav",
   "palette",
+  "searching",
   "session",
   "storage",
   "theme",

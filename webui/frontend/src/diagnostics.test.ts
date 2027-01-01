@@ -4,9 +4,12 @@ import { describe, expect, it } from "vitest";
 import {
   adviceOf,
   engineName,
+  HEADROOM,
   probeKey,
   resultLine,
+  resultsHeading,
   shownResults,
+  supportReport,
   surveyStatus,
   testedOn,
 } from "./diagnostics";
@@ -95,8 +98,45 @@ describe("the device survey, in words", () => {
   it("warns about a pipeline that works but cannot keep up", () => {
     const slow = resultLine(probe({ realtime: 0.81, cores: 3.02 }, { kind: "pipeline" }));
     expect([slow.tone, slow.verdict]).toEqual(["warn", "Too slow"]);
-    const fast = resultLine(probe({ realtime: 1.0, cores: 1 }, { kind: "pipeline" }));
+    const fast = resultLine(probe({ realtime: HEADROOM, cores: 1 }, { kind: "pipeline" }));
     expect([fast.tone, fast.verdict]).toEqual(["ok", "Works"]);
+  });
+
+  it("does not call a pipeline that keeps up without the server's headroom working", () => {
+    for (const realtime of [1.0, 1.04, 1.24]) {
+      const line = resultLine(probe({ realtime, cores: 1 }, { kind: "pipeline" }));
+      expect([line.tone, line.verdict]).toEqual(["warn", "No headroom"]);
+      expect(line.detail).toMatch(/needs 1\.25× to be used$/);
+    }
+  });
+
+  it("copies everything the survey found for support, how each size was made included", () => {
+    const copied = JSON.parse(supportReport(done));
+    const advice = copied.survey.recommendation;
+    expect(advice.qualified[0]).toHaveProperty("source", null);
+    expect(advice.transitions).toEqual([
+      expect.objectContaining({
+        point: { width: 1280, height: 720, fps: 60 },
+        source: { width: 1920, height: 1080, fps: 60 },
+      }),
+    ]);
+    const failed: Diagnostics = {
+      ...done,
+      state: "failed",
+      error: "OSError: no space",
+      results: [probe({})],
+    };
+    expect(JSON.parse(supportReport(failed))).toMatchObject({ error: "OSError: no space", results: [{}] });
+  });
+
+  it("after a test failed or was stopped, shows that test, not the saved one", () => {
+    const attempt = probe({ status: "timeout" });
+    for (const state of ["failed", "cancelled"] as const) {
+      const d: Diagnostics = { ...done, state, results: [attempt] };
+      expect(shownResults(d)).toEqual([attempt]);
+    }
+    expect(resultsHeading({ ...done, state: "cancelled" })).toBe("The test that was stopped");
+    expect(shownResults(done)).toEqual(shownResults({ ...done, results: [attempt] })); // done: the saved one
   });
 
   it("names encoders run by the system's FFmpeg readably", () => {

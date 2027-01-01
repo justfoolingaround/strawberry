@@ -4,7 +4,7 @@ import { watchArtwork } from "../artwork";
 import { installShortcuts } from "../keyboard";
 import { installMediaSession, syncMediaSession } from "../mediasession";
 import { tab } from "../nav";
-import { auth, bootstrap, clock, state, wsStatus } from "../session";
+import { auth, bootProblem, bootstrap, clock, state, wsStatus } from "../session";
 import { toast } from "../toasts";
 import { classify, windowClass } from "../window";
 import { startSocket, stopSocket } from "../ws";
@@ -126,7 +126,15 @@ export function App() {
     <>
       {auth.value === "unknown" && (
         <div class="splash" aria-busy="true">
-          <span class="md-body-large">Loading…</span>
+          {bootProblem.value ? (
+            <p class="md-body-large" role="status">
+              Can’t reach the Strawberry server. Trying again…
+              <br />
+              <span class="md-body-small">{bootProblem.value}</span>
+            </p>
+          ) : (
+            <span class="md-body-large">Loading…</span>
+          )}
         </div>
       )}
       {auth.value === "out" && <Login />}

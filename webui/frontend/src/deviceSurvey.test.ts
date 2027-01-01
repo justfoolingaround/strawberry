@@ -21,6 +21,7 @@ import { ApiError, api } from "./api";
 import {
   deviceSurvey,
   refresh,
+  SURVEY_DEADLINE_MS,
   SURVEY_POLL_MS,
   startSurvey,
   stopSurvey,
@@ -28,7 +29,8 @@ import {
   surveyProblem,
   watchSurvey,
 } from "./deviceSurvey";
-import type { Diagnostics } from "./types";
+import { state, wsStatus } from "./session";
+import type { Diagnostics, State } from "./types";
 
 const get = vi.mocked(api.diagnostics);
 const start = vi.mocked(api.startDiagnostics);
@@ -64,6 +66,8 @@ describe("the device survey's state", () => {
     cancel.mockReset();
     deviceSurvey.value = null;
     surveyProblem.value = null;
+    state.value = null;
+    wsStatus.value = "connecting";
   });
   afterEach(() => {
     stop();
@@ -90,7 +94,7 @@ describe("the device survey's state", () => {
     get.mockReturnValueOnce(slow.promise);
     get.mockResolvedValue(status("done"));
     stop = watchSurvey();
-    await vi.advanceTimersByTimeAsync(SURVEY_POLL_MS * 10);
+    await vi.advanceTimersByTimeAsync(SURVEY_DEADLINE_MS - 1); // slow, but not yet given up on
     expect(get).toHaveBeenCalledTimes(1);
     slow.resolve(status("done"));
     await vi.advanceTimersByTimeAsync(0);
@@ -176,5 +180,101 @@ describe("the device survey's state", () => {
     expect(get).toHaveBeenCalledTimes(2);
     await refresh();
     expect(get).toHaveBeenCalledTimes(3);
+  });
+
+  it("lets no poll cross a stop: the stop's answer is what shows", async () => {
+    const answer = later<Diagnostics>();
+    get.mockResolvedValue(status("running"));
+    cancel.mockReturnValueOnce(answer.promise);
+    stop = watchSurvey();
+    await vi.advanceTimersByTimeAsync(0);
+    const stopping = stopSurvey();
+    await vi.advanceTimersByTimeAsync(SURVEY_POLL_MS * 3);
+    expect(get).toHaveBeenCalledTimes(1); // the poll that was due waits for the stop
+    answer.resolve(status("running", { stopping: true }));
+    expect(await stopping).toBeNull();
+    expect(deviceSurvey.value?.stopping).toBe(true);
+    await vi.advanceTimersByTimeAsync(SURVEY_POLL_MS);
+    expect(get).toHaveBeenCalledTimes(2); // and then follows the run to its end
+  });
+
+  it("does not let a read sent during a start end the following of the run", async () => {
+    const page = new EventTarget();
+    vi.stubGlobal("document", Object.assign(page, { hidden: false }));
+    let started = false;
+    get.mockImplementation(async () => status(started ? "running" : "idle", { run: started ? 1 : 0 }));
+    const answer = later<Diagnostics>();
+    start.mockReturnValueOnce(answer.promise);
+    stop = watchSurvey();
+    await vi.advanceTimersByTimeAsync(0);
+    const starting = startSurvey();
+    page.dispatchEvent(new Event("visibilitychange")); // shown again while the start is out
+    await vi.advanceTimersByTimeAsync(0);
+    started = true;
+    answer.resolve(status("running", { run: 1 }));
+    expect(await starting).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deviceSurvey.value?.state).toBe("running");
+    const asked = get.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(SURVEY_POLL_MS);
+    expect(get.mock.calls.length).toBe(asked + 1); // still following the run
+  });
+
+  it("gives up on a command the server never answers, and asks where things are", async () => {
+    start.mockReturnValueOnce(new Promise<Diagnostics>(() => {}));
+    get.mockResolvedValue(status("idle"));
+    stop = watchSurvey();
+    await vi.advanceTimersByTimeAsync(0);
+    const starting = startSurvey();
+    await vi.advanceTimersByTimeAsync(SURVEY_DEADLINE_MS);
+    expect(await starting).toBe("The server did not answer in time");
+    expect(surveyCommand.value).toBeNull();
+    expect(start.mock.calls[0]?.[0]?.aborted).toBe(true);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives up on a question the server never answers, and says so", async () => {
+    get.mockReturnValueOnce(new Promise<Diagnostics>(() => {}));
+    stop = watchSurvey();
+    await vi.advanceTimersByTimeAsync(SURVEY_DEADLINE_MS);
+    expect(surveyProblem.value).toBe("The server did not answer in time");
+  });
+
+  it("asks again when playback stops or starts, and when the socket is back", async () => {
+    state.value = { current: { id: "q1" } } as unknown as State;
+    get.mockResolvedValue(status("idle", { can_start: false, blocked: "something is playing" }));
+    stop = watchSurvey();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get).toHaveBeenCalledTimes(1);
+    get.mockResolvedValue(status("idle"));
+    state.value = { current: null } as unknown as State; // stopped without leaving the screen
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(deviceSurvey.value?.can_start).toBe(true);
+    state.value = { current: { id: "q2" } } as unknown as State;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get).toHaveBeenCalledTimes(3);
+    wsStatus.value = "closed";
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get).toHaveBeenCalledTimes(3);
+    wsStatus.value = "open";
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not ask while the page is hidden, and asks as soon as it is shown", async () => {
+    const page = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal("document", page);
+    get.mockResolvedValue(status("running"));
+    stop = watchSurvey();
+    await vi.advanceTimersByTimeAsync(0);
+    page.hidden = true;
+    page.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(SURVEY_POLL_MS * 5);
+    expect(get).toHaveBeenCalledTimes(1);
+    page.hidden = false;
+    page.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get).toHaveBeenCalledTimes(2);
   });
 });

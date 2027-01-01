@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { sentence } from "../format";
 import { developerTools, setDeveloperTools } from "../nav";
-import { act, info, logout, reportError, state } from "../session";
+import { act, changeOffer, info, logout, state } from "../session";
 import { codecLabel, modeLabel, parseFrameRate, rateLabel, resolutionLabel } from "../settings";
 import { setTheme, type Theme, theme } from "../theme";
 import { notifications, setNotifications, toast } from "../toasts";
@@ -172,10 +172,7 @@ export function Settings() {
               label="Adult sources"
               value={st.adult}
               options={ADULT_OPTIONS}
-              onChange={(v) => {
-                change({ adult: v }, "none");
-                void api.info().then((i) => (info.value = i), reportError);
-              }}
+              onChange={(v) => void changeOffer({ adult: v })}
             />
           </Setting>
           <SwitchRow

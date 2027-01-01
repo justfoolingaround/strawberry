@@ -136,8 +136,9 @@ export const api = {
   stats: () => request(StatsSchema, "GET", "/stats"),
   diagnostics: (signal?: AbortSignal) => request(DiagnosticsSchema, "GET", "/diagnostics", undefined, signal),
   /** Survey this machine's encoders and decoders (refused while playing). */
-  startDiagnostics: () => request(DiagnosticsSchema, "POST", "/diagnostics", {}),
-  cancelDiagnostics: () => request(DiagnosticsSchema, "DELETE", "/diagnostics"),
+  startDiagnostics: (signal?: AbortSignal) => request(DiagnosticsSchema, "POST", "/diagnostics", {}, signal),
+  cancelDiagnostics: (signal?: AbortSignal) =>
+    request(DiagnosticsSchema, "DELETE", "/diagnostics", undefined, signal),
   history: (limit = DEFAULT_HISTORY) => request(PlayedSchema, "GET", `/history?limit=${limit}`),
   /** Take one thing out of the history: every time it was played. */
   forgetPlay: (p: Pick<Played, "kind" | "detail">) =>

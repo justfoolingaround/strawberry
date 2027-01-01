@@ -1,68 +1,21 @@
 import { useSignalEffect } from "@preact/signals";
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { addLink, pendingLink } from "../addLink";
-import { api } from "../api";
 import { blurred } from "../describe";
 import { formatLength } from "../format";
 import { focusSearch, searchAnswer, searchQuery, searchRequest, searchSource } from "../nav";
-import { needsAsking, type SearchPhase, searchView } from "../search";
+import { searchView } from "../search";
+import { askSearch, MIN_LETTERS, searchSoon } from "../searching";
 import { info, state } from "../session";
 import { listKey } from "../shortcuts";
 import type { SearchHit, SearchSource } from "../types";
 import { EmptyState, Glyph, Icon, IconButton, Loading } from "./ui";
 import { useActive } from "./useActive";
 
-/** Typing pauses this long before the search is sent. */
-const DEBOUNCE_MS = 350;
-/** Fewer letters than this is not worth asking about. */
-const MIN_LETTERS = 2;
-
-function setPhase(next: SearchPhase): void {
-  searchAnswer.value = next;
-}
-
 function useSearch(source: string, query: string) {
-  const phase = searchAnswer.value;
-  const latest = useRef(0);
-  const timer = useRef<number | undefined>(undefined);
   const text = query.trim();
-
-  /** Ask now; an answer to an older question is dropped. */
-  const ask = useCallback(async (words: string, where: string) => {
-    if (words.length < MIN_LETTERS || !where) return;
-    latest.current += 1;
-    const mine = latest.current;
-    const request = { source: where, query: words };
-    setPhase({ kind: "loading", ...request });
-    try {
-      const found = await api.search(words, where);
-      if (mine !== latest.current) return;
-      setPhase({ kind: "done", ...request, results: found });
-    } catch (e) {
-      if (mine !== latest.current) return;
-      setPhase({ kind: "failed", ...request, message: e instanceof Error ? e.message : String(e) });
-    }
-  }, []);
-
-  useEffect(() => {
-    if (text.length < MIN_LETTERS) {
-      setPhase({ kind: "idle" });
-      return;
-    }
-    // coming back to the screen with this question already asked: keep the answer
-    if (!needsAsking(searchAnswer.peek(), source, text)) return;
-    timer.current = window.setTimeout(() => void ask(text, source), DEBOUNCE_MS);
-    return () => {
-      window.clearTimeout(timer.current);
-      latest.current += 1;
-    };
-  }, [text, source, ask]);
-
-  function run() {
-    window.clearTimeout(timer.current);
-    return ask(text, source);
-  }
-  return { ...searchView(phase, source, text), run };
+  useEffect(() => searchSoon(text, source), [text, source]);
+  return { ...searchView(searchAnswer.value, source, text), run: () => askSearch(text, source) };
 }
 
 function Thumbnail({ hit, source }: { hit: SearchHit; source: SearchSource | undefined }) {

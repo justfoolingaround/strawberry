@@ -816,7 +816,8 @@
           "encoder": "software",
           "decoder": "h264_cuvid",
           "realtime": 2.7586066670542873,
-          "cores": 2.9841945612612344
+          "cores": 2.9841945612612344,
+          "source": null
         },
         {
           "point": {
@@ -827,13 +828,32 @@
           "encoder": "software",
           "decoder": "h264_cuvid",
           "realtime": 2.9464435098973887,
-          "cores": 1.710211591219325
+          "cores": 1.710211591219325,
+          "source": null
         }
       ],
       "prefer_codecs": ["avc1"],
       "rationale": [
         "1080p60: h264_cuvid -> software, 2.76x real time on 2.98 cores",
         "1080p30: h264_cuvid -> software, 2.95x real time on 1.71 cores"
+      ],
+      "transitions": [
+        {
+          "point": {
+            "width": 1280,
+            "height": 720,
+            "fps": 60
+          },
+          "encoder": "software",
+          "decoder": "h264_cuvid",
+          "realtime": 1.9,
+          "cores": 2.1,
+          "source": {
+            "width": 1920,
+            "height": 1080,
+            "fps": 60
+          }
+        }
       ]
     },
     "made_at": 1798743600.0

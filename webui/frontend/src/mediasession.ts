@@ -13,19 +13,31 @@ export interface SessionPlan {
   artist: string;
   playback: "playing" | "paused" | "none";
   duration: number | null;
+  /** whether the picture of what is playing may be handed to the system */
+  artwork: boolean;
 }
 
 /** What the phone's lock screen and a headset should show for this state, or
- * null when there is nothing to show. */
+ * null when there is nothing to show. The system keeps what it is given beyond
+ * this page, so it is given no title, place or picture while incognito, and no
+ * picture of an adult item unless such pictures are shown (nor its title when
+ * adult sources are off). */
 export function planOf(s: State | null): SessionPlan | null {
   if (!s?.current) return null;
+  const playback = s.status === "playing" ? "playing" : s.status === "paused" ? "paused" : "none";
+  const duration = s.seekable ? s.duration : null;
+  const adult = s.current.adult ? s.settings.adult : "show";
+  if (s.settings.incognito || adult === "off") {
+    return { title: "Strawberry", artist: "Playing privately", playback, duration, artwork: false };
+  }
   const ch = s.channel;
   const place = ch ? [ch.guild_name, ch.channel_name ?? ch.channel_id].filter(Boolean).join(" · ") : "";
   return {
     title: s.current.title,
     artist: place || "Strawberry",
-    playback: s.status === "playing" ? "playing" : s.status === "paused" ? "paused" : "none",
-    duration: s.seekable ? s.duration : null,
+    playback,
+    duration,
+    artwork: adult === "show",
   };
 }
 
@@ -79,7 +91,8 @@ function keepAlive(playing: boolean): void {
  * and not on every state push (which would flicker the artwork). */
 let shown = "";
 
-function showDetails(plan: SessionPlan, art: string | null): void {
+function showDetails(plan: SessionPlan, picture: string | null): void {
+  const art = plan.artwork ? picture : null;
   const key = JSON.stringify([plan.title, plan.artist, art]);
   if (key === shown) return;
   shown = key;
@@ -102,6 +115,19 @@ function showPosition(duration: number): void {
   }
 }
 
+/** Take everything off the lock screen. */
+function clear(session: MediaSession): void {
+  shown = "";
+  session.metadata = null;
+  session.playbackState = "none";
+  try {
+    session.setPositionState();
+  } catch {
+    // this browser keeps no position, or will not clear it
+  }
+  keepAlive(false);
+}
+
 /** Show what is playing on the lock screen, and let it be controlled from there. */
 export function syncMediaSession(): void {
   if (!("mediaSession" in navigator)) return;
@@ -109,10 +135,7 @@ export function syncMediaSession(): void {
   const plan = planOf(state.value);
   const art = artworkUrl.value;
   if (!plan) {
-    shown = "";
-    session.metadata = null;
-    session.playbackState = "none";
-    keepAlive(false);
+    clear(session);
     return;
   }
   showDetails(plan, art);
@@ -121,22 +144,36 @@ export function syncMediaSession(): void {
   if (plan.duration) showPosition(plan.duration);
 }
 
-export function installMediaSession(): void {
-  if (!("mediaSession" in navigator)) return;
-  const set = (name: MediaSessionAction, handler: MediaSessionActionHandler) => {
+const ACTIONS: [MediaSessionAction, MediaSessionActionHandler][] = [
+  ["play", () => void act(api.resume)],
+  ["pause", () => void act(api.pause)],
+  ["stop", () => void act(api.stop)],
+  ["nexttrack", () => void act(api.skip)],
+  ["seekbackward", () => void act(() => api.seek({ delta: -SKIP_SECONDS }))],
+  ["seekforward", () => void act(() => api.seek({ delta: SKIP_SECONDS }))],
+  [
+    "seekto",
+    ({ seekTime }) => {
+      if (seekTime !== undefined && seekTime !== null) void act(() => api.seek({ position: seekTime }));
+    },
+  ],
+];
+
+/** Let the lock screen and a headset control playback; returns how to take the
+ * controls and everything shown back off again (on signing out). */
+export function installMediaSession(): () => void {
+  if (!("mediaSession" in navigator)) return () => {};
+  const session = navigator.mediaSession;
+  const set = (name: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
     try {
-      navigator.mediaSession.setActionHandler(name, handler);
+      session.setActionHandler(name, handler);
     } catch {
       // this browser does not offer that action
     }
   };
-  set("play", () => void act(api.resume));
-  set("pause", () => void act(api.pause));
-  set("stop", () => void act(api.stop));
-  set("nexttrack", () => void act(api.skip));
-  set("seekbackward", () => void act(() => api.seek({ delta: -SKIP_SECONDS })));
-  set("seekforward", () => void act(() => api.seek({ delta: SKIP_SECONDS })));
-  set("seekto", ({ seekTime }) => {
-    if (seekTime !== undefined && seekTime !== null) void act(() => api.seek({ position: seekTime }));
-  });
+  for (const [name, handler] of ACTIONS) set(name, handler);
+  return () => {
+    for (const [name] of ACTIONS) set(name, null);
+    clear(session);
+  };
 }

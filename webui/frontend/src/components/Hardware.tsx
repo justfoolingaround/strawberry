@@ -7,10 +7,19 @@ import {
   surveyProblem,
   watchSurvey,
 } from "../deviceSurvey";
-import { adviceOf, probeKey, resultLine, shownResults, surveyStatus, type Tone } from "../diagnostics";
+import {
+  adviceOf,
+  probeKey,
+  resultLine,
+  resultsHeading,
+  shownResults,
+  supportReport,
+  surveyStatus,
+  type Tone,
+} from "../diagnostics";
 import { state } from "../session";
 import { toast } from "../toasts";
-import type { Diagnostics } from "../types";
+import type { Diagnostics, ProbeResultOut } from "../types";
 import { Button, Group, Icon, type IconName, Loading, Sheet, SwitchRow } from "./ui";
 
 const TONE_ICON: Record<Tone, IconName> = {
@@ -25,7 +34,7 @@ type Change = (hardware: "auto" | "off") => void;
 const canCopy = (): boolean =>
   typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function";
 
-/** Copy the saved survey for a support request; false when the browser will not
+/** Copy the survey report for a support request; false when the browser will not
  * (a phone on a plain-HTTP address has no clipboard access). */
 async function copyReport(text: string): Promise<boolean> {
   if (!canCopy()) return false;
@@ -37,10 +46,10 @@ async function copyReport(text: string): Promise<boolean> {
   }
 }
 
-function Probes({ found }: { found: Diagnostics }) {
+function Probes({ results }: { results: ProbeResultOut[] }) {
   return (
     <ul class="hw-probes">
-      {shownResults(found).map((r, i) => {
+      {results.map((r, i) => {
         const line = resultLine(r);
         return (
           <li class={`hw-probe hw-tone-${line.tone}`} key={probeKey(r, i)}>
@@ -60,8 +69,9 @@ function Probes({ found }: { found: Diagnostics }) {
 function Details({ found, open, onClose }: { found: Diagnostics; open: boolean; onClose: () => void }) {
   const [manual, setManual] = useState(false);
   const saved = found.survey;
-  const report = saved ? JSON.stringify(saved, null, 1) : "";
+  const report = supportReport(found);
   const running = found.state === "running";
+  const results = shownResults(found);
   const copy = async () => {
     if (await copyReport(report)) toast("Test results copied", "info");
     else setManual(true);
@@ -71,7 +81,9 @@ function Details({ found, open, onClose }: { found: Diagnostics; open: boolean; 
       <div class="hw-details">
         {saved && !running && (
           <section class="hw-section">
-            <h3 class="md-title-small">What it advised</h3>
+            <h3 class="md-title-small">
+              {found.state === "done" ? "What it advised" : "What the saved test advised"}
+            </h3>
             {saved.recommendation.rationale.map((why) => (
               <p class="md-body-small" key={why}>
                 {why}
@@ -79,15 +91,17 @@ function Details({ found, open, onClose }: { found: Diagnostics; open: boolean; 
             ))}
           </section>
         )}
-        <section class="hw-section">
-          <h3 class="md-title-small">{running ? "This test so far" : "Every test"}</h3>
-          <Probes found={found} />
-        </section>
-        {saved && (
+        {results.length > 0 && (
+          <section class="hw-section">
+            <h3 class="md-title-small">{resultsHeading(found)}</h3>
+            <Probes results={results} />
+          </section>
+        )}
+        {(saved || found.results.length > 0) && (
           <section class="hw-section">
             <h3 class="md-title-small">For support</h3>
             {running ? (
-              <p class="md-body-small">The last finished test can be copied once this one ends.</p>
+              <p class="md-body-small">The results can be copied once this test ends.</p>
             ) : manual || !canCopy() ? (
               <textarea
                 class="hw-report md-body-small"
@@ -123,7 +137,9 @@ function Advice({ on, found }: { on: boolean; found: Diagnostics | null }) {
   if (!advice) return null;
   return (
     <div class="hw-advice md-body-medium">
-      <span class="md-label-medium hw-verdict">The last test recommends</span>
+      <span class="md-label-medium hw-verdict">
+        {found?.state === "done" ? "The last test recommends" : "The saved test recommends"}
+      </span>
       <span>Encoding on {advice.encoder}</span>
       <span>Decoding on {advice.decoder}</span>
       <span>Keeps up with {advice.keeps}</span>
@@ -195,7 +211,7 @@ export function HardwareGroup({ onChange }: { onChange: Change }) {
         <StatusLine found={found} problem={surveyProblem.value} />
         <div class="hw-actions">
           <SurveyButton found={found} pending={surveyCommand.value} />
-          {found && shownResults(found).length > 0 && (
+          {found && (found.survey || shownResults(found).length > 0) && (
             <Button icon="info" onClick={() => setDetails(true)}>
               Details
             </Button>
