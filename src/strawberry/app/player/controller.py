@@ -1206,23 +1206,33 @@ class Controller:
         source = await self._open_unless(entry, ended)
         if source is None:
             self._interrupt = None
-            return start if ended.done() and ended.result() == "restage" else None
-        self._address = source.opened.video
-        self._line_up_next(entry)
-        await self._subtitles.attach(entry, source, self.settings)
-        if not entry.titled and source.title:
-            self._current = entry.item.model_copy(update={"title": source.title})
-        if self._video_mode():
-            try:
-                stage = await self._connect_stage(voice, source, stage)
-            except _StageUnavailable:
-                return None
-        self._phase = "Connecting to Discord..."
-        self._publish()
-
-        play = self._play_started(entry)
+            return _resume_from(ended, start)
+        play: int | None = None
+        started = False
         how = "failed"
+        # From here the item owns the source: every way out closes it.
         try:
+            self._address = source.opened.video
+            self._line_up_next(entry)
+            await self._subtitles.attach(entry, source, self.settings)
+            if ended.done():
+                logger.info("{} while getting ready; not playing it", ended.result())
+                return _resume_from(ended, start)
+            if not entry.titled and source.title:
+                self._current = entry.item.model_copy(update={"title": source.title})
+            if self._video_mode():
+                try:
+                    stage = await self._connect_stage(voice, source, stage)
+                except _StageUnavailable:
+                    stage = None  # the reason is on the slate: leave it there
+                    return None
+                if ended.done():
+                    logger.info("{} while connecting; not playing it", ended.result())
+                    return _resume_from(ended, start)
+            self._phase = "Connecting to Discord..."
+            self._publish()
+
+            play, started = self._play_started(entry), True
             if stage is None:
                 reason = await self._play_audio(voice, source, ended, entry)
             else:
@@ -1242,7 +1252,8 @@ class Controller:
             logger.exception("playback of {} failed", entry.item.title)
             self._fail(f"{entry.item.title}: {exc}")
         finally:
-            self._play_ended(play, how)
+            if started:
+                self._play_ended(play, how)
             self._interrupt = None
             self._playback = None
             self._address = None
@@ -1273,7 +1284,7 @@ class Controller:
     ) -> Source | None:
         """The source of `entry`, unless the item is skipped while it opens; a
         source that arrives after that is discarded, not left running."""
-        opening = asyncio.ensure_future(self._open_item(entry))
+        opening = asyncio.ensure_future(self._take_source(entry))
         try:
             _ = await asyncio.wait(
                 {opening, ended}, return_when=asyncio.FIRST_COMPLETED
@@ -1282,16 +1293,14 @@ class Controller:
             # Stopped: the thread opening it cannot be cancelled; its result is closed.
             opening.add_done_callback(_discard_late)
             raise
-        if opening.done():
-            return opening.result()
-        logger.info("{} while opening; dropping what it opens", ended.result())
-        opening.add_done_callback(_discard_late)
-        return None
-
-    async def _open_item(self, entry: Entry) -> Source | None:
-        """The source of `entry`, or None after saying why it could not be had."""
+        if ended.done():
+            # Skipped, even if it opened meanwhile: what it opened or why it could
+            # not is no business of whatever plays next.
+            logger.info("{} while opening; dropping what it opens", ended.result())
+            opening.add_done_callback(_discard_late)
+            return None
         try:
-            return await self._take_source(entry)
+            return opening.result()
         except (SourceUnavailable, OSError, ValueError) as exc:
             self._fail(f"{entry.item.title}: {exc}")
         except Exception as exc:
@@ -1656,14 +1665,21 @@ async def _lost(event: asyncio.Event) -> None:
     _ = await event.wait()
 
 
-def _discard_late(opening: "asyncio.Future[Source | None]") -> None:
+def _discard_late(opening: "asyncio.Future[Source]") -> None:
     """A source that opened after its item was skipped: close it."""
-    if opening.cancelled() or opening.exception() is not None:
+    if opening.cancelled():
         return
-    late = opening.result()
-    if late is not None:
-        logger.debug("discarding a source that opened after its item moved on")
-        late.discard()
+    failure = opening.exception()
+    if failure is not None:
+        logger.info("a skipped item could not be opened either: {}", failure)
+        return
+    logger.debug("discarding a source that opened after its item moved on")
+    opening.result().discard()
+
+
+def _resume_from(ended: "asyncio.Future[str]", start: float) -> float | None:
+    """Where to pick an interrupted item up: only a restage comes back to it."""
+    return start if ended.done() and ended.result() == "restage" else None
 
 
 class _StageUnavailable(Exception):

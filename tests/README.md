@@ -224,6 +224,11 @@ first, then the source was fixed.
   the next. Recovery now takes 10 s of sending, each position starts its own
   count, and a live source that only ever ends cleanly has ended rather than
   failed. (`test_playback.py`)
+- **A skipped item could still act.** One skipped while it opened and then
+  failed put its error on the item playing by then; one whose opening and skip
+  landed together was played anyway; one skipped or stopped while its subtitles
+  were found kept its source (decoder, encoder, buffers) open.
+  (`test_skip_while_opening.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while
