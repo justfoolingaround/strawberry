@@ -322,10 +322,12 @@ class Controller:
             await asyncio.sleep(delay)
 
     async def _drop_session(self) -> None:
-        """The Discord session is gone: so is anything that rode on it."""
+        """The Discord session is gone: so is anything that rode on it, the
+        stream included (an idle one has no item to notice it died)."""
         self._voice = None
         self._channel = None
         await self._cancel_runner()
+        await self._stages.close()
 
     def state(self) -> State:
         playback = self._playback
@@ -519,8 +521,8 @@ class Controller:
         ):
             return
         logger.warning("the gateway session was replaced; the voice join is gone")
-        await self._drop_session()
         self._notice("warning", "Discord reset the session; join the channel again")
+        await self._drop_session()
         self._publish()
 
     def _snapshot(self) -> PlayerSnapshot | None:
@@ -1127,10 +1129,13 @@ class Controller:
             done, _pending = await asyncio.wait({runner}, timeout=CANCEL_SECONDS)
             if not done:
                 logger.warning("the player did not stop within {:.0f}s", CANCEL_SECONDS)
-            else:
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    _ = runner.result()
-        self._reset_playing()
+            elif not runner.cancelled() and runner.exception() is not None:
+                logger.opt(exception=runner.exception()).error(
+                    "the player stopped with an error"
+                )
+        if self._runner is None:
+            # not if something queued meanwhile has started the next runner
+            self._reset_playing()
 
     def _reset_playing(self) -> None:
         self._playback = None
@@ -1146,38 +1151,56 @@ class Controller:
 
     async def _run_queue(self) -> None:
         try:
-            resume: tuple[Entry, float] | None = None
             while True:
-                if resume is not None:
-                    entry, start = resume
-                    resume = None
-                else:
-                    entry = self.playlist.pop_next()
-                    start = self._start_at.pop(entry.item.id, 0.0) if entry else 0.0
-                self._entry_start = start
-                if entry is None or self._voice is None:
-                    break
-                with playing(
-                    item=entry.item.title,
-                    item_id=entry.item.id,
-                    channel=self._channel.channel_id if self._channel else "-",
+                halted = await self._work_through_queue()
+                if (
+                    self._runner is asyncio.current_task()
+                    and not self.settings.keep_open
                 ):
-                    again = await self._play_entry(self._voice, entry, start)
-                if self._halt:
-                    self._halt = False
+                    await self._stages.close()
+                elif self._stages.stage is not None and self._voice is not None:
+                    await self._settle_idle(self._voice)
+                # Queued while winding down: `_kick` saw this runner and left it be.
+                if halted or not len(self.playlist) or self._voice is None:
                     break
-                if again is not None:
-                    resume = (entry, again)
-            if self._runner is asyncio.current_task() and not self.settings.keep_open:
-                await self._stages.close()
-            elif self._stages.stage is not None and self._voice is not None:
-                await self._settle_idle(self._voice)
+                if self._runner is not asyncio.current_task():
+                    break
+                logger.info("more was queued while winding down; carrying on")
         finally:
-            if self._runner is asyncio.current_task():
+            mine = self._runner is asyncio.current_task()
+            if mine:
                 self._runner = None
-            self._ahead.drop()
-            self._reset_playing()
-            self._publish()
+            # A runner cancelled for a new one must not reset what the new one does.
+            if mine or self._runner is None:
+                self._ahead.drop()
+                self._reset_playing()
+                self._publish()
+
+    async def _work_through_queue(self) -> bool:
+        """Play what is queued until it runs out; True if playback was stopped
+        with items left (the stream kept dropping)."""
+        resume: tuple[Entry, float] | None = None
+        while True:
+            if resume is not None:
+                entry, start = resume
+                resume = None
+            else:
+                entry = self.playlist.pop_next()
+                start = self._start_at.pop(entry.item.id, 0.0) if entry else 0.0
+            self._entry_start = start
+            if entry is None or self._voice is None:
+                return False
+            with playing(
+                item=entry.item.title,
+                item_id=entry.item.id,
+                channel=self._channel.channel_id if self._channel else "-",
+            ):
+                again = await self._play_entry(self._voice, entry, start)
+            if self._halt:
+                self._halt = False
+                return True
+            if again is not None:
+                resume = (entry, again)
 
     def _video_mode(self) -> bool:
         return self.settings.mode != "audio"
@@ -1709,7 +1732,7 @@ class Controller:
     async def _gateway_lost(self) -> None:
         client = self._client
         if client is not None:
-            await asyncio.shield(client.gateway.wait())
+            await client.gateway.ended()
 
     def _fail(self, message: str) -> None:
         message = shareable(message)

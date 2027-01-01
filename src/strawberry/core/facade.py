@@ -65,7 +65,7 @@ def open_source(
 async def _run_for(gateway: DiscordGateway, duration: float | None) -> None:
     """Wait until the gateway is gone, or `duration` seconds have passed."""
     with contextlib.suppress(TimeoutError):
-        await asyncio.wait_for(asyncio.shield(gateway.wait()), duration)
+        await asyncio.wait_for(gateway.ended(), duration)
 
 
 @final

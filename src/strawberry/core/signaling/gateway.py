@@ -500,6 +500,11 @@ class DiscordGateway:
     async def wait(self) -> None:
         await self.ws_handler_task
 
+    def ended(self) -> "asyncio.Future[None]":
+        """Done when the gateway is: a wait on it can be cancelled, leaving the
+        gateway (and no task of its own) behind."""
+        return asyncio.shield(self.ws_handler_task)
+
     async def close(self) -> None:
         """Stop reconnecting and close the socket."""
         self._closing = True

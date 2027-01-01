@@ -298,6 +298,15 @@ first, then the source was fixed.
   torrent take turns, the limit is only a logged safety net, and every file
   asked for stays selected until the torrent is let go. (`test_link_lifetime.py`,
   `test_torrent_extension.py`, `test_torrent_bridge.py`)
+- **Each item left a gateway watcher behind.** The wait on the gateway was
+  shielded as a fresh task per item, which outlived the item; a server up for
+  weeks gathered one per item played. (`test_gateway_watch.py`)
+- **A reset session left an idle stream open.** The stream kept open between
+  items outlived the Discord session it rode on, and the remote said "live".
+  (`test_webui_session.py`)
+- **Runners could lose an item or undo each other.** An item queued while the
+  last one's stream closed was left unplayed, and stopping one runner cleared
+  the state of the next one started meanwhile. (`test_runner_handover.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

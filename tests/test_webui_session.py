@@ -76,6 +76,22 @@ async def test_a_reset_discord_session_drops_the_join_and_says_so(web, fake):
     assert controller.state().channel is not None
 
 
+async def test_a_reset_session_closes_an_idle_stream_too(web, fake):
+    """The bug this catches: an idle stream kept open outlived the session it
+    rode on, and the remote went on saying it was live."""
+    http, controller = web
+    controller.settings = controller.settings.model_copy(update={"keep_open": True})
+    await join(http, fake)
+    await http.post("/api/queue", json={"file": "first.mp4"})
+    await until(lambda: controller.state().live, "going live")
+    await until(lambda: controller.state().status == "idle", "the item to end")
+    assert controller.state().live, "kept open, idle"
+    await fake.gateways[-1].send_invalid_session(resumable=False)
+    await until(lambda: controller.state().channel is None, "the join to be dropped")
+    await until(lambda: not controller.state().live, "the stream closed with it")
+    assert controller._stages.stage is None
+
+
 async def test_joining_a_dm_is_a_call_without_a_guild(web, fake):
     http, controller = web
     reply = await http.post(
