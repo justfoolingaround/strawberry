@@ -229,6 +229,12 @@ first, then the source was fixed.
   landed together was played anyway; one skipped or stopped while its subtitles
   were found kept its source (decoder, encoder, buffers) open.
   (`test_skip_while_opening.py`)
+- **A measurement of a 1080p source spoke for a 4K one.** The survey's
+  conversions were matched by the size they made alone, so one measured from
+  1080p60 chose the pipeline and size for any source. A conversion now applies
+  only to sources no wider, taller or faster than the one it was measured on; a
+  source bigger than any measured gets the least demanding conversion; and a
+  source wider than the stream is not taken as sent whole. (`test_diagnostics.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

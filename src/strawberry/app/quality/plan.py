@@ -164,7 +164,22 @@ def grow_floor(
 def _sent_whole(native: tuple[int, int, float], size: tuple[int, int, int]) -> bool:
     """Whether a source of `native` size and rate goes out as `size` unscaled and
     at its own rate (a 59.94 fps source is sent whole at 60)."""
-    return native[1] <= size[1] and native[2] <= size[2] + RATE_SLACK
+    width, height, rate = native
+    return width <= size[0] and height <= size[1] and rate <= size[2] + RATE_SLACK
+
+
+def _covers(measured: Qualified, native: tuple[int, int, float]) -> bool:
+    """Whether a conversion the survey measured speaks for a source this big: it
+    was measured on one at least as wide, tall and fast (none, if it says not)."""
+    source = measured.source
+    if source is None:
+        return False
+    width, height, rate = native
+    return (
+        width <= source.width
+        and height <= source.height
+        and rate <= source.fps + RATE_SLACK
+    )
 
 
 def measured_move(
@@ -172,8 +187,9 @@ def measured_move(
     native: tuple[int, int, float],
     size: tuple[int, int, int],
 ) -> Qualified | None:
-    """How the survey made `size` from a source bigger than it, if it did: the
-    decoder and encoder for that item (scaling or rate cuts move the work)."""
+    """How the survey made `size` from a source bigger than it, if it did, from
+    one at least as big as this one: the decoder and encoder for that item
+    (scaling or rate cuts move the work). A 4K source is not a 1080p one."""
     if caps is None or _sent_whole(native, size):
         return None
     return next(
@@ -181,6 +197,7 @@ def measured_move(
             q
             for q in caps.transitions
             if (q.point.width, q.point.height, q.point.fps) == size
+            and _covers(q, native)
         ),
         None,
     )
@@ -197,10 +214,19 @@ def _from_source(
         return size
     if measured_move(caps, native, size) is not None:
         return size
-    best = max(
-        caps.transitions,
-        key=lambda q: (q.point.width * q.point.height * q.point.fps, -q.cores),
-    )
+    covering = [q for q in caps.transitions if _covers(q, native)]
+    if covering:
+        best = max(
+            covering,
+            key=lambda q: (q.point.width * q.point.height * q.point.fps, -q.cores),
+        )
+    else:
+        # Bigger than anything measured: nothing says what keeps up, so the least
+        # the survey asked of a big source, rather than what it asked of none.
+        best = min(
+            caps.transitions,
+            key=lambda q: (q.point.width * q.point.height * q.point.fps, q.cores),
+        )
     return best.point.width, best.point.height, best.point.fps
 
 

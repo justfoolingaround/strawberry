@@ -18,6 +18,7 @@ from strawberry.app.models import Settings
 from strawberry.app.quality.plan import (
     grow_floor,
     max_height,
+    measured_move,
     passthrough_point,
     point_bitrate,
     stage_key,
@@ -473,6 +474,58 @@ def test_a_big_source_is_decoded_as_the_survey_measured_it():
     assert device.acceleration_for("off", (1920, 1080, 60.0), (1920, 1080, 30)) == (
         SOFTWARE_ONLY
     )
+
+
+def test_what_was_measured_on_a_1080p_source_does_not_speak_for_a_4k_one():
+    """The bug this catches: a conversion measured from 1080p60 was used for any
+    source, a 4K one included, by the size it made alone."""
+    caps = _pi_caps()
+    uhd = (3840, 2160, 60.0)
+    assert measured_move(caps, uhd, (1920, 1080, 30)) is None
+    assert measured_move(caps, (1920, 1080, 60.0), (1920, 1080, 30)) is not None
+    assert measured_move(caps, (1920, 1080, 120.0), (1920, 1080, 30)) is None
+    nameless = caps.model_copy(
+        update={
+            "transitions": (caps.transitions[0].model_copy(update={"source": None}),)
+        }
+    )
+    assert measured_move(nameless, (1920, 1080, 60.0), (1920, 1080, 30)) is None
+    store = DeviceStore(None)
+    store.save(survey_of(caps))
+    device = DeviceProfile(store)
+    assert device.acceleration_for("auto", uhd, (1920, 1080, 30)) == (
+        device.acceleration("auto")
+    )
+
+
+def test_a_source_bigger_than_any_measured_gets_the_least_demanding_conversion():
+    top = PlanPoint(width=1920, height=1080, fps=60)
+    small = P1080_30.model_copy(
+        update={"point": PlanPoint(width=1280, height=720, fps=30), "source": top}
+    )
+    caps = _pi_caps()
+    caps = caps.model_copy(update={"transitions": (*caps.transitions, small)})
+    assert grow_floor(AUTO, (1280, 720, 60), (3840, 2160, 60.0), caps) == (
+        1280,
+        720,
+        30,
+    )
+    assert grow_floor(AUTO, (1280, 720, 60), (1920, 1080, 60.0), caps) == (
+        1920,
+        1080,
+        30,
+    ), "a source the survey covered still gets the best it measured"
+
+
+def test_a_source_wider_than_the_stream_is_not_sent_whole():
+    """A 2560x1080 film fits 1080p's height, not its width: it is scaled."""
+    caps = _pi_caps()
+    assert measured_move(caps, (2560, 1080, 30.0), (1920, 1080, 30)) is None
+    assert measured_move(caps, (1920, 1080, 30.0), (1920, 1080, 30)) is None
+    from strawberry.app.quality.plan import _sent_whole
+
+    assert not _sent_whole((2560, 1080, 30.0), (1920, 1080, 30))
+    assert _sent_whole((1920, 1080, 30.0), (1920, 1080, 30))
 
 
 def _video(width=1920, height=1080, fps=60.0, **update) -> ProbedVideo:
