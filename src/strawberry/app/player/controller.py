@@ -45,6 +45,7 @@ from strawberry.app.player.constants import (
     DROPS_ALLOWED,
     DROPS_WINDOW_SECONDS,
     FAILED,
+    FATAL_CLOSES_ALLOWED,
     GAVE_UP,
     MEDIA_LOST,
     PLAYING,
@@ -52,6 +53,7 @@ from strawberry.app.player.constants import (
     RECONNECT_BACKOFF,
     REOPEN_BACKOFF_SECONDS,
     RESUME_REWIND_SECONDS,
+    STABLE_SESSION_SECONDS,
     TICK_SECONDS,
 )
 from strawberry.app.player.prefetch import Prefetch
@@ -282,16 +284,17 @@ class Controller:
 
     async def _supervise(self) -> None:
         """Hold a Discord session open, and open another when it dies."""
-        failures = 0
+        failures = fatal = 0
         while not self._closed:
             connected = refused = False
+            up_since = time.monotonic()
             try:
                 async with self._factory() as client:
                     self._client = client
                     await self._channels.load(client)
                     self._error = None
-                    failures = 0
                     connected = True
+                    up_since = time.monotonic()
                     self._ready.set()
                     self._publish()
                     await self._after_connect()
@@ -306,7 +309,11 @@ class Controller:
                     reason = CLOSE_CODE_MEANINGS.get(exc.code, str(exc))
                     self._error = f"{reason} (code {exc.code})"
                     logger.critical("{}", self._error)
-                    refused = not connected
+                    fatal += 1
+                    # a session that worked may be ended so once; not every time
+                    refused = not connected or fatal >= FATAL_CLOSES_ALLOWED
+                else:
+                    fatal = 0
             finally:
                 self._ready.clear()
                 self._client = None
@@ -317,6 +324,8 @@ class Controller:
                 # Asking again cannot help, and repeated refused logins get noticed.
                 logger.critical("not connecting again: fix it and restart")
                 return
+            if connected and time.monotonic() - up_since >= STABLE_SESSION_SECONDS:
+                failures = 0  # only a session that lasted earns a quick reconnect
             delay = RECONNECT_BACKOFF[min(failures, len(RECONNECT_BACKOFF) - 1)]
             failures += 1
             await asyncio.sleep(delay)

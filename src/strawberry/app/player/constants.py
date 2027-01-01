@@ -31,6 +31,12 @@ RESUME_REWIND_SECONDS = 2.0
 
 RECONNECT_BACKOFF = (2.0, 5.0, 15.0, 30.0)
 
+STABLE_SESSION_SECONDS = 120.0
+"""A Discord session up this long resets the reconnect backoff."""
+
+FATAL_CLOSES_ALLOWED = 3
+"""Sessions in a row Discord ends as refused (bad token) before no more are opened."""
+
 CLOSE_SECONDS = 8.0
 
 MIN_REVIEW_SECONDS = 0.05

@@ -216,5 +216,36 @@ async def test_a_session_that_worked_is_tried_once_more_after_a_refusal(
     assert len(attempts) == 2
 
 
+async def test_sessions_that_keep_being_refused_after_working_stop_at_last(
+    monkeypatch,
+):
+    """The bug this catches: a session that logged in and was then refused made
+    the next one count as a fresh start, so a revoked token reconnected forever."""
+    from strawberry.app.player import controller as controller_module
+    from strawberry.app.player.constants import FATAL_CLOSES_ALLOWED
+
+    monkeypatch.setattr(controller_module, "RECONNECT_BACKOFF", (0.01,))
+    attempts: list[int] = []
+
+    class _Gateway:
+        async def wait(self) -> None:
+            raise GatewayClosed(4004)
+
+    class _Client:
+        gateway = _Gateway()
+
+    @contextlib.asynccontextmanager
+    async def logs_in_then_refused():
+        attempts.append(1)
+        yield _Client()
+
+    controller = Controller(logs_in_then_refused)
+    monkeypatch.setattr(controller._channels, "load", _nothing)
+    await controller.start()
+    await asyncio.sleep(0.5)
+    await controller.close()
+    assert len(attempts) == FATAL_CLOSES_ALLOWED
+
+
 async def _nothing(*_args: object) -> None:
     return None

@@ -312,6 +312,11 @@ first, then the source was fixed.
   the earlier of the two tracks, so after a seek to 60 s the picture (and the
   position shown) waited a minute. The silence now carries no timestamps and is
   paced by count. (`test_silent_seek.py`)
+- **A token refused after logging in was tried for ever.** A session that had
+  logged in made the next refusal count as a first, and reset the backoff, so a
+  revoked token reconnected without end. Now three refused sessions in a row
+  stop it, and only a session that lasted resets the backoff.
+  (`test_webui_unit.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while
