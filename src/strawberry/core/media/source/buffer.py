@@ -165,6 +165,9 @@ class FrameBuffer[T: VideoPayload]:
             while True:
                 if self._stopped:
                     return None
+                if given_up():
+                    # before taking one: a stale reader must not eat a new run's
+                    raise ReadCancelled
                 if self._cursor - self._base < len(self._entries):
                     entry = self._entries[self._cursor - self._base]
                     self._cursor += 1
@@ -177,8 +180,6 @@ class FrameBuffer[T: VideoPayload]:
                     raise SourceFailed(str(self._failure)) from self._failure
                 if self._ended:
                     return None
-                if given_up():
-                    raise ReadCancelled
                 _ = self._cond.wait(WAKE_SECONDS)
 
     def iter_timed(self) -> Iterator[Timed[T]]:

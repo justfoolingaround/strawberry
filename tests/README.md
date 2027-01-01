@@ -355,6 +355,11 @@ first, then the source was fixed.
 - **Changing subtitles on the buffering screen restarted from the wrong place.**
   It ended the stall first and then read the position, which by then was the
   slate's. The item's position is now taken first. (`test_stall.py`)
+- **A stale sender could eat the first picture of a new run.** A buffer handed
+  out an entry that was waiting before it checked whether the reader had been
+  told to let go, so a sender from before a switch could take the new run's
+  first picture (its key frame, often). The check now comes first.
+  (`test_buffer.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

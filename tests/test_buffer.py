@@ -200,3 +200,16 @@ def test_a_landing_that_was_trimmed_away_is_refused():
     for _ in range(20):
         _ = buffer.get()
     assert not buffer.move_to(landing)
+
+
+def test_a_reader_told_to_let_go_takes_nothing_even_when_something_waits():
+    """The bug this catches: an entry waiting was handed out before the reader's
+    cancellation was checked, so a stale sender ate the new run's first picture."""
+    from strawberry.core.media.source.cancel import ReadCancelled, give_up_when
+
+    buffer = FrameBuffer[str](rate=10, ahead=10)
+    buffer.put(0.0, "first")
+    with give_up_when(lambda: True), pytest.raises(ReadCancelled):
+        _ = buffer.get()
+    entry = buffer.get()
+    assert entry is not None and entry.payload == "first", "it is still there"
