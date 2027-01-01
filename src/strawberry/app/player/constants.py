@@ -12,7 +12,20 @@ REASONS = {
     "restage": "reopened",
     "live_edge": "rejoined live",
     "failed": "failed",
+    "gave_up": "stopped: the stream kept dropping",
 }
+
+GAVE_UP = "gave_up"
+"""Why an item ended when its stream kept dropping and playback stopped."""
+
+DROPS_ALLOWED = 3
+"""Stream drops within DROPS_WINDOW_SECONDS after which playback stops."""
+
+DROPS_WINDOW_SECONDS = 180.0
+"""How long a stream drop counts against reopening the stream again."""
+
+REOPEN_BACKOFF_SECONDS = 2.0
+"""Wait before reopening a dropped stream, doubled for each recent drop."""
 
 RESUME_REWIND_SECONDS = 2.0
 

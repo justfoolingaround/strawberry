@@ -26,6 +26,9 @@ RESUME_ATTEMPTS = 5
 
 RESUME_DELAY = 1.0
 
+UNCONFIRMED_RESUMES = 3
+"""Resumes in a row Discord never confirms (RESUMED) before the session is lost."""
+
 WS_SEND_WAIT_SECONDS = 10.0
 
 DAVE_WAIT_SECONDS = 60

@@ -43,6 +43,7 @@ from strawberry.core.transport.constants import (
     RTP_CODECS,
     UDP_DISCOVERY_REQUEST,
     UDP_SEND_BUFFER_BYTES,
+    UNCONFIRMED_RESUMES,
     VOICE_TERMINAL_CLOSE_CODES,
     WS_SEND_WAIT_SECONDS,
 )
@@ -254,6 +255,9 @@ class StreamConnection(BaseConnection):
         ] = asyncio.Event()
         self.lost_code: int | None = None
         self.resumes: Annotated[int, "websockets opened after the first (resumes)"] = 0
+        self._unconfirmed: Annotated[
+            int, "resumes sent in a row that Discord never confirmed"
+        ] = 0
         self._ws_ready: asyncio.Event = asyncio.Event()
         self._ws_ready.set()
         self._hb_acked: bool = True
@@ -379,6 +383,11 @@ class StreamConnection(BaseConnection):
         return self.ws.close_code
 
     async def _can_resume(self, code: int | None) -> bool:
+        if self._unconfirmed >= UNCONFIRMED_RESUMES:
+            self.logger.error(
+                "{} resumes in a row were never confirmed; giving up", self._unconfirmed
+            )
+            return False
         return (
             self._reconnect is not None
             and self._resume_info is not None
@@ -424,6 +433,7 @@ class StreamConnection(BaseConnection):
         except RetryError:
             return False
         self.resumes += 1
+        self._unconfirmed += 1
         self._ws_ready.set()
         self.logger.info("voice websocket reopened, resuming (attempt {})", tries)
         return True
@@ -510,6 +520,7 @@ class StreamConnection(BaseConnection):
                 self.logger.debug("Heartbeat ACK.")
 
             case VoiceOpCodes.RESUMED:
+                self._unconfirmed = 0
                 self.logger.info("voice session resumed")
 
             case _:

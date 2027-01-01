@@ -625,6 +625,8 @@ class FakeDiscord:
         self.gateway_connections = 0
         self.ack_heartbeats = True
         self.ack_voice_heartbeats = True
+        # take a voice RESUME, then hang up without ever saying RESUMED
+        self.drop_resumes = False
         self.voice_sessions: list[VoiceSession] = []
         self.rtc_servers: dict[str, str] = {}
         self.streams: dict[str, dict] = {}
@@ -969,6 +971,9 @@ class FakeDiscord:
                         session.attach(ws, sock)
                         session.resumes.append(packet["d"])
                         session.ops.append((RESUME, packet["d"]))
+                        if self.drop_resumes:
+                            await ws.close(code=1001, message=b"going away")
+                            return ws
                         await session.send_json(RESUMED, None)
                         continue
                     self._voice_count += 1

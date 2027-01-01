@@ -42,11 +42,15 @@ from strawberry.app.player.commands import async_command, command
 from strawberry.app.player.constants import (
     BUFFERING_REFRESH,
     CANCEL_SECONDS,
+    DROPS_ALLOWED,
+    DROPS_WINDOW_SECONDS,
     FAILED,
+    GAVE_UP,
     MEDIA_LOST,
     PLAYING,
     REASONS,
     RECONNECT_BACKOFF,
+    REOPEN_BACKOFF_SECONDS,
     RESUME_REWIND_SECONDS,
     TICK_SECONDS,
 )
@@ -237,6 +241,10 @@ class Controller:
             "what ended the current item early: 'skip' or 'stop'",
         ] = None
         self._ready = asyncio.Event()
+        self._drops: Annotated[
+            list[float], "when the stream recently dropped under playback (monotonic)"
+        ] = []
+        self._halt: Annotated[bool, "the queue stops after the current item"] = False
 
     async def start(self) -> None:
         logger.info("player starting (boot {})", self._boot)
@@ -1146,6 +1154,9 @@ class Controller:
                     channel=self._channel.channel_id if self._channel else "-",
                 ):
                     again = await self._play_entry(self._voice, entry, start)
+                if self._halt:
+                    self._halt = False
+                    break
                 if again is not None:
                     resume = (entry, again)
             if self._runner is asyncio.current_task() and not self.settings.keep_open:
@@ -1428,13 +1439,44 @@ class Controller:
             stop_review()
         self._last_position = playback.position
         if reason == MEDIA_LOST:
-            # The stream is dead while the gateway lives: open a new one and
-            # pick the item up where it was.
-            logger.warning("the Go Live connection was lost; reopening the stream")
-            self._notice("error", "The stream dropped; reopening it", kind="error")
-            await self._stages.close()
-            return "restage"
+            return await self._after_drop(entry)
         return reason
+
+    async def _after_drop(self, entry: Entry) -> str:
+        """The stream died while the gateway lives: reopen it after a wait that
+        grows with each recent drop, or stop once it keeps dropping."""
+        # Skip and stop still reach the item while the stream closes and waits.
+        waiting: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        self._interrupt = waiting
+        await self._stages.close()
+        if waiting.done():
+            return waiting.result()
+        now = time.monotonic()
+        self._drops = [t for t in self._drops if now - t < DROPS_WINDOW_SECONDS]
+        self._drops.append(now)
+        if len(self._drops) >= DROPS_ALLOWED:
+            logger.error(
+                "the Go Live connection dropped {} times in {:.0f} s; stopping",
+                len(self._drops),
+                now - self._drops[0],
+            )
+            self._drops.clear()
+            self._notice(
+                "error",
+                "The stream keeps dropping; stopped. Press play to try again",
+                kind="error",
+            )
+            self.playlist.add(entry, front=True)
+            self._start_at[entry.item.id] = max(0.0, self._last_position)
+            self._halt = True
+            return GAVE_UP
+        delay = REOPEN_BACKOFF_SECONDS * (1 << (len(self._drops) - 1))
+        logger.warning(
+            "the Go Live connection was lost; reopening the stream in {:.0f} s", delay
+        )
+        self._notice("error", "The stream dropped; reopening it", kind="error")
+        _ = await asyncio.wait({waiting}, timeout=delay)
+        return waiting.result() if waiting.done() else "restage"
 
     async def _play_audio(
         self,
