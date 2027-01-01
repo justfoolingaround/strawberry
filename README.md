@@ -9,6 +9,7 @@
 - **Plays almost anything**: local files, direct links, and whatever yt-dlp understands. H264, H265, VP8, VP9 and AV1.
 - **Subtitles** from files beside the video, inside it, or in a torrent, drawn into the picture. English is picked on its own, as in VLC or mpv; the remote switches between tracks while it plays.
 - **Web remote** (installable on a phone): queue, skip, pause, seek, pick the channel, change quality while playing, and resume where you left off after a restart. An optional **Statistics** screen (Settings > Developer tools) shows latency, frame rates, NACK/PLI, drops and buffer.
+- **Hardware encoding and decoding** where the machine has it: a Raspberry Pi 4's media block (720p60 or 1080p30 on under a core), NVIDIA NVENC and NVDEC, Intel Quick Sync. A built-in survey (Settings > Hardware, or `strawberry-webui diagnose`) times what works, says why the rest does not and what would fix it, and keeps "auto" quality to what the machine keeps up with.
 - **Command line** for one-off streams, and a **Python library** if you want to build on it.
 - Logs that explain themselves, with tokens and IP addresses masked.
 
@@ -23,6 +24,8 @@ docker compose up
 ```
 
 Open http://localhost:8080 (the remote listens on 127.0.0.1 only; the container shares the host network, so this is Linux. To expose it, put a reverse proxy in front, or set `web.host`). The password is generated on first start and printed once; it is kept (hashed) in the data volume, so restarts neither change it nor log you out.
+
+The image has no Node, webtorrent or ffmpeg binary, so torrents are unavailable in it and the device survey offers only PyAV's own encoders (not `ffmpeg:h264_nvenc`). On a Raspberry Pi, hardware encoding and decoding need the media devices passed in: uncomment the `devices:` and `group_add:` lines in `compose.yaml`, then run `docker compose exec strawberry strawberry-webui diagnose` once. For torrents or the system ffmpeg's NVENC, run it yourself (below).
 
 ## Run it yourself
 
