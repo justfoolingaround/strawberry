@@ -115,16 +115,20 @@ function showPosition(duration: number): void {
   }
 }
 
-/** Take everything off the lock screen. */
-function clear(session: MediaSession): void {
-  shown = "";
-  session.metadata = null;
-  session.playbackState = "none";
+function clearPosition(session: MediaSession): void {
   try {
     session.setPositionState();
   } catch {
     // this browser keeps no position, or will not clear it
   }
+}
+
+/** Take everything off the lock screen. */
+function clear(session: MediaSession): void {
+  shown = "";
+  session.metadata = null;
+  session.playbackState = "none";
+  clearPosition(session);
   keepAlive(false);
 }
 
@@ -141,7 +145,9 @@ export function syncMediaSession(): void {
   showDetails(plan, art);
   session.playbackState = plan.playback;
   keepAlive(plan.playback === "playing");
+  // a live item after a file must not keep the file's length and scrub bar
   if (plan.duration) showPosition(plan.duration);
+  else clearPosition(session);
 }
 
 const ACTIONS: [MediaSessionAction, MediaSessionActionHandler][] = [

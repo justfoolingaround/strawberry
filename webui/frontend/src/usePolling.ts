@@ -4,18 +4,29 @@ type Task = (wanted: () => boolean) => Promise<void>;
 
 const hidden = (): boolean => typeof document !== "undefined" && document.hidden;
 
-/** Run `task` now, and again `ms` after each run has finished, skipping the runs
- * due while the page is hidden; returns how to stop. A run never starts while the
- * one before it is out, so a slow answer cannot land after a newer one. The task
- * handles its own failures, and is given a way to ask whether it is still wanted. */
-export function poll(task: Task, ms: number): () => void {
+/** How long one run may take before the next is started anyway: an answer that
+ * never comes must not stop the polling. */
+const POLL_DEADLINE_MS = 15_000;
+
+/** Run `task` now, and again `ms` after each run has finished (or passed its
+ * deadline), skipping runs due while the page is hidden; returns how to stop. The
+ * task asks `wanted()` before using an answer: false once stopped or overtaken. */
+export function poll(task: Task, ms: number, deadline = POLL_DEADLINE_MS): () => void {
   let wanted = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let runs = 0;
   const run = (): void => {
-    const done = hidden() ? Promise.resolve() : task(() => wanted);
-    void done.finally(() => {
-      if (wanted) timer = setTimeout(run, ms);
-    });
+    const mine = ++runs;
+    let over = false;
+    const next = (): void => {
+      if (over) return;
+      over = true;
+      clearTimeout(cutoff);
+      if (wanted && mine === runs) timer = setTimeout(run, ms);
+    };
+    const cutoff = setTimeout(next, deadline);
+    const done = hidden() ? Promise.resolve() : task(() => wanted && mine === runs);
+    void done.finally(next);
   };
   run();
   return () => {

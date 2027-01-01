@@ -103,6 +103,7 @@ describe("the system's media controls", () => {
   afterEach(() => {
     state.value = null;
     artworkUrl.value = null;
+    syncMediaSession(); // forgets what it showed, for the next test
     vi.unstubAllGlobals();
   });
 
@@ -113,6 +114,16 @@ describe("the system's media controls", () => {
     syncMediaSession();
     expect(session.metadata?.artwork).toEqual([]);
     expect(session.metadata?.title).not.toBe("Heat");
+  });
+
+  it("drop the last item's length when a live one follows it", () => {
+    const { session } = fakeSession();
+    state.value = base;
+    syncMediaSession();
+    expect(session.setPositionState).toHaveBeenLastCalledWith(expect.objectContaining({ duration: 10200 }));
+    state.value = { ...base, seekable: false, duration: null };
+    syncMediaSession();
+    expect(session.setPositionState).toHaveBeenLastCalledWith();
   });
 
   it("are taken back off, with what they showed, on signing out", () => {

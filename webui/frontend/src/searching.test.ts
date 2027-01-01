@@ -50,6 +50,18 @@ describe("a search", () => {
     expect(searchAnswer.value).toMatchObject({ kind: "done", query: "friends", results: [hit] });
   });
 
+  it("cleared while a search is out stays cleared when its answer lands", async () => {
+    const answer = later<SearchHit[]>();
+    vi.spyOn(api, "search").mockReturnValueOnce(answer.promise);
+    searchSoon("friends", "yt");
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+    expect(searchAnswer.value.kind).toBe("loading");
+    searchSoon("", "yt"); // the field is cleared
+    answer.resolve([hit]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(searchAnswer.value).toEqual({ kind: "idle" });
+  });
+
   it("waits for typing to pause, and sends once when asked for at once", async () => {
     const search = vi.spyOn(api, "search").mockResolvedValue([hit]);
     searchSoon("friends", "yt");

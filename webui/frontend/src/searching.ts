@@ -39,6 +39,7 @@ export async function askSearch(words: string, where: string): Promise<void> {
 export function searchSoon(words: string, where: string): () => void {
   clearTimeout(pending);
   if (words.length < MIN_LETTERS) {
+    asked++; // an answer still out would land over the cleared field
     searchAnswer.value = { kind: "idle" };
     return () => {};
   }
