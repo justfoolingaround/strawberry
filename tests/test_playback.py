@@ -278,6 +278,8 @@ def test_a_repeating_source_or_one_that_recovers_is_not_given_up_on(monkeypatch)
     from strawberry.core.playback import track as track_module
 
     monkeypatch.setattr(track_module, "RESTART_DELAY", 0.01)
+    # Recovered: the 40 frames of a good read (0.039 s) count as sustained here.
+    monkeypatch.setattr(track_module, "RECOVERED_SECONDS", 0.03)
     for repeat, source in ((True, _Broken()), (False, _Broken(good_first=20))):
         controls = PlaybackControls(Timeline())
         controls.repeat = repeat
@@ -289,6 +291,99 @@ def test_a_repeating_source_or_one_that_recovers_is_not_given_up_on(monkeypatch)
         assert source.opened >= 8 and not controls.finished, (repeat, source.opened)
         controls.stop()
         thread.join(timeout=5)
+
+
+def test_a_source_that_plays_a_little_then_fails_each_time_is_given_up_on(
+    monkeypatch,
+):
+    """The bug this catches: 30 frames (0.6 s of sound) counted as recovered, so
+    a corrupt stretch that played a moment and failed was retried for ever."""
+    from strawberry.core.playback import track as track_module
+
+    monkeypatch.setattr(track_module, "RESTART_DELAY", 0.01)
+    source = _Broken(good_first=1_000)
+    controls = PlaybackControls(Timeline())
+    controls.repeat = False
+    controls.expect_tracks(1)
+    thread = _track(source, controls).spawn()
+    deadline = time.monotonic() + 10
+    while not controls.finished and time.monotonic() < deadline:
+        time.sleep(0.01)
+    controls.stop()
+    thread.join(timeout=5)
+    assert controls.finished and controls.failure is not None
+    assert source.opened == 5
+
+
+class _Ending:
+    """A live source that plays, then ends cleanly each time it is opened again:
+    the broadcast is over."""
+
+    seekable = False
+
+    def __init__(self, fail_first: bool = False) -> None:
+        self.opened = 0
+        self.fail_first = fail_first
+
+    def reader(self, media: str) -> tuple[object, object]:
+        self.opened += 1
+        return self, self
+
+    def release(self, current: object) -> None:
+        pass
+
+    def iter_timed(self):
+        if self.fail_first and self.opened == 1:
+            raise RuntimeError("a hiccup, before it played")
+        if self.opened == 1 + self.fail_first:
+            yield from [Timed(i * 0.01, b"x") for i in range(3)]
+        # Opened again after that: nothing, the broadcast is over.
+
+
+@pytest.mark.parametrize("fail_first", [False, True], ids=["clean", "after-a-hiccup"])
+def test_a_live_source_that_only_ever_ends_has_ended_not_failed(
+    monkeypatch, fail_first: bool
+):
+    """The bug this catches: a broadcast that was over was reported as a source
+    that failed five times. A failure it recovered from does not count."""
+    from strawberry.core.playback import track as track_module
+
+    monkeypatch.setattr(track_module, "RESTART_DELAY", 0.01)
+    monkeypatch.setattr(track_module, "RECOVERED_SECONDS", 0.001)
+    source = _Ending(fail_first)
+    controls = PlaybackControls(Timeline())
+    controls.repeat = False
+    controls.expect_tracks(1)
+    thread = _track(source, controls).spawn()
+    deadline = time.monotonic() + 10
+    while not controls.finished and time.monotonic() < deadline:
+        time.sleep(0.01)
+    controls.stop()
+    thread.join(timeout=5)
+    assert controls.finished and controls.failure is None
+    assert source.opened == 5 + fail_first
+
+
+def test_failures_of_one_position_do_not_count_against_the_next(monkeypatch):
+    """Four failures, a seek, then four more: each position had fewer than five."""
+    from strawberry.core.playback import track as track_module
+
+    monkeypatch.setattr(track_module, "RESTART_DELAY", 0.05)
+    source = _Broken()
+    controls = PlaybackControls(Timeline())
+    controls.repeat = False
+    controls.expect_tracks(1)
+    thread = _track(source, controls).spawn()
+    deadline = time.monotonic() + 10
+    while source.opened < 4 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    controls.restart()
+    while source.opened < 8 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    failed_early = controls.failure
+    controls.stop()
+    thread.join(timeout=5)
+    assert source.opened >= 8 and failed_early is None
 
 
 class _LockThatLetsOneIn:

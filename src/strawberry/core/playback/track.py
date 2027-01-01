@@ -24,7 +24,7 @@ from strawberry.core.playback.clock.timeline import GateRestarted, MediaGate, Ti
 from strawberry.core.playback.constants import (
     GIVE_UP_FAILURES,
     MIN_SLEEP,
-    RECOVERED_AFTER,
+    RECOVERED_SECONDS,
     STREAMER,
     WATCHED_SLEEP_SECONDS,
 )
@@ -82,8 +82,12 @@ class Track[P]:
 
     def run(self) -> None:
         restarts = RestartTally(self.log, self.media)
+        last_epoch = self.controls.epoch
         while not self.controls.stopped:
             epoch = self.controls.epoch
+            if epoch != last_epoch:
+                # Another item or position: failures of the last one do not count.
+                restarts, last_epoch = RestartTally(self.log, self.media), epoch
             try:
                 current, opened = self.source.reader(self.media)
             except Exception:
@@ -120,6 +124,15 @@ class Track[P]:
         `GIVE_UP_FAILURES` times in a row ends the track as failed."""
         if self.controls.repeat or restarts.count < GIVE_UP_FAILURES:
             return False
+        if not restarts.errors:
+            # Only ever a clean end, reopened to nothing: a live broadcast is over.
+            counted = self.controls.track_finished(epoch)
+            if not counted and self.controls.epoch != epoch:
+                return False
+            self.log.info(
+                "{}: the source ended ({} reopenings)", self.media, restarts.count
+            )
+            return True
         why = f"the source failed {restarts.count} times in a row"
         counted = self.controls.track_failed(why, epoch)
         if not counted and self.controls.epoch != epoch:
@@ -151,7 +164,8 @@ class Track[P]:
                 return _Outcome.FINISHED
             restarts.record(
                 f"source ended after {delivered[0]} frames "
-                + f"({time.perf_counter() - since:.0f}s)"
+                + f"({time.perf_counter() - since:.0f}s)",
+                failed=False,
             )
         except _Stopped:
             self.log.debug("{} stopped after {} frames", self.media, delivered[0])
@@ -186,6 +200,7 @@ class Track[P]:
         epoch: int,
     ) -> None:
         lag = LagReport(self.log, self.media)
+        first_rel = 0.0
         for item in reader.iter_timed():
             self._raise_if_stopped()
             self._raise_if_stale(epoch)
@@ -196,13 +211,15 @@ class Track[P]:
             self._raise_if_stale(epoch)
 
             rel = self._relative(item, delivered[0])
+            if delivered[0] == 0:
+                first_rel = rel
             self._sleep_until_due(rel, lag, epoch)
             self._raise_if_stopped()
             self._raise_if_stale(epoch)
 
             self.sink.send(item.payload, rel)
             delivered[0] += 1
-            self._note_progress(delivered[0], restarts)
+            self._note_progress(delivered[0], restarts, rel - first_rel)
 
     def _raise_if_stopped(self) -> None:
         if self.controls.stopped:
@@ -235,12 +252,15 @@ class Track[P]:
             delay = timeline.due(timeline.run_start + rel) - time.perf_counter()
         time.sleep(max(delay, MIN_SLEEP))
 
-    def _note_progress(self, delivered: int, restarts: RestartTally) -> None:
+    def _note_progress(
+        self, delivered: int, restarts: RestartTally, played: float
+    ) -> None:
+        """`played`: seconds of media sent in this run."""
         if delivered == 1:
             self.log.info("first frame from {}", type(self.source).__name__)
         elif delivered == 2:
             self.log.info("sent first packet to the wire")
-        if delivered >= RECOVERED_AFTER:
+        if played >= RECOVERED_SECONDS:
             restarts.ok()
 
     def _begin(self, first: Timed[P], epoch: int) -> None:

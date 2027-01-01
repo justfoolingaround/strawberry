@@ -27,7 +27,9 @@ and pause between (a timestamp jumped ahead must not hold a skipped sender)."""
 STOPPED_EPOCH = -1
 """The epoch the first-frame gate is moved to on stop, so its waiters let go."""
 
-RECOVERED_AFTER = 30
+RECOVERED_SECONDS = 10.0
+"""Seconds of sending without a failure after which a source counts as recovered
+(a corrupt stretch that plays a little, then fails, must not retry for ever)."""
 
 GIVE_UP_FAILURES = 5
 """Failures in a row, with nothing sent between, before a track gives up on a

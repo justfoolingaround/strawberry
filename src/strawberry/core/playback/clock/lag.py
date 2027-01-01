@@ -33,10 +33,16 @@ class RestartTally:
         self.log: Log = log
         self.media: str = media
         self.count: int = 0
+        self.errors: Annotated[
+            int, "of `count`, the ones that failed (the rest ended cleanly)"
+        ] = 0
         self.since: float = time.monotonic()
 
-    def record(self, reason: str, *, exc_info: bool = False) -> None:
+    def record(
+        self, reason: str, *, exc_info: bool = False, failed: bool = True
+    ) -> None:
         self.count += 1
+        self.errors += failed
         if self.count <= self.VERBOSE_FAILURES:
             self.log.opt(exception=exc_info).error(
                 "{}: {} (attempt {}, retrying in {:.0f}s)",
@@ -65,7 +71,7 @@ class RestartTally:
                 self.count,
                 time.monotonic() - self.since,
             )
-        self.count = 0
+        self.count = self.errors = 0
         self.since = time.monotonic()
 
 
