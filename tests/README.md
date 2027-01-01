@@ -235,6 +235,11 @@ first, then the source was fixed.
   only to sources no wider, taller or faster than the one it was measured on; a
   source bigger than any measured gets the least demanding conversion; and a
   source wider than the stream is not taken as sent whole. (`test_diagnostics.py`)
+- **A system encoder slow to start could be killed once it answered.** The
+  pictures written while it opened the device were already old when its first
+  picture came out, so the stall rule fired on a healthy encoder when it did not
+  empty that backlog within one check (seen as a flaky test under load). They now
+  age from its first answer. (`test_accel.py`)
 - **The web remote trusted stale answers.** Hardware polls could overwrite the
   answer to a start or stop; a hung request left buttons disabled; pipelines
   without the server's headroom were shown as working; progress ran on while

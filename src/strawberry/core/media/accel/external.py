@@ -130,6 +130,10 @@ class SystemEncoder:
         ] = threading.Event()
         self._writing: float | None = None
         self._made_any: bool = False
+        self._first_out: Annotated[
+            float | None,
+            "when the first picture came out: the start's backlog ages from it",
+        ] = None
         self._stalled: str | None = None
         self._threads: tuple[threading.Thread, ...] = (
             context_thread(self._read, name="system-encoder-out"),
@@ -210,6 +214,9 @@ class SystemEncoder:
         with self._lock:
             behind = len(self._pending)
             oldest = self._pending[0][1] if self._pending else None
+        if oldest is not None and self._first_out is not None:
+            # Pictures taken while it was still opening wait from when it answers.
+            oldest = max(oldest, self._first_out)
         if oldest is not None and now - oldest > limit:
             return f"{behind} pictures waiting, the oldest for {now - oldest:.0f}s"
         return None
@@ -220,6 +227,8 @@ class SystemEncoder:
         with self._lock:
             pts = self._pending.popleft()[0] if self._pending else None
             self._ready.append(Picture(annex_b, key, pts))
+        if self._first_out is None:
+            self._first_out = time.monotonic()
         self._made_any = True
 
     def _listen(self) -> None:
