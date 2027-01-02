@@ -9,6 +9,12 @@ rust-version = "1.90"
 publish = false
 
 [workspace.dependencies]
+aes-gcm = "0.10"
+chacha20poly1305 = "0.10"
+rtp-types = "0.1"
+rtcp-types = "0.2"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "sync", "net", "io-util"] }
+straw-rtp = { path = "crates/straw-rtp" }
 straw-av = { path = "crates/straw-av" }
 straw-diag = { path = "crates/straw-diag" }
 # Thin, RAII wrappers over the system FFmpeg (hardware device and frames contexts
