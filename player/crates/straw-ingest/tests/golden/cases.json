@@ -1,0 +1,298 @@
+{
+  "cases": [
+    {
+      "edge": 2,
+      "cut": true,
+      "rows": [
+        {
+          "text": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00\n#EXTINF:2,\nA\n#EXTINF:2,\nB\n#EXTINF:2,\nC\n#EXTINF:2,\nD\n",
+          "newest": 13,
+          "held": false,
+          "reload": 2.0,
+          "fresh": [
+            [
+              12,
+              "C",
+              1577836804.0,
+              2.0
+            ],
+            [
+              13,
+              "D",
+              1577836806.0,
+              2.0
+            ]
+          ]
+        },
+        {
+          "text": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:11\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00\n#EXTINF:2,\nB\n#EXTINF:2,\nC\n#EXTINF:2,\nD\n#EXTINF:2,\nE\n",
+          "newest": 14,
+          "held": false,
+          "reload": 2.0,
+          "fresh": [
+            [
+              14,
+              "E",
+              1577836806.0,
+              2.0
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "edge": 2,
+      "cut": true,
+      "rows": [
+        {
+          "text": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00\n#EXTINF:2,\nA\n#EXTINF:2,\nB\n#EXT-X-TWITCH-PREFETCH: P \n#EXT-X-TWITCH-PREFETCH: Q \n",
+          "newest": 3,
+          "held": false,
+          "reload": 2.0,
+          "fresh": [
+            [
+              2,
+              "P",
+              1577836804.0,
+              2.0
+            ],
+            [
+              3,
+              "Q",
+              1577836806.0,
+              2.0
+            ]
+          ]
+        },
+        {
+          "text": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00\n#EXTINF:2,\nA\n#EXTINF:2,\nB\n#EXTINF:2,\nC\n#EXTINF:2,\nD\n",
+          "newest": 3,
+          "held": false,
+          "reload": 1.0,
+          "fresh": []
+        }
+      ]
+    },
+    {
+      "edge": 2,
+      "cut": true,
+      "rows": [
+        {
+          "text": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00\n#EXTINF:2,\nA\n#EXTINF:2,Amazon\nX\n#EXTINF:2,Amazon\nX\n#EXT-X-TWITCH-PREFETCH: P \n",
+          "newest": 0,
+          "held": false,
+          "reload": 2.0,
+          "fresh": [
+            [
+              0,
+              "A",
+              1577836800.0,
+              2.0
+            ]
+          ]
+        },
+        {
+          "text": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00\n",
+          "newest": 0,
+          "held": false,
+          "reload": 1.0,
+          "fresh": []
+        },
+        {
+          "text": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:2\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00\n#EXTINF:2,Amazon\nX\n#EXTINF:2,Amazon\nX\n",
+          "newest": 0,
+          "held": true,
+          "reload": 1.0,
+          "fresh": []
+        }
+      ]
+    },
+    {
+      "edge": 2,
+      "cut": true,
+      "rows": [
+        {
+          "text": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00\n#EXTINF:1.5,\nA\n",
+          "newest": 0,
+          "held": false,
+          "reload": 1.5,
+          "fresh": [
+            [
+              0,
+              "A",
+              1577836800.0,
+              1.5
+            ]
+          ]
+        },
+        {
+          "text": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00\n#EXTINF:1.5,\nA\n",
+          "newest": 0,
+          "held": false,
+          "reload": 1.0,
+          "fresh": []
+        }
+      ]
+    },
+    {
+      "edge": 2,
+      "cut": true,
+      "rows": [
+        {
+          "text": "#EXTM3U\n#EXTINF:4,\nA\n",
+          "newest": 0,
+          "held": false,
+          "reload": 4.0,
+          "fresh": [
+            [
+              0,
+              "A",
+              null,
+              4.0
+            ]
+          ]
+        },
+        {
+          "text": "#EXTM3U\n#EXTINF:4,\nA\n",
+          "newest": 0,
+          "held": false,
+          "reload": 2.0,
+          "fresh": []
+        },
+        {
+          "text": "#EXTM3U\n",
+          "newest": 0,
+          "held": false,
+          "reload": 0.5,
+          "fresh": []
+        }
+      ]
+    },
+    {
+      "edge": 1,
+      "cut": true,
+      "rows": [
+        {
+          "text": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00\n#EXTINF:2,\nA\n#EXTINF:2,\nB\n#EXTINF:2,\nC\n#EXTINF:2,\nD\n#EXTINF:2,\nE\n",
+          "newest": 4,
+          "held": false,
+          "reload": 2.0,
+          "fresh": [
+            [
+              4,
+              "E",
+              1577836808.0,
+              2.0
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "edge": 4,
+      "cut": true,
+      "rows": [
+        {
+          "text": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00\n#EXTINF:2,\nA\n#EXTINF:2,\nB\n#EXTINF:2,\nC\n#EXTINF:2,\nD\n#EXTINF:2,\nE\n",
+          "newest": 4,
+          "held": false,
+          "reload": 2.0,
+          "fresh": [
+            [
+              1,
+              "B",
+              1577836802.0,
+              2.0
+            ],
+            [
+              2,
+              "C",
+              1577836804.0,
+              2.0
+            ],
+            [
+              3,
+              "D",
+              1577836806.0,
+              2.0
+            ],
+            [
+              4,
+              "E",
+              1577836808.0,
+              2.0
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "edge": 4,
+      "cut": false,
+      "rows": [
+        {
+          "text": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00\n#EXTINF:2,\nA\n#EXTINF:2,Amazon\nX\n#EXT-X-TWITCH-PREFETCH: P \n#EXT-X-TWITCH-PREFETCH: Q \n",
+          "newest": 3,
+          "held": false,
+          "reload": 2.0,
+          "fresh": [
+            [
+              0,
+              "A",
+              1577836800.0,
+              2.0
+            ],
+            [
+              1,
+              "X",
+              1577836802.0,
+              2.0
+            ],
+            [
+              2,
+              "P",
+              1577836804.0,
+              2.0
+            ],
+            [
+              3,
+              "Q",
+              1577836806.0,
+              2.0
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "edge": 4,
+      "cut": true,
+      "rows": [
+        {
+          "text": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TARGETDURATION:2\n#EXT-X-PROGRAM-DATE-TIME:2020-01-01T00:00:00\n#EXT-X-DATERANGE:ID=\"other\",CLASS=\"twitch-stitched-ad\",START-DATE=\"2020-01-01T00:00:00Z\",DURATION=4\n#EXTINF:2,\nA\n#EXTINF:2,\nB\n#EXTINF:2,\nC\n#EXTINF:2,Amazon\nX\n#EXTINF:2,\nE\n",
+          "newest": 4,
+          "held": false,
+          "reload": 2.0,
+          "fresh": [
+            [
+              2,
+              "C",
+              1577836804.0,
+              2.0
+            ],
+            [
+              4,
+              "E",
+              1577836808.0,
+              2.0
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "times": [
+    110.0,
+    111.5
+  ]
+}

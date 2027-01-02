@@ -9,11 +9,24 @@ rust-version = "1.90"
 publish = false
 
 [workspace.dependencies]
+axum = "0.8"
+futures-util = "0.3"
+hyper = { version = "1", features = ["http1", "client", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+bytes = { version = "1", features = ["serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+httpdate = "1"
+m3u8-rs = "6"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+tokio-util = "0.7"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+url = "2"
+straw-types = { path = "crates/straw-types" }
 aes-gcm = "0.10"
 chacha20poly1305 = "0.10"
 rtp-types = "0.1"
 rtcp-types = "0.2"
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "sync", "net", "io-util"] }
+tokio = { version = "1", features = ["full"] }
 straw-rtp = { path = "crates/straw-rtp" }
 straw-av = { path = "crates/straw-av" }
 straw-diag = { path = "crates/straw-diag" }
