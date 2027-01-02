@@ -31,8 +31,10 @@ def make_clip(
     audio_codec: str = "aac",
     options: dict[str, str] | None = None,
     sample_rate: int = SAMPLE_RATE,
+    noise: int = 0,
 ) -> Path:
-    """`options` add to or replace the encoder's (ultrafast, a key frame a second)."""
+    """`options` add to or replace the encoder's (ultrafast, a key frame a second);
+    `noise` is the grain's depth, which makes the picture costly to encode."""
     container = av.open(str(path), "w")
     video = container.add_stream(codec, rate=fps)
     video.width, video.height = width, height
@@ -47,10 +49,13 @@ def make_clip(
     base = np.repeat(gradient[:, None], width, axis=1).astype(np.uint8)
     bar = max(2, width // 26)
     chroma = bytes([128]) * (width * height // 4)
+    grain = np.random.default_rng(1)
     for index in range(int(seconds * fps)):
         luma = base.copy()
         centre = (index * 7) % width
         luma[:, max(0, centre - bar) : centre + bar] += 90
+        if noise:
+            luma += grain.integers(0, noise, luma.shape, dtype=np.uint8)
         frame = av.VideoFrame(width, height, "yuv420p")
         frame.planes[0].update(luma.tobytes())
         frame.planes[1].update(chroma)

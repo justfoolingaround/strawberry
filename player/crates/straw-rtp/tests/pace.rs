@@ -64,6 +64,20 @@ fn initial_order_and_rekey() {
 }
 
 #[test]
+fn sound_never_overtakes_a_first_picture_whose_start_has_already_left() {
+    let mut p = Pacer::default();
+    p.arm_order();
+    assert!(p.submit(100.0, Video, 0).is_none());
+    assert_eq!(p.pop(100.0), Some(0), "the queue is empty, the picture is not complete");
+    assert!(p.submit(100.001, Video, 1).is_none());
+    assert!(p.submit(100.001, Audio, 2).is_none(), "the sound waits for the rest of the picture");
+    assert_eq!(p.pop(100.5), Some(1));
+    assert_eq!(p.pop(100.5), Some(2));
+    p.submit(100.6, Video, 3);
+    assert_eq!(p.submit(100.6, Audio, 4), Some(4), "from then on sound goes at once");
+}
+
+#[test]
 fn strict_resync_threshold() {
     let mut p = Pacer::new(0.25, 0.5, 0.15);
     for (now, dropped) in [(100.0, 1), (100.75, 1), (200.0, 2), (300.0, 3)] {
@@ -174,7 +188,8 @@ fn a_flush_drops_what_is_queued_and_starts_the_schedule_afresh() {
         assert!(pacer.submit(0.0, Video, n).is_none());
     }
     assert_eq!(pacer.len(), 5);
-    pacer.flush();
+    pacer.flush(|_, n| *n == 0);
+    assert_eq!(pacer.pop(0.0), Some(0), "what was to be kept still goes");
     assert!(pacer.is_empty());
     // The schedule no longer runs 50 ms ahead: the next packet is due now, not after the dropped ones.
     assert!(pacer.submit(0.001, Video, 9).is_none());

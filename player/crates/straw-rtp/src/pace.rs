@@ -33,7 +33,7 @@ pub struct Pacer<T> {
     last: Option<f64>,
     next: f64,
     ordered: bool,
-    queue: VecDeque<(f64, T)>,
+    queue: VecDeque<(f64, Media, T)>,
     /// Number of abandoned stale schedules.
     pub dropped: u64,
 }
@@ -81,7 +81,8 @@ impl<T> Pacer<T> {
         self.queue.is_empty()
     }
 
-    /// Restore submit ordering when installing a new frame key.
+    /// The next frames are the first under a new key: audio keeps its place behind queued
+    /// video until a first audio packet has gone out in its turn.
     pub fn arm_order(&mut self) {
         self.ordered = true;
     }
@@ -94,7 +95,7 @@ impl<T> Pacer<T> {
                 self.ordered = false;
                 return Some(packet);
             }
-            Media::Audio => self.queue.push_back((now, packet)),
+            Media::Audio => self.queue.push_back((now, media, packet)),
             Media::Video => {
                 if self.next < now - self.resync {
                     self.dropped += 1;
@@ -103,7 +104,7 @@ impl<T> Pacer<T> {
                 self.credit = self.burst.min(self.credit + (due - self.last.unwrap_or(due))) - self.interval;
                 self.last = Some(due);
                 self.next = due + if self.credit < 0.0 { self.interval } else { 0.0002_f64.max(self.interval / 4.0) };
-                self.queue.push_back((due, packet));
+                self.queue.push_back((due, media, packet));
             }
         }
         None
@@ -114,13 +115,14 @@ impl<T> Pacer<T> {
         let delay = self.queue.front()?.0 - now;
         Some(if delay > 0.0005 { delay } else { 0.0 })
     }
-    /// Take a ready packet and release initial ordering on drain.
+    /// Take a ready packet. An audio packet taken in its turn ends the initial ordering; an
+    /// empty queue does not, since the rest of a frame may still be on its way here.
     pub fn pop(&mut self, now: f64) -> Option<T> {
         if self.delay(now)? > 0.0 {
             return None;
         }
-        let (_, packet) = self.queue.pop_front()?;
-        if self.queue.is_empty() {
+        let (_, media, packet) = self.queue.pop_front()?;
+        if media == Media::Audio {
             self.ordered = false;
         }
         Some(packet)
@@ -132,8 +134,9 @@ impl<T> Pacer<T> {
 
     /// Discard queued media and start the schedule afresh: what was queued belongs to a track
     /// or position that is no longer playing.
-    pub fn flush(&mut self) {
-        self.queue.clear();
+    /// Only what `keep` picks still goes out, such as the rest of a picture that has begun.
+    pub fn flush(&mut self, mut keep: impl FnMut(Media, &T) -> bool) {
+        self.queue.retain(|(_, media, packet)| keep(*media, packet));
         self.ordered = false;
         self.last = None;
         self.next = 0.0;
@@ -232,7 +235,7 @@ impl<T> Pacer<T> {
                     }
                     Command::ArmOrder => self.arm_order(),
                     Command::Bitrate(bits) => self.set_interval(interval_for(bits)),
-                    Command::Flush => self.flush(),
+                    Command::Flush => self.flush(|_, _| false),
                 }
             }
         }

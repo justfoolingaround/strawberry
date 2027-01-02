@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from strawberry_link.gateway import DiscordGateway
+from strawberry_link.models import PlanPatch
 from strawberry_link.tracks import Media, media
 
 from .support.decode import decode_opus, decode_video
@@ -173,6 +174,38 @@ async def test_sender_reports_are_sent(clip):
 
 async def test_dave_nonces_reach_the_viewer_in_order(clip):
     session = (await viewed(clip)).session
+    assert not session.dave_failures, session.dave_failures
+
+
+async def test_a_4_mbps_stream_arrives_whole_from_its_first_picture(fake, tmp_path):
+    """The default plan, on a picture that needs all of it: big key frames, no backlog."""
+    plan = PlanPatch(width=1280, height=720, fps=30, bitrate=4_000_000)
+    busy = make_clip(tmp_path / "busy.mp4", width=1280, height=720, noise=24)
+    async with link_go_live(fake, busy, plan=plan) as (_, _, session):
+        await fake.wait_for(lambda: len(session.video_frames()) >= 120, what="video")
+    frames = session.video_frames()
+    first, last = frames[0], frames[-1]
+    assert not session.dave_failures, session.dave_failures
+    assert all(stats.gaps == 0 for stats in session.stats.values())
+    elapsed = last.arrived - first.arrived
+    sent = sum(len(f.data) for f in frames) * 8 / elapsed
+    assert sent > 2_500_000, f"only {sent / 1e6:.2f} Mb/s got through"
+    behind = elapsed - (last.rtp_timestamp - first.rtp_timestamp) / 90_000
+    assert behind < 0.25, f"the last picture came {behind:.2f} s late"
+    assert len(decode_video("H264", frames)) == len(frames)
+
+
+async def test_seeking_a_busy_stream_never_cuts_a_picture_in_two(fake, tmp_path):
+    """Half a picture would run into the next one, and the viewer could read neither."""
+    plan = PlanPatch(width=1280, height=720, fps=30, bitrate=4_000_000)
+    busy = make_clip(tmp_path / "busy.mp4", width=1280, height=720, noise=24)
+    async with link_go_live(fake, busy, plan=plan) as (_, playback, session):
+        for wanted in range(20, 121, 20):
+            await fake.wait_for(
+                lambda wanted=wanted: len(session.video_frames()) >= wanted,
+                what="video",
+            )
+            playback.seek(0.5)
     assert not session.dave_failures, session.dave_failures
 
 

@@ -61,6 +61,40 @@ type Datagram = (Arc<UdpSocket>, Vec<u8>);
 /// The pacer task's input.
 pub type Queue = mpsc::Sender<Command<Datagram>>;
 
+/// The video streams whose current picture has begun to go out and not ended (by SSRC).
+#[derive(Default)]
+struct Unfinished(Vec<u32>);
+
+impl Unfinished {
+    /// Note a video datagram going out: its RTP marker ends the picture.
+    fn note(&mut self, datagram: &[u8]) {
+        let Some((ssrc, last)) = Self::header(datagram) else { return };
+        self.0.retain(|open| *open != ssrc);
+        if !last {
+            self.0.push(ssrc);
+        }
+    }
+
+    fn header(datagram: &[u8]) -> Option<(u32, bool)> {
+        let ssrc = datagram.get(8..12)?.try_into().ok()?;
+        Some((u32::from_be_bytes(ssrc), datagram[1] & 0x80 != 0))
+    }
+
+    /// Drop what `pacer` holds, except the rest of these pictures: cut short, they would run
+    /// into the next one at the viewer.
+    fn finish_only(&self, pacer: &mut Pacer<Datagram>) {
+        let mut open = self.0.clone();
+        pacer.flush(|kind, (_, datagram)| {
+            let Some((ssrc, last)) = Self::header(datagram) else { return false };
+            let begun = kind == Media::Video && open.contains(&ssrc);
+            if begun && last {
+                open.retain(|s| *s != ssrc);
+            }
+            begun
+        });
+    }
+}
+
 /// Send paced datagrams until every queue sender is gone.
 ///
 /// `straw_rtp::Pacer::run` drains its input without limit; this loop stops reading at
@@ -71,6 +105,7 @@ pub async fn transmit(mut input: mpsc::Receiver<Command<Datagram>>) {
     let mut pacer = Pacer::<Datagram>::default();
     let mut queued = 0;
     let mut failed = false;
+    let mut unfinished = Unfinished::default();
     let mut out = async |(socket, data): Datagram| {
         if let Err(e) = socket.send(&data).await
             && !std::mem::replace(&mut failed, true)
@@ -81,6 +116,7 @@ pub async fn transmit(mut input: mpsc::Receiver<Command<Datagram>>) {
     loop {
         if let Some(datagram) = pacer.pop(now()) {
             queued -= 1;
+            unfinished.note(&datagram.1);
             out(datagram).await;
             continue;
         }
@@ -95,9 +131,10 @@ pub async fn transmit(mut input: mpsc::Receiver<Command<Datagram>>) {
                     info!(bits, interval_ms = pacer.interval() * 1000.0, "video pacing follows the peak bitrate");
                 }
                 Some(Command::Flush) => {
-                    debug!(dropped = pacer.len(), "queued media flushed");
-                    pacer.flush();
-                    queued = 0;
+                    let held = pacer.len();
+                    unfinished.finish_only(&mut pacer);
+                    queued = pacer.len();
+                    debug!(dropped = held - queued, kept = queued, "queued media flushed");
                 }
                 Some(Command::Send(kind, datagram)) => match pacer.submit(now(), kind, datagram) {
                     Some(datagram) => out(datagram).await,
@@ -237,5 +274,44 @@ impl MediaSession {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bare RTP header: `n` as the sequence number, the marker on a picture's last packet.
+    fn packet(n: u8, last: bool) -> Vec<u8> {
+        vec![0x80, if last { 0xE5 } else { 0x65 }, 0, n, 0, 0, 0, 0, 0, 0, 0, 7]
+    }
+
+    #[tokio::test]
+    async fn a_flush_lets_the_picture_being_sent_finish_and_drops_the_rest() {
+        let viewer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        socket.connect(viewer.local_addr().unwrap()).await.unwrap();
+        let (queue, input) = mpsc::channel(QUEUE);
+        let sending = tokio::spawn(transmit(input));
+        // Slow enough that the flush finds most of both pictures still queued.
+        queue.send(Command::Bitrate(1)).await.unwrap();
+        let send = async |kind, n, last| {
+            queue.send(Command::Send(kind, (Arc::clone(&socket), packet(n, last)))).await.unwrap();
+        };
+        for (n, last) in [(1, false), (2, false), (3, true), (4, false), (5, true)] {
+            send(Media::Video, n, last).await;
+        }
+        let mut buf = [0; 64];
+        viewer.recv(&mut buf).await.unwrap();
+        let mut got = vec![buf[3]];
+        queue.send(Command::Flush).await.unwrap();
+        send(Media::Video, 6, true).await;
+        while got.last() != Some(&6) {
+            viewer.recv(&mut buf).await.unwrap();
+            got.push(buf[3]);
+        }
+        assert_eq!(got, [1, 2, 3, 6], "the begun picture whole, the waiting one not at all");
+        drop(queue);
+        sending.await.unwrap();
     }
 }

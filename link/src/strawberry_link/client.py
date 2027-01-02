@@ -162,11 +162,7 @@ class LinkClient:
         self._ws = ws
         if ready.resumed:
             self.resumes += 1
-        logger.info(
-            "player session {} ({})",
-            ready.session_id,
-            "resumed" if ready.resumed else "new",
-        )
+        logger.info("player session {}", "resumed" if ready.resumed else "opened")
         self.session_id = ready.session_id
         await self._configure_resuming()
         self._connected.set()

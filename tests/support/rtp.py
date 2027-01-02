@@ -1,6 +1,6 @@
 """An RTP receiver written from the specs, not from the sender.
 
-Everything here is deliberately independent of Straw Player's `straw-rtp`: it decrypts with libsodium directly and
+Everything here is deliberately independent of Straw Player's `straw-rtp`: it decrypts with libsodium and OpenSSL directly and
 depacketizes with its own parsers. A receiver built from the sender's own
 helpers can only ever agree with the sender - which is how a wrong nonce byte
 order once survived against a tolerant peer. This one is the "other end".
@@ -11,12 +11,21 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass, field
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from nacl.bindings import (
-    crypto_aead_aes256gcm_decrypt,
-    crypto_aead_aes256gcm_encrypt,
     crypto_aead_xchacha20poly1305_ietf_decrypt,
     crypto_aead_xchacha20poly1305_ietf_encrypt,
 )
+
+
+def _aes_encrypt(message: bytes, aad: bytes, nonce: bytes, key: bytes) -> bytes:
+    """OpenSSL's AES: libsodium's refuses a CPU without AES instructions (a Pi 4)."""
+    return AESGCM(key).encrypt(nonce, message, aad)
+
+
+def _aes_decrypt(sealed: bytes, aad: bytes, nonce: bytes, key: bytes) -> bytes:
+    return AESGCM(key).decrypt(nonce, sealed, aad)
+
 
 CIPHERS = {
     "aead_xchacha20_poly1305_rtpsize": (
@@ -25,8 +34,8 @@ CIPHERS = {
         24,
     ),
     "aead_aes256_gcm_rtpsize": (
-        crypto_aead_aes256gcm_encrypt,
-        crypto_aead_aes256gcm_decrypt,
+        _aes_encrypt,
+        _aes_decrypt,
         12,
     ),
 }
