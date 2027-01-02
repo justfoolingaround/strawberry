@@ -112,6 +112,13 @@ struct View {
     route: Option<String>,
 }
 
+impl View {
+    /// The camera that is on, if the pictures are a camera's.
+    fn camera(&self) -> Option<&StreamServer> {
+        self.stream.as_ref().map(|(server, _)| server).filter(|s| s.mode == StreamMode::Camera)
+    }
+}
+
 /// One guild's player.
 pub struct HostPlayer {
     guild: GuildId,
@@ -126,9 +133,10 @@ pub struct HostPlayer {
     pub counters: Arc<Counters>,
     tracks: Arc<Mutex<HashMap<String, TrackRequest>>>,
     voice: tokio::sync::Mutex<Option<Link>>,
-    /// The voice session and channel this player was given, which its stream connection reuses.
-    /// Never shared: another user of this node may be in the same guild.
-    voice_session: Mutex<Option<(String, String)>>,
+    /// The voice server this player was given: its stream connection reuses the session, and a
+    /// camera turned on later joins it again. Never shared: another user of this node may be in
+    /// the same guild.
+    voice_server: Mutex<Option<VoiceServer>>,
     stream: tokio::sync::Mutex<Option<Link>>,
     gate: Arc<Gate>,
     preview: AtomicBool,
@@ -200,7 +208,13 @@ impl HostPlayer {
             last_key: Mutex::new(None),
         });
         let tracks = Arc::new(Mutex::new(HashMap::new()));
-        tokio::spawn(relay_engine_events(engine_rx, events.clone(), Arc::clone(&tracks), state.clone()));
+        tokio::spawn(relay_engine_events(
+            engine_rx,
+            events.clone(),
+            Arc::clone(&tracks),
+            state.clone(),
+            Arc::clone(&counters),
+        ));
         Self {
             guild,
             user: user.to_owned(),
@@ -213,7 +227,7 @@ impl HostPlayer {
             counters,
             tracks,
             voice: tokio::sync::Mutex::new(None),
-            voice_session: Mutex::new(None),
+            voice_server: Mutex::new(None),
             stream: tokio::sync::Mutex::new(None),
             gate,
             preview: AtomicBool::new(false),
@@ -251,12 +265,14 @@ impl HostPlayer {
     }
 
     fn connect(&self, info: ConnectInfo, connection: Connection) -> Link {
+        let pictures = connection == Connection::Stream || info.camera;
         let cancel = self.cancel.child_token();
         let (handle, events) = VoiceConnection::connect(info, cancel.clone());
         let health = Arc::new(Health { ping: AtomicI64::new(-1), ..Health::default() });
         let connection_handle = Arc::new(handle);
         let relay = VoiceRelay {
             connection,
+            pictures,
             health: Arc::clone(&health),
             handle: Arc::downgrade(&connection_handle),
             view: Arc::clone(&self.view),
@@ -273,7 +289,7 @@ impl HostPlayer {
         let carrier = if codec.is_some() { stream } else { voice };
         self.gate.carry(carrier.map(|l| Arc::clone(&l.health)).into_iter().collect()).await;
         let targets = match (stream, codec) {
-            // Go Live carries the stream's own audio with its video.
+            // Go Live carries the stream's own audio with its video, as a camera does.
             (Some(stream), Some(codec)) => Targets {
                 audio: Some(Arc::clone(&stream.connection)),
                 video: Some((Arc::clone(&stream.connection), voice_codec(codec))),
@@ -296,11 +312,6 @@ impl HostPlayer {
         if update.stream.is_some() && !(has_voice || update.voice.is_some()) {
             return Err(ApiError::bad_request("a stream needs the voice connection first"));
         }
-        if let Some(stream) = &update.stream
-            && stream.mode == StreamMode::Camera
-        {
-            return Err(ApiError::bad_request("camera streams are not supported yet"));
-        }
         if update.position.is_some() && matches!(update.track, None | Some(None)) {
             let state = self.state.borrow();
             if state.track.is_none() || !state.seekable {
@@ -310,12 +321,26 @@ impl HostPlayer {
         Ok(())
     }
 
-    async fn apply(&self, update: straw_protocol::PlayerUpdate) -> Result<(), ApiError> {
-        let mut voice = self.voice.lock().await;
-        let mut stream = self.stream.lock().await;
-        self.validate(&update, voice.is_some())?;
+    /// Open the connections `server` and `pictures` ask for, in place of those they replace;
+    /// whether any changed.
+    async fn reconnect(
+        &self,
+        server: Option<VoiceServer>,
+        pictures: Option<StreamServer>,
+        voice: &mut Option<Link>,
+        stream: &mut Option<Link>,
+    ) -> Result<bool, ApiError> {
         let mut reroute = false;
-        if let Some(server) = update.voice {
+        let had_camera = lock(&self.view).camera().cloned();
+        // A camera's pictures go out on the voice connection itself, which says so as it joins:
+        // turning one on, off or to another codec joins again.
+        let camera = match &pictures {
+            Some(server) => (server.mode == StreamMode::Camera).then(|| server.clone()),
+            None => had_camera.clone(),
+        };
+        let rejoin = pictures.is_some() && (camera.is_some() || had_camera.is_some());
+        let server = server.or_else(|| lock(&self.voice_server).clone().filter(|_| rejoin));
+        if let Some(server) = server {
             // Nothing more goes to the old connections, then the stream closes before the voice
             // connection it belongs to.
             self.clear_targets();
@@ -326,12 +351,17 @@ impl HostPlayer {
             if let Some(old) = voice.take() {
                 old.close().await;
             }
-            *voice = Some(self.connect(self.voice_info(&server), Connection::Voice));
-            lock(&self.view).voice = voice.as_ref().map(|v| Arc::clone(&v.health));
-            self.voice_server(&server);
+            let link = self.connect(self.voice_info(&server, camera.as_ref()), Connection::Voice);
+            {
+                let mut view = lock(&self.view);
+                view.voice = Some(Arc::clone(&link.health));
+                view.stream = camera.map(|camera| (camera, Arc::clone(&link.health)));
+            }
+            *voice = Some(link);
+            self.log_voice_server(&server);
             reroute = true;
         }
-        if let Some(server) = update.stream {
+        if let Some(server) = pictures.filter(|s| s.mode == StreamMode::GoLive) {
             if let Some(old) = stream.take() {
                 self.clear_targets();
                 old.close().await;
@@ -344,6 +374,14 @@ impl HostPlayer {
             *stream = Some(link);
             reroute = true;
         }
+        Ok(reroute)
+    }
+
+    async fn apply(&self, update: straw_protocol::PlayerUpdate) -> Result<(), ApiError> {
+        let mut voice = self.voice.lock().await;
+        let mut stream = self.stream.lock().await;
+        self.validate(&update, voice.is_some())?;
+        let mut reroute = self.reconnect(update.voice, update.stream, &mut voice, &mut stream).await?;
         if let Some(plan) = update.plan {
             lock(&self.view).plan = Some(plan);
             reroute = true;
@@ -357,8 +395,10 @@ impl HostPlayer {
             let route = output.video.then(|| format!("{} > {}", output.decoder, output.encoder));
             lock(&self.counters.route).clone_from(&route);
             lock(&self.view).route = route;
-            self.retarget(voice.as_ref(), stream.as_ref(), server.as_ref().map(|s| s.codec)).await;
-            if let (Some(link), Some(_)) = (stream.as_ref(), server.as_ref()) {
+            let camera = server.as_ref().is_some_and(|s| s.mode == StreamMode::Camera);
+            let pictures = if camera { voice.as_ref() } else { stream.as_ref() };
+            self.retarget(voice.as_ref(), pictures, server.as_ref().map(|s| s.codec)).await;
+            if let (Some(link), Some(_)) = (pictures, server.as_ref()) {
                 let plan = plan.unwrap_or(DEFAULT_PLAN);
                 drop(link.connection.set_video_bitrate(plan.bitrate.into()).await);
                 if link.health.media_ready.load(Ordering::Relaxed) {
@@ -422,12 +462,12 @@ impl HostPlayer {
         committed.await.map(drop).map_err(|_| ApiError::internal("the player has stopped"))
     }
 
-    fn voice_server(&self, server: &VoiceServer) {
+    fn log_voice_server(&self, server: &VoiceServer) {
         tracing::info!(guild = %self.guild, endpoint = %straw_protocol::redact_url(&server.endpoint), "voice server set");
     }
 
-    fn voice_info(&self, server: &VoiceServer) -> ConnectInfo {
-        *lock(&self.voice_session) = Some((server.session_id.clone(), server.channel_id.clone()));
+    fn voice_info(&self, server: &VoiceServer, camera: Option<&StreamServer>) -> ConnectInfo {
+        *lock(&self.voice_server) = Some(server.clone());
         ConnectInfo {
             endpoint: server.endpoint.clone(),
             guild_id: Some(self.guild.to_string()),
@@ -436,15 +476,15 @@ impl HostPlayer {
             user_id: self.user.clone(),
             session_id: server.session_id.clone(),
             token: server.token.clone(),
-            video_codec: None,
-            camera: false,
-            rtx: true,
-            video_extension: true,
+            video_codec: camera.map(|c| voice_codec(c.codec)),
+            camera: camera.is_some(),
+            rtx: camera.is_none_or(|c| c.rtx),
+            video_extension: camera.is_none_or(|c| c.video_extension),
         }
     }
 
     fn stream_info(&self, server: &StreamServer) -> Option<ConnectInfo> {
-        let (session_id, channel_id) = lock(&self.voice_session).clone()?;
+        let VoiceServer { session_id, channel_id, .. } = lock(&self.voice_server).clone()?;
         Some(ConnectInfo {
             endpoint: server.endpoint.clone(),
             guild_id: Some(self.guild.to_string()),
@@ -531,8 +571,8 @@ impl EnginePlayer for HostPlayer {
                 seekable: state.seekable,
                 stalled: state.stalled,
                 buffered_until: state.buffered_until,
-                buffer_bytes: None,
-                buffer_complete: false,
+                buffer_bytes: state.buffer_bytes,
+                buffer_complete: state.buffer_complete,
                 finished: state.finished,
                 connected: voice.connected && stream.is_none_or(|s| s.connected),
                 ping: voice.ping,
@@ -569,7 +609,7 @@ impl EnginePlayer for HostPlayer {
             if let Some(engine) = engine {
                 engine.join().await;
             }
-            *lock(&self.voice_session) = None;
+            *lock(&self.voice_server) = None;
         })
     }
 }
@@ -580,19 +620,71 @@ fn info_for(tracks: &Mutex<HashMap<String, TrackRequest>>, id: &str, duration: O
         .map_or_else(|| TrackInfo { id: id.to_owned(), title: None, live: false, duration }, |t| t.info(duration))
 }
 
+/// The running totals at one moment, to say what one track sent.
+#[derive(Clone, Copy)]
+struct Tally {
+    at: std::time::Instant,
+    pictures: u64,
+    dropped: u64,
+    stale: u64,
+    sound: u64,
+    waits: u64,
+}
+
+impl Tally {
+    fn now(counters: &Counters, waits: u64) -> Self {
+        let load = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
+        Self {
+            at: std::time::Instant::now(),
+            pictures: load(&counters.frames_sent),
+            dropped: load(&counters.frames_dropped) + load(&counters.audio_dropped),
+            stale: load(&counters.stale),
+            sound: load(&counters.audio_sent),
+            waits,
+        }
+    }
+
+    /// Log what was sent since `before`, a track's start: the rate includes its pauses and
+    /// seeks. The last few items may still be on their way out.
+    fn log_since(&self, before: &Self, id: &str) {
+        let seconds = self.at.duration_since(before.at).as_secs_f64();
+        let pictures = self.pictures - before.pictures;
+        tracing::info!(
+            track = id,
+            seconds = (seconds * 10.0).round() / 10.0,
+            pictures,
+            fps = (pictures as f64 / seconds.max(0.001) * 10.0).round() / 10.0,
+            sound = self.sound - before.sound,
+            dropped = self.dropped - before.dropped,
+            stale = self.stale - before.stale,
+            waits = self.waits - before.waits,
+            "what the track sent"
+        );
+    }
+}
+
 async fn relay_engine_events(
     mut rx: mpsc::UnboundedReceiver<straw_engine::Event>,
     sink: EventSink,
     tracks: Arc<Mutex<HashMap<String, TrackRequest>>>,
     state: tokio::sync::watch::Receiver<straw_engine::Snapshot>,
+    counters: Arc<Counters>,
 ) {
+    let mut started: Option<(String, Tally)> = None;
     while let Some(event) = rx.recv().await {
-        let duration = state.borrow().duration;
+        let (duration, waits) = {
+            let state = state.borrow();
+            (state.duration, state.slips)
+        };
         match event {
             straw_engine::Event::Start(id) => {
+                started = Some((id.clone(), Tally::now(&counters, waits)));
                 sink.emit(Event::TrackStart(TrackStart { track: info_for(&tracks, &id, duration) }));
             }
             straw_engine::Event::End(id, reason) => {
+                if let Some((_, before)) = started.take_if(|(started, _)| *started == id) {
+                    Tally::now(&counters, waits).log_since(&before, &id);
+                }
                 let track = info_for(&tracks, &id, duration);
                 let reason = match reason {
                     EndReason::Finished => TrackEndReason::Finished,
@@ -622,6 +714,8 @@ async fn relay_engine_events(
 /// What a connection's events act on.
 struct VoiceRelay {
     connection: Connection,
+    /// Whether pictures go out on it: a Go Live stream, or a voice channel's camera.
+    pictures: bool,
     health: Arc<Health>,
     handle: std::sync::Weak<VoiceConnection>,
     view: Arc<Mutex<View>>,
@@ -633,7 +727,7 @@ struct VoiceRelay {
 
 impl VoiceRelay {
     async fn run(self, mut rx: mpsc::UnboundedReceiver<straw_voice::Event>) {
-        let Self { connection, health, handle, view, sink, gate, counters, cancel } = self;
+        let Self { connection, pictures, health, handle, view, sink, gate, counters, cancel } = self;
         while let Some(event) = rx.recv().await {
             match event {
                 straw_voice::Event::Ready(_) => health.connected.store(true, Ordering::Relaxed),
@@ -649,7 +743,7 @@ impl VoiceRelay {
                         // speaking on both is what the Python client does.
                         drop(handle.set_speaking(true).await);
                         let plan = lock(&view).plan;
-                        if connection == Connection::Stream {
+                        if pictures {
                             drop(handle.update_video(Some(attributes(plan.unwrap_or(DEFAULT_PLAN)))).await);
                         }
                     }
@@ -663,10 +757,10 @@ impl VoiceRelay {
                     health.ping.store(i64::try_from(rtt.as_millis()).unwrap_or(i64::MAX), Ordering::Relaxed);
                 }
                 straw_voice::Event::KeyframeRequested => {
-                    if connection == Connection::Stream {
+                    if pictures {
                         counters.plis.fetch_add(1, Ordering::Relaxed);
                     }
-                    if connection == Connection::Stream && gate.keyframe() {
+                    if pictures && gate.keyframe() {
                         tracing::debug!("a viewer asked for a key frame: the next picture is one");
                     }
                     sink.emit(Event::KeyframeRequested(KeyframeRequested {}));
@@ -725,8 +819,8 @@ mod tests {
             mode: straw_protocol::StreamMode::GoLive,
         };
         let (first, second) = (player("1"), player("2"));
-        first.voice_info(&voice("first-session", "10"));
-        second.voice_info(&voice("second-session", "20"));
+        first.voice_info(&voice("first-session", "10"), None);
+        second.voice_info(&voice("second-session", "20"), None);
         let used = |player: &HostPlayer| {
             player.stream_info(&stream).map(|info| (info.user_id, info.session_id, info.channel_id))
         };

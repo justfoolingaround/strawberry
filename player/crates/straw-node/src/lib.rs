@@ -51,7 +51,7 @@ pub struct NodeConfig {
     pub build: String,
     /// How often each player's `playerUpdate` is sent (1 s in the protocol).
     pub player_update_interval: Duration,
-    /// How often `stats` is sent (10 s in the protocol).
+    /// How often `stats` is sent: often enough to watch a stream by.
     pub stats_interval: Duration,
     /// Messages a detached session holds for its resume (256 in the protocol).
     pub replay_capacity: usize,
@@ -68,7 +68,7 @@ impl NodeConfig {
             password: SecretString::from(password.into()),
             build: build.into(),
             player_update_interval: Duration::from_secs(1),
-            stats_interval: Duration::from_secs(10),
+            stats_interval: Duration::from_secs(2),
             replay_capacity: 256,
             allow_remote: false,
         }

@@ -1,4 +1,4 @@
-//! Straw Player: the media node Straw Link drives.
+//! Straw Player: a media node for Discord voice and Go Live.
 //!
 //! For now it is the device survey: `straw-player diag survey` measures this
 //! machine and writes the same `device.json` the Python client writes.
@@ -22,7 +22,7 @@ use straw_diag::{Event, ProbeJob, ProbeResult, ProbeStatus, Progress, Stage, Sur
 use tracing_subscriber::fmt::MakeWriter;
 
 #[derive(Parser)]
-#[command(name = "straw-player", version, about = "Straw Player: the media node Straw Link drives")]
+#[command(name = "straw-player", version, about = "Straw Player: a media node for Discord voice and Go Live")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -33,13 +33,13 @@ enum Command {
     /// Measure this device.
     #[command(subcommand)]
     Diag(Diag),
-    /// Serve Straw Link: the protocol on loopback, media to Discord. The
+    /// Serve clients: the protocol on loopback, media to Discord. The
     /// password comes from `STRAW_PASSWORD`.
     Serve {
         /// Where to listen.
         #[arg(long, default_value = "127.0.0.1:2339", conflicts_with = "port")]
         bind: std::net::SocketAddr,
-        /// Listen on this loopback port instead (how Straw Link starts the player).
+        /// Listen on this loopback port instead (how a client starts its own player).
         #[arg(long)]
         port: Option<u16>,
         /// Answer other hosts too (plaintext: the password crosses the network).

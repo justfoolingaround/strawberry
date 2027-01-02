@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use straw_media::{AccessUnit, Epoch, OpusPacket};
+use straw_media::{Access, AccessUnit, Epoch, OpusPacket};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -22,6 +22,11 @@ const AUDIO_QUEUE: usize = 400;
 const OPEN_DEADLINE: Duration = Duration::from_secs(30);
 /// How long without a release (while playing) before a track counts as stuck.
 const STUCK: Duration = Duration::from_secs(10);
+/// How long the rate media arrives at is measured over.
+const RATE_WINDOW: Duration = Duration::from_secs(1);
+/// How far past the last release the position may run while the next media is missing, seconds
+/// (about a picture at 24 fps).
+const AHEAD: f64 = 0.05;
 /// How often the state is published even without change.
 const TICK: Duration = Duration::from_millis(250);
 
@@ -88,6 +93,10 @@ pub struct Snapshot {
     pub finished: bool,
     /// How far ahead media is ready, in track seconds.
     pub buffered_until: Option<f64>,
+    /// Encoded bytes ready and not sent, and how fast they arrive (bytes a second).
+    pub buffer_bytes: Option<(u64, f64)>,
+    /// Whether waiting would bring no more: the media ended or failed, or there is no more room.
+    pub buffer_complete: bool,
     /// Times the clock waited for late media.
     pub slips: u64,
 }
@@ -175,17 +184,60 @@ pub fn spawn(
     PlayerHandle { commands, state, preview, task }
 }
 
+/// Encoded media, as the buffer counts it.
+trait Payload {
+    fn bytes(&self) -> u64;
+}
+
+impl Payload for AccessUnit {
+    fn bytes(&self) -> u64 {
+        self.payload.len() as u64
+    }
+}
+
+impl Payload for OpusPacket {
+    fn bytes(&self) -> u64 {
+        self.payload.len() as u64
+    }
+}
+
+/// How fast a track's media arrives.
+struct Arrivals {
+    total: u64,
+    /// When the rate was last measured, and the total then.
+    since: (Instant, u64),
+    /// Bytes a second, smoothed.
+    rate: f64,
+}
+
+impl Arrivals {
+    fn new(now: Instant) -> Self {
+        Self { total: 0, since: (now, 0), rate: 0.0 }
+    }
+
+    fn measure(&mut self, now: Instant) {
+        let (at, before) = self.since;
+        let elapsed = now.saturating_duration_since(at);
+        if elapsed >= RATE_WINDOW {
+            self.rate = f64::midpoint(self.rate, (self.total - before) as f64 / elapsed.as_secs_f64());
+            self.since = (now, self.total);
+        }
+    }
+}
+
 /// One feed of the current track: what came, and whether it ended.
 struct Feed<T> {
     rx: Option<mpsc::Receiver<Media<T>>>,
     queue: VecDeque<T>,
+    /// The size of what is queued.
+    bytes: u64,
     ended: Option<Result<(), String>>,
     cap: usize,
 }
 
-impl<T> Feed<T> {
+impl<T: Payload> Feed<T> {
     fn new(rx: mpsc::Receiver<Media<T>>, cap: usize) -> Self {
-        Self { rx: Some(rx), queue: VecDeque::new(), ended: None, cap }
+        Self { rx: Some(rx), queue: VecDeque::new(), bytes: 0, ended: None, cap }
     }
 
     /// Whether it should take more: not ended, and room left.
@@ -197,13 +249,26 @@ impl<T> Feed<T> {
         self.queue.len() >= self.cap
     }
 
-    fn take(&mut self, media: Option<Media<T>>, fresh: impl Fn(&T) -> bool) {
+    /// Queue what came if it is `fresh`, or note the end; the bytes it added.
+    fn take(&mut self, media: Option<Media<T>>, fresh: impl FnOnce(&T) -> bool) -> u64 {
         match media {
-            Some(Media::Item(item)) if fresh(&item) => self.queue.push_back(item),
+            Some(Media::Item(item)) if fresh(&item) => {
+                let bytes = item.bytes();
+                self.bytes += bytes;
+                self.queue.push_back(item);
+                return bytes;
+            }
             Some(Media::Item(_)) => {}
             Some(Media::End(result)) => self.end(result),
             None => self.end(Ok(())),
         }
+        0
+    }
+
+    fn pop(&mut self) -> Option<T> {
+        let item = self.queue.pop_front()?;
+        self.bytes -= item.bytes();
+        Some(item)
     }
 
     fn end(&mut self, result: Result<(), String>) {
@@ -215,12 +280,16 @@ impl<T> Feed<T> {
 #[allow(clippy::struct_excessive_bools)]
 struct Current {
     spec: TrackSpec,
+    epoch: Epoch,
     producer: Option<Producer>,
     opened_rx: Option<oneshot::Receiver<Result<Opened, String>>>,
     opened: Option<Opened>,
     opening_since: Instant,
     video: Feed<AccessUnit>,
     audio: Feed<OpusPacket>,
+    arrivals: Arrivals,
+    /// Pictures are dropped until the next key frame: the viewer just saw another stream.
+    rekey: bool,
     /// Why the track as a whole failed (it could not open, or it timed out opening).
     failed: Option<String>,
     started: bool,
@@ -278,13 +347,64 @@ impl Current {
         video && audio
     }
 
+    /// Whether waiting would bring no more: failed, or each feed has ended or is full (when one
+    /// demuxer makes both, a full feed holds the other up too). A still picture never waits.
+    fn complete(&self) -> bool {
+        if self.failed.is_some() || self.spec.image {
+            return true;
+        }
+        let Some(opened) = &self.opened else { return false };
+        let video = self.video.ended.is_some() || self.video.full();
+        let audio = self.audio.ended.is_some() || self.audio.full();
+        video && audio || opened.interleaved && (self.video.full() || self.audio.full())
+    }
+
+    /// How far playback could go now without waiting: the end of the shortest feed still being
+    /// made, or of what is left once both have ended.
     fn buffered_until(&self) -> Option<f64> {
+        self.opened.as_ref()?;
         let video = self.video.queue.back().and_then(|u| u.pts).map(straw_media::MediaTime::seconds);
         let audio = self.audio.queue.back().and_then(|p| p.pts).map(straw_media::MediaTime::seconds);
-        match (video, audio) {
-            (Some(v), Some(a)) => Some(v.max(a)),
-            (v, a) => v.or(a),
+        let until = match (self.video.ended.is_some(), self.audio.ended.is_some()) {
+            (false, false) => video.zip(audio).map(|(v, a)| v.min(a)),
+            (false, true) => video,
+            (true, false) => audio,
+            (true, true) => video.into_iter().chain(audio).reduce(f64::max),
+        };
+        Some(until.map_or(self.position, |until| until.max(self.position)))
+    }
+
+    fn take_video(&mut self, media: Option<Media<AccessUnit>>) {
+        let (epoch, rekey) = (self.epoch, self.rekey);
+        let wanted = |u: &AccessUnit| u.epoch == epoch && (!rekey || u.access == Access::Independent);
+        let bytes = self.video.take(media, wanted);
+        self.rekey &= self.video.queue.is_empty();
+        self.arrivals.total += bytes;
+    }
+
+    fn take_audio(&mut self, media: Option<Media<OpusPacket>>) {
+        let epoch = self.epoch;
+        self.arrivals.total += self.audio.take(media, |p| p.epoch == epoch);
+    }
+
+    fn keyframe(&self) {
+        if let Some(producer) = &self.producer {
+            producer.keyframe();
         }
+    }
+
+    /// Carry on after another stream was shown: from a key frame, as the viewer's decoder has
+    /// nothing else to start from.
+    fn carry_on(&mut self) {
+        while self.video.queue.front().is_some_and(|u| u.access != Access::Independent) {
+            drop(self.video.pop());
+        }
+        if self.video.queue.is_empty() {
+            self.rekey = true;
+            self.keyframe();
+        }
+        self.last_release = Instant::now();
+        self.stuck = false;
     }
 
     /// Whether the track has turned out not to be seekable (unknown while it opens).
@@ -299,8 +419,8 @@ struct Player {
     events: mpsc::UnboundedSender<Event>,
     publish: watch::Sender<Snapshot>,
     current: Option<Current>,
-    /// The track a stall put aside, and where it was.
-    saved: Option<(TrackSpec, f64)>,
+    /// The track a stall put aside. It goes on reading, so there is something to go back to.
+    saved: Option<Current>,
     clock: Clock,
     epoch: Epoch,
     finished: bool,
@@ -321,17 +441,27 @@ impl Player {
                 Some(c) => (c.video.rx.as_mut(), c.audio.rx.as_mut(), c.opened_rx.as_mut()),
                 None => (None, None, None),
             };
+            let saved = self.saved.as_mut();
+            let (fill_video, fill_audio) =
+                saved.as_ref().map_or((false, false), |c| (c.video.wants(), c.audio.wants()));
+            let (saved_video, saved_audio, saved_opened) = match saved {
+                Some(c) => (c.video.rx.as_mut(), c.audio.rx.as_mut(), c.opened_rx.as_mut()),
+                None => (None, None, None),
+            };
             tokio::select! {
                 () = cancel.cancelled() => break,
                 command = commands.recv() => match command {
                     Some(command) => self.apply(command),
                     None => break,
                 },
-                opened = once(opened) => self.on_opened(opened),
-                media = recv(video), if want_video => self.take_video(media),
-                media = recv(audio), if want_audio => self.take_audio(media),
+                opened = once(opened) => on_opened(self.current.as_mut(), opened),
+                media = recv(video), if want_video => if let Some(c) = &mut self.current { c.take_video(media) },
+                media = recv(audio), if want_audio => if let Some(c) = &mut self.current { c.take_audio(media) },
+                opened = once(saved_opened) => on_opened(self.saved.as_mut(), opened),
+                media = recv(saved_video), if fill_video => if let Some(c) = &mut self.saved { c.take_video(media) },
+                media = recv(saved_audio), if fill_audio => if let Some(c) = &mut self.saved { c.take_audio(media) },
                 () = sleep_until(wake) => self.release(),
-                _ = tick.tick() => self.check_stuck(),
+                _ = tick.tick() => self.tick(),
             }
             self.publish_state();
         }
@@ -366,30 +496,6 @@ impl Player {
         Some(tokio::time::Instant::from_std(self.clock.due(at, Instant::now())))
     }
 
-    fn on_opened(&mut self, opened: Result<Result<Opened, String>, oneshot::error::RecvError>) {
-        let Some(current) = self.current.as_mut() else { return };
-        current.opened_rx = None;
-        match opened {
-            Ok(Ok(opened)) => current.opened = Some(opened),
-            Ok(Err(message)) => current.failed = Some(message),
-            Err(_) => current.failed = Some("the track's reader stopped while opening".into()),
-        }
-    }
-
-    fn take_video(&mut self, media: Option<Media<AccessUnit>>) {
-        let epoch = self.epoch;
-        if let Some(current) = self.current.as_mut() {
-            current.video.take(media, |u| u.epoch == epoch);
-        }
-    }
-
-    fn take_audio(&mut self, media: Option<Media<OpusPacket>>) {
-        let epoch = self.epoch;
-        if let Some(current) = self.current.as_mut() {
-            current.audio.take(media, |p| p.epoch == epoch);
-        }
-    }
-
     fn release(&mut self) {
         let now = Instant::now();
         let Some(current) = self.current.as_mut() else { return };
@@ -407,8 +513,8 @@ impl Player {
                 _ => false,
             };
             if video_first {
-                self.sink.video(current.video.queue.pop_front().expect("checked"));
-            } else if let Some(packet) = current.audio.queue.pop_front() {
+                self.sink.video(current.video.pop().expect("checked"));
+            } else if let Some(packet) = current.audio.pop() {
                 self.sink.audio(packet);
             }
             current.position = at;
@@ -479,12 +585,15 @@ impl Player {
         let now = Instant::now();
         self.current = Some(Current {
             spec,
+            epoch: self.epoch,
             producer: Some(producer),
             opened_rx: Some(opened),
             opened: None,
             opening_since: now,
             video: Feed::new(video, VIDEO_QUEUE),
             audio: Feed::new(audio, AUDIO_QUEUE),
+            arrivals: Arrivals::new(now),
+            rekey: false,
             failed: None,
             started: false,
             seeking,
@@ -498,8 +607,9 @@ impl Player {
 
     /// End the track a stall picture stands in for: it ends once, as if it were playing.
     fn end_saved(&mut self, reason: EndReason) {
-        if let Some((spec, _)) = self.saved.take() {
-            drop(self.events.send(Event::End(spec.id, reason)));
+        if let Some(mut saved) = self.saved.take() {
+            self.retire(saved.producer.take());
+            drop(self.events.send(Event::End(saved.spec.id, reason)));
         }
     }
 
@@ -535,6 +645,8 @@ impl Player {
                 self.end_current(EndReason::Stopped);
             }
             Command::Seek(position) => {
+                // The stall was about the place it leaves.
+                self.unstall();
                 // While it opens, whether it can seek is not known yet: open it again there.
                 if self.current.as_ref().is_some_and(|c| !c.unseekable() && !c.stall) {
                     self.restart_at(position);
@@ -546,17 +658,20 @@ impl Player {
             Command::Stall(Some(picture)) => self.stall(picture),
             Command::Stall(None) => self.unstall(),
             Command::Output(output) => {
+                // What a held track has read ahead is encoded the old way: back to it, and on.
+                self.unstall();
                 self.output = output;
                 let position = self.current.as_ref().map_or(0.0, |c| c.position);
                 self.restart_at(position);
             }
             Command::Prepare(output) => self.output = output,
             Command::Keyframe => {
-                if let Some(producer) = self.current.as_ref().and_then(|c| c.producer.as_ref()) {
-                    producer.keyframe();
+                if let Some(current) = &self.current {
+                    current.keyframe();
                 }
             }
             Command::Refresh => {
+                self.unstall();
                 let position = self.current.as_ref().map_or(0.0, |c| c.position);
                 self.restart_at(position);
             }
@@ -569,34 +684,39 @@ impl Player {
 
     fn stall(&mut self, mut picture: TrackSpec) {
         if let Some(mut current) = self.current.take() {
-            if !current.stall {
-                self.saved = Some((current.spec.clone(), current.position));
-            }
-            self.retire(current.producer.take());
             self.sink.flush();
+            if current.stall {
+                self.retire(current.producer.take());
+            } else {
+                // Shown again from here, so a key frame should not be far.
+                current.keyframe();
+                self.saved = Some(current);
+            }
         }
         picture.image = true;
         picture.looped = true;
         self.open(picture, true);
     }
 
+    /// Take a stall picture down and go on with the track behind it, from where it was and
+    /// with all it has read meanwhile.
     fn unstall(&mut self) {
-        let Some((mut spec, position)) = self.saved.take() else {
-            // A stall with nothing held behind it: the picture just goes.
-            if self.current.as_ref().is_some_and(|c| c.stall) {
-                self.end_current(EndReason::Cleanup);
-            }
-            return;
-        };
-        if let Some(mut current) = self.current.take() {
-            self.retire(current.producer.take());
-            self.sink.flush();
+        if self.current.as_ref().is_some_and(|c| c.stall) {
+            self.end_current(EndReason::Cleanup);
         }
-        spec.start = if spec.live { 0.0 } else { position };
-        self.open(spec, false);
-        if let Some(current) = self.current.as_mut() {
-            current.started = true;
+        if let Some(mut saved) = self.saved.take() {
+            self.clock.reset();
+            saved.carry_on();
+            self.current = Some(saved);
         }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        for track in self.current.iter_mut().chain(&mut self.saved) {
+            track.arrivals.measure(now);
+        }
+        self.check_stuck();
     }
 
     fn check_stuck(&mut self) {
@@ -620,29 +740,31 @@ impl Player {
     }
 
     fn publish_state(&self) {
-        let snapshot = match (&self.current, &self.saved) {
-            (Some(current), saved) => {
-                let track = if current.stall { saved.as_ref().map(|(s, _)| s) } else { Some(&current.spec) };
-                let position = if current.stall {
-                    saved.as_ref().map_or(0.0, |(_, p)| *p)
-                } else {
-                    self.clock.position(Instant::now()).filter(|_| current.started).unwrap_or(current.position)
-                };
+        // During a stall the state is the held track's: the picture standing in is not a track.
+        let snapshot = match self.saved.as_ref().or(self.current.as_ref()) {
+            Some(track) => {
+                let stalled = self.current.as_ref().is_some_and(|c| c.stall);
+                let position = if stalled { None } else { self.clock.position(Instant::now()) };
+                let position = position.filter(|_| track.started && !track.seeking).unwrap_or(track.position);
+                // Without the media that is due next, playback waits whatever the clock says.
+                let position = if track.ready() { position } else { position.min(track.position + AHEAD) };
                 Snapshot {
-                    track: track.map(|s| s.id.clone()),
+                    track: (!track.stall).then(|| track.spec.id.clone()),
                     position,
-                    duration: if current.stall { None } else { current.opened.as_ref().and_then(|o| o.duration) },
+                    duration: track.opened.as_ref().and_then(|o| o.duration),
                     paused: self.clock.paused(),
-                    started: current.started,
-                    seeking: current.seeking,
-                    seekable: current.opened.as_ref().is_some_and(|o| o.seekable) && !current.stall,
-                    stalled: current.stall,
+                    started: track.started,
+                    seeking: track.seeking,
+                    seekable: track.opened.as_ref().is_some_and(|o| o.seekable) && !track.stall,
+                    stalled,
                     finished: false,
-                    buffered_until: if current.stall { None } else { current.buffered_until() },
+                    buffered_until: if track.stall { None } else { track.buffered_until() },
+                    buffer_bytes: Some((track.video.bytes + track.audio.bytes, track.arrivals.rate)),
+                    buffer_complete: track.complete(),
                     slips: self.clock.slips,
                 }
             }
-            (None, _) => Snapshot {
+            None => Snapshot {
                 finished: self.finished,
                 paused: self.clock.paused(),
                 slips: self.clock.slips,
@@ -654,6 +776,16 @@ impl Player {
             *old = snapshot;
             changed
         });
+    }
+}
+
+fn on_opened(track: Option<&mut Current>, opened: Result<Result<Opened, String>, oneshot::error::RecvError>) {
+    let Some(track) = track else { return };
+    track.opened_rx = None;
+    match opened {
+        Ok(Ok(opened)) => track.opened = Some(opened),
+        Ok(Err(message)) => track.failed = Some(message),
+        Err(_) => track.failed = Some("the track's reader stopped while opening".into()),
     }
 }
 
@@ -691,12 +823,15 @@ mod tests {
         let now = Instant::now();
         Current {
             spec: TrackSpec::default(),
+            epoch: Epoch(0),
             producer: None,
             opened_rx: None,
             opened: Some(Opened { interleaved, ..Opened::default() }),
             opening_since: now,
             video: Feed::new(video, 4),
             audio: Feed::new(audio, 4),
+            arrivals: Arrivals::new(now),
+            rekey: false,
             failed: None,
             started: false,
             seeking: false,

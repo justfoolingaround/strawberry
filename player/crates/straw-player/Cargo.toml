@@ -1,6 +1,6 @@
 [package]
 name = "straw-player"
-description = "Straw Player: the media node Straw Link drives (diagnostics first)."
+description = "Straw Player: a media node for Discord voice and Go Live."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

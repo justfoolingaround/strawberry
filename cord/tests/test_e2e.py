@@ -15,12 +15,19 @@ from pathlib import Path
 
 import pytest
 
+from strawberry_cord import Cord, Discord
 from strawberry_cord.gateway import DiscordGateway
 from strawberry_cord.models import PlanPatch
 from strawberry_cord.tracks import Media, media
-from strawberry_cord_testing.binary import NEEDS_PLAYER
+from strawberry_cord_testing.binary import BINARY, NEEDS_PLAYER
 from strawberry_cord_testing.decode import decode_opus, decode_video
-from strawberry_cord_testing.fake_discord import AES, XCHACHA, FakeDiscord, VoiceSession
+from strawberry_cord_testing.fake_discord import (
+    AES,
+    XCHACHA,
+    FakeDiscord,
+    ReceivedFrame,
+    VoiceSession,
+)
 from strawberry_cord_testing.media import SYNC_MARKS, make_clip, make_sync_clip
 from strawberry_cord_testing.sync import (
     LIP_SYNC_SECONDS,
@@ -38,6 +45,8 @@ pytestmark = NEEDS_PLAYER
 
 PYTHON_ENGINE_OPS = Path(__file__).parent / "golden" / "python_engine_ops.json"
 """The first JSON voice ops the pre-split Python engine sent for the clip (commit 9754ebf)."""
+
+CAMERA = PlanPatch(width=426, height=240, fps=15, bitrate=400_000)
 
 CODECS = ["H264", "H265", "VP8", "VP9", "AV1"]
 
@@ -99,6 +108,52 @@ async def test_every_codec_reaches_a_viewer_decodable(clip, codec):
     pictures = decode_video(codec, session.video_frames())
     assert len(pictures) >= 0.8 * len(session.video_frames()), "viewer lost frames"
     assert (pictures[0].width, pictures[0].height) == (320, 240)
+
+
+@pytest.mark.parametrize("codec", ["H264", "VP8"])
+async def test_a_camera_s_picture_and_sound_go_out_on_the_voice_connection(
+    fake, clip, codec
+):
+    async with Cord(BINARY) as cord, Discord(fake.token) as discord:
+        voice = await cord.join(discord, fake.channel_id, fake.guild_id)
+        async with voice.open_camera(str(clip), codec=codec, audio=True, plan=CAMERA):
+            session = await fake.wait_for_session("voice")
+            await fake.wait_for(lambda: len(session.video_frames()) >= 40, what="video")
+            await fake.wait_for(lambda: len(session.audio_frames()) >= 25, what="audio")
+    assert not fake.stream_events, "a camera is not a Go Live stream"
+    assert session.codec == codec and session.undecryptable == 0
+    assert all(f.encrypted for f in session.video_frames()), "video was not E2EE"
+    pictures = decode_video(codec, session.video_frames())
+    assert len(pictures) >= 0.8 * len(session.video_frames()), "viewer lost frames"
+    assert (pictures[0].width, pictures[0].height) == (CAMERA.width, CAMERA.height)
+    assert decode_opus(session.audio_frames())
+    announced = [
+        s for d in fake.video_announcements for s in d["streams"] if s["active"]
+    ]
+    assert announced[-1]["type"] == "video", "a camera, not a shared screen"
+    assert announced[-1]["max_framerate"] == CAMERA.fps
+
+
+async def test_the_pictures_change_from_a_camera_to_go_live_and_back(fake, clip):
+    """Each is closed before the other opens: the voice connection is joined again without
+    (then with) a picture, and what is sent still decodes."""
+    async with Cord(BINARY) as cord, Discord(fake.token) as discord:
+        voice = await cord.join(discord, fake.channel_id, fake.guild_id)
+        for turn in ("voice", "stream", "voice"):
+            seen = len(fake.voice_sessions)
+            opened = voice.open_go_live if turn == "stream" else voice.open_camera
+            async with opened(str(clip), codec="H264", plan=CAMERA):
+
+                def pictures(turn: str = turn, seen: int = seen) -> list[ReceivedFrame]:
+                    return [
+                        frame
+                        for session in fake.voice_sessions[seen:]
+                        if session.kind == turn
+                        for frame in session.video_frames()
+                    ]
+
+                await fake.wait_for(lambda: len(pictures()) >= 20, what=turn)
+            assert len(decode_video("H264", pictures())) >= 16
 
 
 async def test_vp9_descriptor_describes_the_plain_frame(clip):

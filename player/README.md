@@ -1,8 +1,8 @@
 # Straw Player
 
 The media node: a Rust binary that owns the Discord voice and Go Live connections
-(voice websocket, UDP, RTP, DAVE) and the whole media pipeline. Straw Link (the Python
-client in `../link`) drives it, as Lavalink clients drive a Lavalink node.
+(voice websocket, UDP, RTP, DAVE) and the whole media pipeline. A client drives it, as
+Lavalink clients drive a Lavalink node; [Cord](../cord/README.md) is one, in Python.
 
 ```sh
 STRAW_PASSWORD=... straw-player serve --port 2339   # the node, on loopback

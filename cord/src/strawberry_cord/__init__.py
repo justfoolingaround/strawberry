@@ -8,6 +8,7 @@
 What is named here is the whole interface; the modules below it may change."""
 
 from strawberry_cord.client import NotConnected, PlayerError
+from strawberry_cord.constants import CODECS, SOFTWARE
 from strawberry_cord.directory import ChannelInfo, DirectInfo, GuildInfo
 from strawberry_cord.discord import Discord
 from strawberry_cord.facade import Cord, VoiceSession
@@ -42,6 +43,8 @@ from strawberry_cord.survey import (
 from strawberry_cord.tracks import Media, Picture, Playable, Still, media
 
 __all__ = [
+    "CODECS",
+    "SOFTWARE",
     "AudioInfo",
     "Bitrate",
     "ChannelInfo",

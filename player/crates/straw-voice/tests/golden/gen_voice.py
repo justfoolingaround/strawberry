@@ -1,6 +1,6 @@
 """Run with .venv/bin/python from the repository root. No network I/O.
 
-The Python it imports left the repository when Straw Link took over: run it in a
+The Python it imports left the repository when Straw Player took over: run it in a
 checkout of commit 9754ebf. The JSON beside it is what the Rust tests read."""
 import asyncio
 import json

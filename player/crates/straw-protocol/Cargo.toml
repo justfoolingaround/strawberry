@@ -1,6 +1,6 @@
 [package]
 name = "straw-protocol"
-description = "Straw Player protocol v1: the JSON messages between the node and Straw Link"
+description = "Straw Player protocol v1: the JSON messages between the node and its clients"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

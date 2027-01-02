@@ -1,4 +1,4 @@
-//! What Straw Link asks the node to play, and what the node reports back about it.
+//! What a client asks the node to play, and what the node reports back about it.
 
 use std::fmt;
 

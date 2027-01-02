@@ -1,5 +1,5 @@
 //! Straw Player protocol, version 1: every message, request and response exchanged between the
-//! Rust media node and the Straw Link client, with their exact JSON names.
+//! Rust media node and its clients, with their exact JSON names.
 //!
 //! Pure data: serde for the wire, schemars for the JSON Schema the Python side generates its
 //! models from ([`schema`]). No I/O. Types that carry secrets (URLs, headers, tokens) redact them

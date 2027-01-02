@@ -84,7 +84,7 @@ Each one is implemented here as evidently intended, and no test pins the Python 
 ## FakeDiscord parity
 
 `tests/test_e2e_link.py` runs the scenarios of `test_e2e_flow.py`, `test_e2e_crypto.py` and
-`test_e2e_sync.py` through Straw Link and the real `straw-player serve` (skipped when the binary is not
+`test_e2e_sync.py` through Cord and the real `straw-player serve` (skipped when the binary is not
 built). It also compares the JSON ops (IDENTIFY, SELECT_PROTOCOL, speaking, the op 12 announcement) with
 the Python engine's, SSRCs and echoed fields masked. Fixed on the way: frames before the DAVE group
 went out in the clear (now held, above); NACKs were answered with RTX when the stream asked for none;
@@ -103,7 +103,7 @@ Differences that remain, by design or because they cannot apply:
   does: the player reports the stream lost within seconds.
 - **"The half-made connection was closed whole"** counts Python `StreamConnection.close` calls; the
   player's connection task owns its socket, pacer and UDP and ends them together by construction.
-- **A failed handshake is an event, not an exception.** Python's `go_live` raises; through Straw Link
+- **A failed handshake is an event, not an exception.** Python's `go_live` raises; through Cord
   the PATCH succeeds and the loss arrives as `WebSocketClosed`/`ConnectionLost`, which sets
   `RemotePlayback.lost`.
 - **PLI/FIR.** Python replays its cached key frame at once. The player forces the next encoded

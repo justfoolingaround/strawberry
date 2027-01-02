@@ -530,6 +530,92 @@ async fn a_new_track_never_previews_the_previous_one() {
     player.join().await;
 }
 
+/// A server that gives a file's first `given` bytes and the rest only once `open` is set.
+fn trickle(file: Vec<u8>, given: usize, open: Arc<std::sync::atomic::AtomicBool>) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/clip.ts", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let (file, open) = (file.clone(), Arc::clone(&open));
+            std::thread::spawn(move || {
+                let lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(std::result::Result::ok);
+                lines.take_while(|line| !line.is_empty()).for_each(drop);
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", file.len());
+                // The reader may leave at any time: nothing to do about it here.
+                if stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&file[..given])).is_err() {
+                    return;
+                }
+                while !open.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                drop(stream.write_all(&file[given..]));
+            });
+        }
+    });
+    address
+}
+
+async fn until(player: &straw_engine::PlayerHandle, what: &str, holds: impl Fn(&straw_engine::Snapshot) -> bool) {
+    let limit = Instant::now() + Duration::from_secs(10);
+    while !holds(&player.state.borrow()) {
+        assert!(Instant::now() < limit, "{what}: {:?}", player.state.borrow());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A source that stops giving is starved: the position waits, and what arrives behind the
+/// stall picture is counted, kept and played on from, without opening the source again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_starved_track_refills_behind_the_stall_picture_and_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clip.ts");
+    straw_av::fixture::make_clip(&path, 320, 240, 30, 12.0, straw_av::codec::Codec::H264).unwrap();
+    let file = std::fs::read(&path).unwrap();
+    let third = file.len() / 3;
+    let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let url = trickle(file, third, Arc::clone(&open));
+    let sent = Arc::new(Mutex::new(Sent::default()));
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let player = spawn(output(), Box::new(Collect(Arc::clone(&sent))), events_tx, cancel.clone());
+    player.commands.send(Command::Play(TrackSpec { id: "c".into(), url, ..TrackSpec::default() })).await.unwrap();
+    assert_eq!(next_event(&mut events).await, Event::Start("c".into()));
+    until(&player, "starved", |s| s.position > 1.0 && s.buffered_until.is_some_and(|until| until - s.position < 0.1))
+        .await;
+    let starved = player.state.borrow().clone();
+    assert!(!starved.buffer_complete, "more is to come: {starved:?}");
+    assert!(starved.buffer_bytes.is_some_and(|(have, _)| have < 12_000), "{starved:?}");
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let later = player.state.borrow().position;
+    assert!(later - starved.position < 0.2, "the position ran on without media: {} to {later}", starved.position);
+
+    let (picture, _) = clip(dir.path(), 1.0);
+    let slate = TrackSpec { id: "slate".into(), url: picture, ..TrackSpec::default() };
+    player.commands.send(Command::Stall(Some(slate))).await.unwrap();
+    until(&player, "stalled", |s| s.stalled).await;
+    assert_eq!(player.state.borrow().track.as_deref(), Some("c"), "the held track is the track");
+    open.store(true, std::sync::atomic::Ordering::Relaxed);
+    until(&player, "refilled", |s| s.buffer_bytes.is_some_and(|(have, rate)| have > 20_000 && rate > 0.0)).await;
+    until(&player, "full or read to its end", |s| s.buffer_complete).await;
+    let held = player.state.borrow().clone();
+    assert!(held.stalled && (held.position - later).abs() < 0.2, "still held where it was: {held:?}");
+    assert!(held.buffered_until.unwrap() > held.position + 3.0, "{held:?}");
+
+    let before = sent.lock().unwrap().video.len();
+    player.commands.send(Command::Stall(None)).await.unwrap();
+    until(&player, "playing on", |s| !s.stalled && s.position > held.position + 0.5).await;
+    cancel.cancel();
+    player.join().await;
+    let sent = sent.lock().unwrap();
+    // Slate pictures may have gone out until the stall ended: the track's are of its own epoch.
+    let epoch = sent.video[0].0.epoch;
+    let back: Vec<_> = sent.video[before..].iter().filter(|(u, _)| u.epoch == epoch).collect();
+    assert_eq!(back[0].0.access, straw_media::Access::Independent, "a viewer can decode from the first picture");
+    let at = back[0].0.pts.unwrap().seconds();
+    assert!((at - held.position).abs() < 1.1, "went on at {at}, held at {}", held.position);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_track_behind_a_stall_still_ends_once_when_replaced() {
     let dir = tempfile::tempdir().unwrap();

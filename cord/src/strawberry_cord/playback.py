@@ -280,7 +280,7 @@ class Playback:
         return self._state
 
     def watch_started(self, callback: Callable[[], None]) -> Callable[[], None]:
-        """Call `callback` whenever `started` flips; returns how to stop."""
+        """Call `callback` whenever `started` or `seeking` flips; returns a stop."""
         self._watchers.append(callback)
 
         def stop() -> None:
@@ -531,9 +531,9 @@ class Playback:
         self._set(state)
 
     def _set(self, state: PlayerState) -> None:
-        was = self.started
+        was = (self.started, self.seeking)
         self._state, self._received = state, time.monotonic()
-        if self.started != was:
+        if (self.started, self.seeking) != was:
             for callback in list(self._watchers):
                 callback()
 

@@ -2,7 +2,7 @@
 //! isolated child processes, and the recommendation they add up to.
 //!
 //! A port of the Python client's `core/media/probe`, writing the same `Survey`
-//! JSON (`device.json`), so Straw Link reads it with its existing models.
+//! JSON (`device.json`), which clients read.
 
 pub mod bench;
 pub mod classify;
