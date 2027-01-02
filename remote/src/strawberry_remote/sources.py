@@ -78,7 +78,13 @@ def extension_lookup(extensions: Extensions, url: str, max_height: int) -> Looku
             title=found.title,
             subtitles=tuple(
                 SubtitleFile(
-                    url=s.url, name=s.name, language=s.language, forced=s.forced
+                    url=s.url,
+                    name=s.name,
+                    format=s.format,
+                    language=s.language,
+                    forced=s.forced,
+                    made=s.made,
+                    headers=dict(s.headers),
                 )
                 for s in found.subtitles
             ),

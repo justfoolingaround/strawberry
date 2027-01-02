@@ -219,8 +219,17 @@ class SubtitleLink(Frozen):
 
     url: str
     name: str
+    format: Annotated[
+        str | None, "ass, srt, vtt or srv3, when `name` has no such suffix"
+    ] = None
     language: str | None = None
     forced: bool = False
+    made: Annotated[
+        Literal["people", "speech", "translation"],
+        "who wrote it; automatic ones are never picked by themselves, and machine "
+        + "translations are offered only in the languages the settings name",
+    ] = "people"
+    headers: Mapping[str, str] = {}
 
 
 class SourcePreference(Frozen):

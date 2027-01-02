@@ -8,6 +8,7 @@ from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from http import HTTPStatus
+from pathlib import Path
 from typing import Annotated, final
 
 from strawberry_cord import (
@@ -91,6 +92,7 @@ from strawberry_remote.player.schedule import (
     starvation_delay,
 )
 from strawberry_remote.player.stage import Stage, StageManager
+from strawberry_remote.player.subtitles import CurrentSubtitles
 from strawberry_remote.quality.buffering import Buffering, reading, starved
 from strawberry_remote.quality.plan import (
     grow_floor,
@@ -117,6 +119,7 @@ from strawberry_remote.settings.schema import Tuning, Wire
 from strawberry_remote.stats.collect import StatsCollector
 from strawberry_remote.stats.health import Health, HealthWatch
 from strawberry_remote.stats.models import StatsOut
+from strawberry_remote.subtitles.reading import SubtitleUnavailable
 
 logger = get_logger("webui.controller")
 
@@ -237,6 +240,11 @@ class Controller:
         self._entry: Annotated[
             Entry | None, "what `_current` is played from (kept for taking its picture)"
         ] = None
+        self._subtitles = CurrentSubtitles(
+            settings=lambda: self.settings,
+            changed=lambda: self._publish(),
+            failed=lambda why: self._notice("warning", why),
+        )
         self._artwork = Artwork(self._reader)
         self._status: Status = "idle"
         self._phase: str | None = None
@@ -397,6 +405,7 @@ class Controller:
             up_next_ready=self._up_next_ready(),
             health=self._stream_health(playback),
             behind_live=self._behind_live(playback, position),
+            subtitles=self._subtitles.view(),
         )
 
     def _behind_live(self, playback: Playback | None, position: float) -> float | None:
@@ -791,6 +800,11 @@ class Controller:
             logger.info("autoplay {}", "on" if self.settings.autoplay else "off")
             if self._entry is not None:
                 self._line_up_next(self._entry)
+        if (self.settings.subtitles, self.settings.subtitle_languages) != (
+            before.subtitles,
+            before.subtitle_languages,
+        ):
+            self._subtitles.defaults_changed()
         if (settings_plan(self.settings), stage_key(self.settings)) != (
             settings_plan(before),
             stage_key(before),
@@ -808,12 +822,18 @@ class Controller:
 
     @command
     def set_subtitles(self, choice: SubtitleChoice) -> State:
-        """Keep "auto" or "off" as the default. Showing a track waits for the player
-        to draw them."""
-        if choice.track not in ("auto", "off"):
-            raise CommandError("no such subtitle track", HTTPStatus.CONFLICT)
-        if choice.track != self.settings.subtitles:
-            self.settings = self.settings.model_copy(update={"subtitles": choice.track})
+        """Show one of the item's tracks, or keep "auto" or "off" as the default."""
+        if choice.track in ("auto", "off"):
+            if choice.track != self.settings.subtitles:
+                self.settings = self.settings.model_copy(
+                    update={"subtitles": choice.track}
+                )
+            self._subtitles.defaults_changed()
+        else:
+            try:
+                self._subtitles.choose(choice.track)
+            except SubtitleUnavailable as exc:
+                raise CommandError(str(exc), HTTPStatus.CONFLICT) from None
         self._publish()
         return self.state()
 
@@ -1305,6 +1325,8 @@ class Controller:
             if not entry.titled and source.title:
                 self._current = entry.item.model_copy(update={"title": source.title})
             if self._video_mode():
+                file = Path(entry.target) if entry.item.kind == "file" else None
+                await self._subtitles.open(entry.item.id, source, file)
                 try:
                     stage = await self._connect_stage(voice, source, stage)
                 except _StageUnavailable:
@@ -1342,6 +1364,7 @@ class Controller:
                 self._play_ended(play, how)
             self._interrupt = None
             self._playback = None
+            self._subtitles.close()
             self._address = None
             self._current = self._entry = None
             source.discard()
@@ -1454,7 +1477,12 @@ class Controller:
         start: float,
     ) -> str:
         playback = stage.playback
-        playback.play(source.media, start=start)
+        subtitles = await self._subtitles.ready(unless=ended)
+        if ended.done():
+            return ended.result()
+        media = source.media.model_copy(update={"subtitles": subtitles})
+        playback.play(media, start=start)
+        self._subtitles.follow(playback)
         return await self._follow(playback, ended, entry)
 
     async def _follow(

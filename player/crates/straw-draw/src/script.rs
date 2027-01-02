@@ -19,6 +19,16 @@ pub struct Event {
     /// UTF-8 ReadOrder through Text, comma separated.
     pub chunk: Vec<u8>,
 }
+impl Event {
+    /// Refuse what libass could not hold: a negative or overflowing time, a NUL, a huge line.
+    pub(crate) fn check(&self) -> Result<(), DrawError> {
+        if self.chunk.len() > MAX_TEXT {
+            return Err(DrawError::Limit);
+        }
+        let timed = self.duration_ms >= 0 && self.start_ms.checked_add(self.duration_ms).is_some();
+        if timed && !self.chunk.contains(&0) { Ok(()) } else { Err(DrawError::Invalid) }
+    }
+}
 /// Embedded typeface.
 #[derive(Clone)]
 pub struct Font {
@@ -35,7 +45,8 @@ pub struct Script {
     pub(crate) fonts: Vec<Font>,
     pub(crate) plain: bool,
 }
-pub(crate) fn decode(data: &[u8]) -> Result<String, DrawError> {
+/// A subtitle file's text, whatever its encoding.
+pub fn decode(data: &[u8]) -> Result<String, DrawError> {
     if data.len() > MAX_TEXT {
         return Err(DrawError::Limit);
     }
@@ -72,7 +83,16 @@ impl Script {
     pub fn ass(data: &[u8]) -> Result<Self, DrawError> {
         let header = decode(data)?;
         validate(&header, 0)?;
-        Ok(Self { header, packets: None, fonts: vec![], plain: false })
+        Self { header, packets: None, fonts: vec![], plain: false }.with_lines()
+    }
+    /// Refuse a file with nothing to show, which is no subtitle file or an empty one.
+    fn with_lines(self) -> Result<Self, DrawError> {
+        let in_header = || self.header.lines().any(|line| line.trim_start().starts_with("Dialogue:"));
+        if self.packets.as_ref().is_some_and(|packets| !packets.is_empty()) || in_header() {
+            Ok(self)
+        } else {
+            Err(DrawError::Empty)
+        }
     }
     /// Prepare codec private data and independently timed packets.
     pub fn events(header: &str, events: Vec<Event>) -> Result<Self, DrawError> {
@@ -83,18 +103,13 @@ impl Script {
             if size > MAX_TEXT {
                 return Err(DrawError::Limit);
             }
-            if event.duration_ms < 0
-                || event.start_ms.checked_add(event.duration_ms).is_none()
-                || event.chunk.contains(&0)
-            {
-                return Err(DrawError::Invalid);
-            }
+            event.check()?;
         }
         Ok(Self { header: header.into(), packets: Some(events), fonts: vec![], plain: false })
     }
     /// Convert a timedtext document.
     pub fn srv3(data: &[u8]) -> Result<Self, DrawError> {
-        crate::srv3::parse(&decode(data)?)
+        crate::srv3::parse(&decode(data)?)?.with_lines()
     }
     /// Replace all media attachments.
     pub fn with_fonts(mut self, fonts: Vec<Font>) -> Result<Self, DrawError> {

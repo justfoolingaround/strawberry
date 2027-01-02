@@ -80,7 +80,8 @@ pub fn make_clip_from(
     codec: Codec,
     start: f64,
 ) -> Result<()> {
-    write_clip(path, [width, height, fps], seconds, codec, start, None)
+    let frames = pictures(width, height, fps, seconds, usize::MAX)?;
+    write_clip(path, [width, height, fps], frames, codec, start, None, None)
 }
 
 /// An H.264 clip as finished HLS at `path` (an `.m3u8`), in 2 s segments beside it: fragmented
@@ -88,18 +89,57 @@ pub fn make_clip_from(
 pub fn make_hls(path: &Path, width: i32, height: i32, fps: i32, seconds: f64, mp4: bool) -> Result<()> {
     let options = AVDictionary::new(c"hls_time", c"2", 0).set(c"hls_playlist_type", c"vod", 0);
     let options = if mp4 { options.set(c"hls_segment_type", c"fmp4", 0) } else { options };
-    write_clip(path, [width, height, fps], seconds, Codec::H264, 0.0, Some(options))
+    let frames = pictures(width, height, fps, seconds, usize::MAX)?;
+    write_clip(path, [width, height, fps], frames, Codec::H264, 0.0, Some(options), None)
+}
+
+/// An H.264 clip that is one dark grey throughout, optionally with SubRip text as a subtitle
+/// stream inside: whatever is bright in it was drawn. Its clock starts at `start` seconds.
+pub fn make_dark_clip(
+    path: &Path,
+    [width, height, fps]: [i32; 3],
+    seconds: f64,
+    subrip: Option<&str>,
+    start: f64,
+) -> Result<()> {
+    let mut frames = pictures(width, height, fps, seconds, usize::MAX)?;
+    for frame in &mut frames {
+        let planes = frame.planes_mut()?.ok_or_else(|| AvError::Invalid("not a plain picture".into()))?;
+        planes.luma.fill(40);
+        match planes.chroma {
+            crate::ChromaPlanes::Apart(u, v, _) => (u.fill(128), v.fill(128)),
+            crate::ChromaPlanes::Together(uv, _) => (uv.fill(128), ()),
+        };
+    }
+    write_clip(path, [width, height, fps], frames, Codec::H264, start, None, subrip)
+}
+
+/// Every picture of the video at `path`, in the order shown, decoded in software.
+pub fn each_picture(path: &Path, mut each: impl FnMut(&mut Frame)) -> Result<()> {
+    let mut input = crate::input::Input::open(&path.to_string_lossy())?;
+    let track = input.video.clone().ok_or_else(|| AvError::Invalid("no video".into()))?;
+    let mut decoder = crate::decode::Decoder::open(&track.parameters, track.time_base, crate::SOFTWARE)?;
+    let mut shown = |mut frame: Frame| {
+        each(&mut frame);
+        Ok(())
+    };
+    while let Some(packet) = input.read()? {
+        if let crate::input::Demuxed::Video(packet) = packet {
+            decoder.send(Some(&packet), &mut shown)?;
+        }
+    }
+    decoder.send(None, &mut shown)
 }
 
 fn write_clip(
     path: &Path,
     [width, height, fps]: [i32; 3],
-    seconds: f64,
+    frames: Vec<Frame>,
     codec: Codec,
     start: f64,
     mut options: Option<AVDictionary>,
+    subrip: Option<&str>,
 ) -> Result<()> {
-    let frames = pictures(width, height, fps, seconds, usize::MAX)?;
     let url =
         CString::new(path.to_string_lossy().as_bytes()).map_err(|_| AvError::Invalid("a NUL in the path".into()))?;
     let mut output = AVFormatContextOutput::create(&url).at("create clip")?;
@@ -122,8 +162,24 @@ fn write_clip(
         stream.set_codecpar(context.extract_codecpar());
         stream.set_time_base(time_base.raw());
     }
+    let mut text = subrip.map(|text| crate::subtitle::open_text(text, "srt")).transpose()?;
+    if let Some(text) = &text {
+        output.new_stream().set_codecpar(text.streams()[0].codecpar().clone());
+    }
     output.write_header(&mut options).at("clip header")?;
     let stream_base = output.streams()[0].time_base;
+    if let Some(text) = &mut text {
+        let (from, to) = (text.streams()[0].time_base, output.streams()[1].time_base);
+        while let Some(mut packet) = text.read_packet().at("read subtitles")? {
+            packet.rescale_ts(from, to);
+            let later = (start * f64::from(to.den) / f64::from(to.num)).round() as i64;
+            let (pts, dts) = (packet.pts, packet.dts);
+            packet.set_pts(pts + later);
+            packet.set_dts(dts + later);
+            packet.set_stream_index(1);
+            output.interleaved_write_frame(&mut packet).at("write subtitles")?;
+        }
+    }
     let offset = (start * f64::from(stream_base.den) / f64::from(stream_base.num)).round() as i64;
     let write = |output: &mut AVFormatContextOutput, packets: &mut Vec<crate::Packet>| -> Result<()> {
         for crate::Packet(mut packet) in packets.drain(..) {

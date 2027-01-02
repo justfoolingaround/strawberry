@@ -85,7 +85,7 @@ class FakePlayer:
         return f"http://127.0.0.1:{self.port}"
 
     async def __aenter__(self) -> FakePlayer:
-        app = web.Application(middlewares=[self._auth])
+        app = web.Application(middlewares=[self._auth], client_max_size=24 << 20)
         app.router.add_get("/v1/info", self._info)
         app.router.add_get("/v1/stats", self._stats)
         app.router.add_post("/v1/probe", self._probe)

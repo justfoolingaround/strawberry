@@ -195,17 +195,21 @@ exponential backoff (0.5s up to 10s) and re-fetch `/api/state` on reconnect.
   replaced by whatever a person adds. Sources with nothing to offer queue nothing.
 - **Subtitles.** Text subtitles are drawn into the picture, so every viewer sees them.
   An item's tracks come from three places: files next to a local file (`Film.en.srt`,
-  or a `Subs/` folder), subtitle streams inside the file (`.mkv`), and files that go
-  with a torrent's video. `Subtitles.tracks` lists them for the item playing, and
+  or a `Subs/` folder), subtitle streams inside the media (`.mkv`), and files that go
+  with a link (a torrent's, a site's captions). ASS and YouTube's own captions keep
+  their colours, places and word timing; the rest get one plain style. Captions made by
+  speech recognition are listed as "(automatic)", and machine translations as
+  "(translated)", only into `Settings.subtitle_languages`; neither is ever picked by
+  `"auto"`. `Subtitles.tracks` lists them for the item playing, and
   `Settings.subtitles = "auto"` (the default) shows the first track in
   `Settings.subtitle_languages` (default `["en"]`) that exists, as VLC and mpv do;
   nothing is shown if none matches. `POST /api/subtitles {track}` switches while
-  playing with no restart: a track id applies to the item playing (and stays through
+  playing (what was read ahead is made again, a short hiccup): a track id applies to the item playing (and stays through
   a stream reopening), `"off"` and `"auto"` also become `Settings.subtitles` for the
-  items after it. A large embedded track is read in the background, so `loading` is
-  true and `selected` is still the old one until it arrives. Bitmap subtitles (DVD,
-  Blu-ray) and yt-dlp's captions are not shown yet; right-to-left and CJK text need
-  fonts this build does not ship.
+  items after it. While a file is still being fetched `loading` is true; the item
+  plays meanwhile. One that cannot be fetched or read leaves the list, with a notice.
+  Bitmap subtitles (DVD, Blu-ray) are not shown. Fonts are the player machine's, and
+  those that came with an `.mkv`.
 - **Settings** gained `resolution` (`1080p`..`240p`, default `720p`), `fps`
   (`60|30|15`) and `keep_open`. Changing mode, codec, profile, resolution or fps
   reopens the stream; a playing item resumes where it was. `GET /api/info` lists

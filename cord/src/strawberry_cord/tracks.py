@@ -1,5 +1,6 @@
 """What to play, as track requests: media by its address, a picture as an image."""
 
+import base64
 import hashlib
 import itertools
 import tempfile
@@ -18,9 +19,33 @@ from strawberry_cord.constants import (
     SLATE_SUFFIX,
     TEMP_PREFIX,
 )
-from strawberry_cord.models import CodecName, Header, TrackRequest
+from strawberry_cord.models import (
+    CodecName,
+    Header,
+    SubtitleFormat,
+    SubtitleRequest,
+    TrackRequest,
+)
 
 _ids = itertools.count(1)
+
+
+class SubtitleFile(Frozen):
+    """Captions read already, in any encoding; shown `offset` seconds later."""
+
+    data: Annotated[bytes, Field(repr=False)]
+    format: SubtitleFormat
+    offset: float = 0.0
+
+
+class SubtitleStream(Frozen):
+    """A text subtitle stream inside the media, by its index there (as a probe says)."""
+
+    index: int
+    offset: float = 0.0
+
+
+type Subtitles = SubtitleFile | SubtitleStream
 
 
 class Media(Frozen):
@@ -36,6 +61,7 @@ class Media(Frozen):
     start: float = 0.0
     duration: float | None = None
     sound: bool = True
+    subtitles: Subtitles | None = None
 
     @property
     def seekable(self) -> bool:
@@ -105,6 +131,18 @@ def codec_name(name: str) -> CodecName:
     raise ValueError(f"unknown codec {name!r}: one of {', '.join(CODECS)}")
 
 
+def subtitle_request(subtitles: Subtitles | None) -> SubtitleRequest | None:
+    """Subtitles as the player is asked for them."""
+    match subtitles:
+        case SubtitleFile(data=data, format=kind, offset=offset):
+            text = base64.b64encode(data).decode("ascii")
+            return SubtitleRequest(data=text, format=kind, offset=offset)
+        case SubtitleStream(index=index, offset=offset):
+            return SubtitleRequest(stream=index, offset=offset)
+        case None:
+            return None
+
+
 def media_request(
     item: Media, *, start: float | None = None, loop: bool = False, audio: bool = True
 ) -> TrackRequest:
@@ -124,6 +162,7 @@ def media_request(
         latency="edge" if item.live else "relaxed",
         loop=loop and not item.live,
         audio=audio and item.sound,
+        subtitles=subtitle_request(item.subtitles),
     )
 
 

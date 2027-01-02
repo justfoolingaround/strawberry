@@ -1,7 +1,7 @@
 """One opened item: where the player reads it from, and what is in it."""
 
 from collections.abc import Awaitable, Callable
-from typing import Annotated, final
+from typing import Annotated, Literal, final
 
 from pydantic import Field
 from strawberry_cord import Media, MediaInfo
@@ -12,13 +12,22 @@ from strawberry_remote.common.models import Frozen
 logger = get_logger("sources")
 
 
+type Made = Literal["people", "speech", "translation"]
+"""Who wrote subtitles: people, speech recognition, or a machine translating."""
+
+
 class SubtitleFile(Frozen):
     """A subtitle file a lookup found beside the media: its address and name."""
 
     url: str
     name: str
+    format: Annotated[str | None, "its suffix, if `name` does not end in it"] = None
     language: str | None = None
     forced: bool = False
+    made: Made = "people"
+    headers: Annotated[dict[str, str], "what it must be asked with"] = Field(
+        default_factory=dict
+    )
 
 
 class Located(Frozen):

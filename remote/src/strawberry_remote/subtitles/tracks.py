@@ -6,7 +6,7 @@ from pathlib import PurePath
 from typing import Annotated, Literal, Protocol
 
 import pycountry
-from pydantic import field_validator
+from pydantic import Field, field_validator
 
 import strawberry_remote.subtitles.constants as c
 from strawberry_remote.common.models import Frozen
@@ -49,6 +49,12 @@ def _language(token: str, *, infer: bool = False) -> str | None:
     return f"{code}-{region}" if region else code
 
 
+def primary(language: str | None) -> str | None:
+    """The language itself, without a region: "pt" of "pt-BR"."""
+    code = _language(language) if language else None
+    return code.partition("-")[0] if code else None
+
+
 def language_of(name: str) -> str | None:
     """Infer ISO codes from delimited tags or language names from labels."""
     path = PurePath(name)
@@ -89,7 +95,7 @@ def track_label(language: str | None, location: str, *, forced: bool = False) ->
         return PurePath(location).name
     base, _, region = code.partition("-")
     entry = _lookup(alpha_2=base) if len(base) == 2 else _lookup(alpha_3=base)
-    label = str(entry.name) if entry else base
+    label = entry.name.removesuffix(c.MACROLANGUAGE) if entry else base
     if region:
         label += f" ({region.upper()})"
     return label + " (forced)" if forced else label
@@ -106,6 +112,10 @@ class SubtitleTrack(Frozen):
     default: bool = False
     source: Literal["sidecar", "embedded", "extension"]
     location: str
+    automatic: bool = False
+    headers: Annotated[dict[str, str], "what it must be asked with"] = Field(
+        default_factory=dict
+    )
 
     @field_validator("language")
     @classmethod
@@ -144,7 +154,8 @@ def choose(
     preferred: Sequence[str] = c.PREFERRED,
     mode: Annotated[str, "auto, off or track ID"] = "auto",
 ) -> SubtitleTrack | None:
-    """Select by primary language, preferring full, then default, then input order."""
+    """Select by primary language, preferring full, then default, then input order.
+    Automatic ones have to be asked for."""
     if mode == "off":
         return None
     if mode != "auto":
@@ -156,7 +167,9 @@ def choose(
         matches = (
             t
             for t in tracks
-            if t.language and t.language.partition("-")[0] == code.partition("-")[0]
+            if not t.automatic
+            and t.language
+            and t.language.partition("-")[0] == code.partition("-")[0]
         )
         if track := min(matches, key=lambda t: (t.forced, not t.default), default=None):
             return track

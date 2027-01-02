@@ -12,6 +12,7 @@ from strawberry_remote.ext.api import (
     MediaInfo,
     SourcePreference,
     Streams,
+    SubtitleLink,
 )
 from strawberry_remote.ext.yt_dlp import engine, parsing
 from strawberry_remote.ext.yt_dlp.parsing import Found
@@ -88,6 +89,17 @@ class YtDlp:
             title=found.title,
             headers=found.headers,
             hls=found.hls,
+            subtitles=tuple(
+                SubtitleLink(
+                    url=s.url,
+                    name=s.name,
+                    format=s.format,
+                    language=s.language,
+                    made=s.made,
+                    headers=s.headers,
+                )
+                for s in found.subtitles
+            ),
         )
 
     async def asearch(

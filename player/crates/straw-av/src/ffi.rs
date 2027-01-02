@@ -246,6 +246,92 @@ pub(crate) fn packet_data(packet: &rsmpeg::avcodec::AVPacket) -> &[u8] {
     unsafe { std::slice::from_raw_parts(packet.data, packet.size as usize) }
 }
 
+/// The ASS lines of a decoded subtitle (drawn ones have none).
+pub(crate) fn subtitle_lines(subtitle: &rsmpeg::avcodec::AVSubtitle) -> Vec<Vec<u8>> {
+    if subtitle.rects.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: the decoder allocated `num_rects` pointers at `rects`, and each text rectangle's
+    // `ass` is a NUL-terminated string or null; all live as long as `subtitle`.
+    unsafe {
+        std::slice::from_raw_parts(subtitle.rects, subtitle.num_rects as usize)
+            .iter()
+            .filter(|rect| !rect.is_null() && !(***rect).ass.is_null())
+            .map(|rect| CStr::from_ptr((**rect).ass).to_bytes().to_vec())
+            .collect()
+    }
+}
+
+/// The ASS head a subtitle decoder made or was given.
+pub(crate) fn subtitle_header(context: &rsmpeg::avcodec::AVCodecContext) -> String {
+    if context.subtitle_header.is_null() || context.subtitle_header_size <= 0 {
+        return String::new();
+    }
+    // SAFETY: an open subtitle decoder holds `subtitle_header_size` bytes there.
+    let bytes = unsafe { std::slice::from_raw_parts(context.subtitle_header, context.subtitle_header_size as usize) };
+    String::from_utf8_lossy(bytes).trim_end_matches('\0').to_owned()
+}
+
+/// A stream's private data (an attachment's bytes).
+pub(crate) fn extradata(parameters: &ffi::AVCodecParameters) -> &[u8] {
+    if parameters.extradata.is_null() || parameters.extradata_size <= 0 {
+        return &[];
+    }
+    // SAFETY: FFmpeg keeps `extradata_size` bytes there while the parameters live.
+    unsafe { std::slice::from_raw_parts(parameters.extradata, parameters.extradata_size as usize) }
+}
+
+/// The chroma of an 8-bit 4:2:0 picture.
+pub enum ChromaPlanes<'a> {
+    /// Cb and Cr apart.
+    Apart(&'a mut [u8], &'a mut [u8], usize),
+    /// Cb and Cr side by side.
+    Together(&'a mut [u8], usize),
+}
+
+/// The planes of an 8-bit 4:2:0 picture, to draw on.
+pub struct Planes<'a> {
+    /// Brightness.
+    pub luma: &'a mut [u8],
+    /// Bytes from one row of it to the next.
+    pub stride: usize,
+    /// Colour.
+    pub chroma: ChromaPlanes<'a>,
+}
+
+/// The planes of `frame`, in memory nobody else holds (copied first if somebody does);
+/// `None` when it is not an 8-bit 4:2:0 picture in system memory.
+pub(crate) fn planes_mut(frame: &mut AVFrame) -> crate::Result<Option<Planes<'_>>> {
+    let apart = frame.format == ffi::AV_PIX_FMT_YUV420P || frame.format == ffi::AV_PIX_FMT_YUVJ420P;
+    if !(apart || frame.format == ffi::AV_PIX_FMT_NV12) || frame.width <= 0 || frame.height <= 0 {
+        return Ok(None);
+    }
+    frame.make_writable().map_err(|source| crate::AvError::Ffmpeg { what: "own the picture", source })?;
+    let (width, height) = (frame.width as usize, frame.height as usize);
+    let (across, down) = (width.div_ceil(2), height.div_ceil(2));
+    let wanted: &[(usize, usize)] =
+        if apart { &[(width, height), (across, down), (across, down)] } else { &[(width, height), (across * 2, down)] };
+    let holds = |(i, (columns, _)): (usize, &(usize, usize))| {
+        !frame.data[i].is_null() && usize::try_from(frame.linesize[i]).is_ok_and(|stride| stride >= *columns)
+    };
+    if !wanted.iter().enumerate().all(holds) {
+        return Ok(None);
+    }
+    let plane = |i: usize| {
+        let (columns, rows) = wanted[i];
+        let stride = frame.linesize[i] as usize;
+        // SAFETY: the picture is writable, so its buffers have no other holder; each plane has
+        // `rows` rows `stride` apart (checked positive), the last at least `columns` long. The
+        // planes do not overlap, and the slices borrow the frame.
+        (unsafe { std::slice::from_raw_parts_mut(frame.data[i], stride * (rows - 1) + columns) }, stride)
+    };
+    let (luma, stride) = plane(0);
+    let (first, pitch) = plane(1);
+    let chroma =
+        if apart { ChromaPlanes::Apart(first, plane(2).0, pitch) } else { ChromaPlanes::Together(first, pitch) };
+    Ok(Some(Planes { luma, stride, chroma }))
+}
+
 /// Open `context` with `options`, freeing the options once whatever the outcome.
 ///
 /// `rsmpeg`'s `AVCodecContext::open` frees its dictionary a second time when

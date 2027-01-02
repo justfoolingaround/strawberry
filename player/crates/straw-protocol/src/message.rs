@@ -79,6 +79,9 @@ pub enum Event {
     /// No media for the threshold.
     #[serde(rename = "TrackStuckEvent")]
     TrackStuck(TrackStuck),
+    /// A track plays without its subtitles.
+    #[serde(rename = "SubtitlesFailedEvent")]
+    SubtitlesFailed(SubtitlesFailed),
     /// A Discord connection's WebSocket closed.
     #[serde(rename = "WebSocketClosedEvent")]
     WebSocketClosed(WebSocketClosed),
@@ -169,6 +172,16 @@ pub struct TrackStuck {
     pub track: TrackInfo,
     /// How long no media was produced, in milliseconds.
     pub threshold_ms: u64,
+}
+
+/// `SubtitlesFailedEvent`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitlesFailed {
+    /// The track.
+    pub track: TrackInfo,
+    /// Why they cannot be shown, for people.
+    pub reason: String,
 }
 
 /// `WebSocketClosedEvent`.

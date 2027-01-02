@@ -170,6 +170,15 @@ impl Frame {
         Ok(Self(self.0.clone()))
     }
 
+    /// Its planes, to draw on: in memory of its own (copied first if it is shared). `None`
+    /// unless it is an 8-bit 4:2:0 picture in system memory.
+    pub fn planes_mut(&mut self) -> Result<Option<crate::ffi::Planes<'_>>> {
+        if self.desc().memory != Memory::System {
+            return Ok(None);
+        }
+        crate::ffi::planes_mut(&mut self.0)
+    }
+
     /// A copy in fresh system memory; only for pictures already in system memory.
     pub fn copied(&self) -> Result<Self> {
         if self.desc().memory != Memory::System {
@@ -222,5 +231,18 @@ impl Packet {
     #[must_use]
     pub fn is_key(&self) -> bool {
         self.0.flags & ffi::AV_PKT_FLAG_KEY as i32 != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn drawing_on_a_picture_leaves_other_holders_of_it_alone() {
+        let made = crate::fixture::pictures(64, 48, 30, 0.1, 1).unwrap();
+        let mut drawn = made[0].reference().unwrap();
+        let before = made[0].reference().unwrap().planes_mut().unwrap().unwrap().luma.to_vec();
+        drawn.planes_mut().unwrap().unwrap().luma.fill(235);
+        assert!(drawn.planes_mut().unwrap().unwrap().luma.iter().all(|v| *v == 235));
+        assert_eq!(made[0].reference().unwrap().planes_mut().unwrap().unwrap().luma, before);
     }
 }

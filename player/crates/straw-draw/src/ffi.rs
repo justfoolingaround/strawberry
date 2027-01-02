@@ -159,19 +159,8 @@ impl Ass {
                 (a.process_codec_private)(this.track, header.as_mut_ptr().cast(), (header.len() - 1) as i32);
                 // ReadOrder is untrusted and can otherwise size a sparse duplicate bitmap.
                 (a.set_check_readorder)(this.track, 0);
-                let mut buf = Vec::new();
                 for e in events {
-                    buf.clear();
-                    buf.extend_from_slice(&e.chunk);
-                    if !buf.is_empty() {
-                        (a.process_chunk)(
-                            this.track,
-                            buf.as_mut_ptr().cast(),
-                            buf.len() as i32,
-                            e.start_ms,
-                            e.duration_ms,
-                        );
-                    }
+                    this.add(e);
                 }
             } else {
                 this.track = (a.read_memory)(this.lib, header.as_mut_ptr().cast(), header.len() - 1, null_mut());
@@ -181,6 +170,22 @@ impl Ass {
             }
         }
         Ok(this)
+    }
+    /// Add one checked event to a track made of packets.
+    pub(crate) fn add(&mut self, event: &crate::Event) {
+        let mut buf = event.chunk.clone();
+        if !buf.is_empty() {
+            // SAFETY: the track is live, libass copies the chunk, whose length fits an int.
+            unsafe {
+                (self.api.process_chunk)(
+                    self.track,
+                    buf.as_mut_ptr().cast(),
+                    buf.len() as i32,
+                    event.start_ms,
+                    event.duration_ms,
+                );
+            }
+        }
     }
     pub(crate) fn frame(&mut self, time: i64) -> (Images<'_>, bool) {
         let mut changed = 0;

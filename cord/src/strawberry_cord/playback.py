@@ -23,6 +23,7 @@ from strawberry_cord.models import (
     Ready,
     ResourceReleasedEvent,
     StreamStats,
+    SubtitlesFailedEvent,
     TrackEndEvent,
     TrackExceptionEvent,
     TrackRequest,
@@ -35,8 +36,10 @@ from strawberry_cord.tracks import (
     Picture,
     Playable,
     SlateImages,
+    Subtitles,
     describe,
     media_request,
+    subtitle_request,
 )
 
 logger = get_logger("cord.playback")
@@ -166,6 +169,10 @@ class Playback:
         self._finished = False
         self._on_finished: list[Callable[[], None]] = []
         self._watchers: list[Callable[[], None]] = []
+        self._subtitles: Subtitles | None = _own_subtitles(source)
+        self._asked_subtitles: Subtitles | None = self._subtitles
+        """The ones the player was last told of; others may be waiting to be sent."""
+        self._subtitle_watchers: list[Callable[[str], None]] = []
         self._commands: asyncio.Queue[Command] = asyncio.Queue()
         self._busy = 0
         self._tasks: list[asyncio.Task[None]] = []
@@ -289,6 +296,21 @@ class Playback:
 
         return stop
 
+    @property
+    def subtitles(self) -> Subtitles | None:
+        """What is drawn into the pictures, as far as the player has not refused it."""
+        return self._subtitles
+
+    def watch_subtitles(self, callback: Callable[[str], None]) -> Callable[[], None]:
+        """Call `callback(why)` when the subtitles cannot be shown; returns a stop."""
+        self._subtitle_watchers.append(callback)
+
+        def stop() -> None:
+            if callback in self._subtitle_watchers:
+                self._subtitle_watchers.remove(callback)
+
+        return stop
+
     def stats(self) -> StreamStats | None:
         """What the player last counted for this guild's stream, if it has said."""
         stats = self.link.stats
@@ -312,6 +334,7 @@ class Playback:
         start = _pending_start(item) if start is None else start
         was_stalled = self._held is not None
         self._current, self._held, self._stall_slate = item, None, None
+        self._subtitles = _own_subtitles(item)
         self._finished = False
         self._on_finished.clear()
         self.controls.failure = None
@@ -340,6 +363,25 @@ class Playback:
                     self._fail(f"the player would not play it: {exc}")
 
         self._queue(play)
+
+    def show_subtitles(self, subtitles: Subtitles | None) -> None:
+        """Draw `subtitles` from now on, or none. The item opens again where it is."""
+        item = self._current
+        if not isinstance(item, Media) or subtitles == self._subtitles:
+            return
+        self._end_stall_locally()
+        self._subtitles = subtitles
+
+        async def show() -> None:
+            stale = self._current is not item or self._subtitles is not subtitles
+            if stale or self._asked_subtitles is subtitles:
+                return
+            self._asked_subtitles = subtitles
+            request = await asyncio.to_thread(subtitle_request, subtitles)
+            patch = PlayerPatch(subtitles=request)
+            self._apply(await self.link.update_player(self.guild_id, patch))
+
+        self._queue(show)
 
     def when_finished(self, callback: Callable[[], None]) -> None:
         """Call `callback` when the item has played to its end; at once if it has."""
@@ -483,7 +525,11 @@ class Playback:
         if not isinstance(item, Media):
             return await self._slate_request(item)
         audio = True if self._audio is None else self._audio
-        return media_request(item, start=start, loop=self._repeat, audio=audio)
+        self._asked_subtitles = self._subtitles
+        item = item.model_copy(update={"subtitles": self._subtitles})
+        return await asyncio.to_thread(
+            media_request, item, start=start, loop=self._repeat, audio=audio
+        )
 
     async def _slate_request(self, slate: Picture) -> TrackRequest:
         picture = await asyncio.to_thread(slate.render)
@@ -557,6 +603,10 @@ class Playback:
             ):
                 logger.warning("the player failed on the track: {}", exception.message)
                 self.controls.failure = exception.message
+            case SubtitlesFailedEvent(track=track, reason=reason) if (
+                track.id == self._track_id
+            ):
+                self._no_subtitles(reason)
             case TrackStuckEvent(threshold_ms=threshold):
                 logger.warning("the player has had no media for {} ms", threshold)
             case ConnectionLostEvent(connection=connection):
@@ -577,8 +627,17 @@ class Playback:
                 | TrackStartEvent()
                 | TrackEndEvent()
                 | TrackExceptionEvent()
+                | SubtitlesFailedEvent()
             ):
                 pass
+
+    def _no_subtitles(self, why: str) -> None:
+        logger.warning("playing without subtitles: {}", why)
+        if self._subtitles is not self._asked_subtitles:
+            return  # about some that were replaced since
+        self._subtitles = self._asked_subtitles = None
+        for callback in list(self._subtitle_watchers):
+            callback(why)
 
     def _on_ready(self, ready: Ready) -> None:
         if not ready.resumed:
@@ -605,6 +664,10 @@ class Playback:
 def _pending_start(item: Playable) -> float:
     """Where an item asks to start."""
     return item.start if isinstance(item, Media) else 0.0
+
+
+def _own_subtitles(item: Playable) -> Subtitles | None:
+    return item.subtitles if isinstance(item, Media) else None
 
 
 def _known(item: Playable) -> dict[str, float | bool | None]:

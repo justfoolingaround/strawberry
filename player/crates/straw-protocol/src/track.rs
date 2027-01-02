@@ -31,23 +31,31 @@ pub enum Latency {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SubtitleFormat {
-    /// Advanced SubStation Alpha.
+    /// Advanced SubStation Alpha, or SSA.
     Ass,
     /// SubRip.
     Srt,
     /// WebVTT.
     Vtt,
+    /// YouTube's timed text, version 3.
+    Srv3,
 }
 
-/// Subtitles to burn into the video.
+/// Subtitles drawn into the video: a file (`data` and its `format`), or a text subtitle
+/// `stream` of the media itself. Exactly one of the two.
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Subtitles {
-    /// Where to read the subtitle file (http(s) URL or absolute local path); never logged.
-    pub url: String,
+    /// The file's bytes in base64, whatever encoding its text is in; never logged.
+    #[serde(default)]
+    pub data: Option<String>,
     /// The file's format.
-    pub format: SubtitleFormat,
-    /// Seconds added to every cue.
+    #[serde(default)]
+    pub format: Option<SubtitleFormat>,
+    /// A subtitle stream's index in the media, as a probe lists them.
+    #[serde(default)]
+    pub stream: Option<u32>,
+    /// Seconds added to every line.
     #[serde(default)]
     pub offset: f64,
 }
@@ -55,8 +63,9 @@ pub struct Subtitles {
 impl fmt::Debug for Subtitles {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Subtitles")
-            .field("url", &UrlShown(&self.url))
+            .field("data", &self.data.as_ref().map(String::len))
             .field("format", &self.format)
+            .field("stream", &self.stream)
             .field("offset", &self.offset)
             .finish()
     }
@@ -103,7 +112,8 @@ pub struct TrackRequest {
     /// Whether to send audio.
     #[serde(default = "yes")]
     pub audio: bool,
-    /// Subtitles to burn in.
+    /// Subtitles to draw. If they cannot be, the track plays without them and a
+    /// `SubtitlesFailedEvent` says why.
     #[serde(default)]
     pub subtitles: Option<Subtitles>,
     /// Echoed in `ResourceReleasedEvent` once the player stops reading this track.

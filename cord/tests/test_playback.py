@@ -10,7 +10,7 @@ from pydantic import SecretStr
 from strawberry_cord.client import PlayerClient
 from strawberry_cord.models import PlayerPatch, VoiceServerInfo
 from strawberry_cord.playback import Playback
-from strawberry_cord.tracks import codec_name
+from strawberry_cord.tracks import SubtitleFile, SubtitleStream, codec_name
 from strawberry_cord_testing.straw_player import PASSWORD, FakePlayer
 
 from .support.sources import PLAN, Painted, looked
@@ -335,3 +335,71 @@ def test_auto_asks_for_h264_and_an_unknown_codec_is_refused():
     assert codec_name("vp9") == "VP9"
     with pytest.raises(ValueError, match="unknown codec"):
         codec_name("theora")
+
+
+FILE = SubtitleFile(data=b"1\n", format="srt", offset=0.5)
+FILE_ON_WIRE = {"data": "MQo=", "format": "srt", "offset": 0.5}
+
+
+def captioned(subtitles):
+    item = looked("https://media.test/v.mp4", duration=60.0)
+    return item.model_copy(update={"subtitles": subtitles})
+
+
+async def test_an_item_s_subtitles_go_with_it_and_not_to_the_next(player, playing):
+    playback = await playing(captioned(FILE))
+    assert playback.subtitles == FILE
+    playback.play(looked("https://media.test/w.mp4"))
+    assert playback.subtitles is None
+    await player.until(lambda: len(player.patches(GUILD)) == 2)
+    first, second = player.patches(GUILD)
+    assert first["track"]["subtitles"] == FILE_ON_WIRE
+    assert second["track"]["subtitles"] is None
+
+
+async def test_subtitles_change_and_go_while_it_plays(player, playing):
+    playback = await playing(captioned(None))
+    inside = SubtitleStream(index=3)
+    playback.show_subtitles(inside)
+    playback.show_subtitles(inside)  # the same again: nothing to send
+    await player.until(lambda: len(player.patches(GUILD)) == 2)
+    playback.show_subtitles(None)
+    await player.until(lambda: len(player.patches(GUILD)) == 3)
+    shown = {"stream": 3, "offset": 0.0}
+    assert player.patches(GUILD)[1:] == [{"subtitles": shown}, {"subtitles": None}]
+
+
+async def test_subtitles_chosen_before_the_item_was_sent_are_sent_once(player, playing):
+    playback = await playing(captioned(None))
+    playback.play(looked("https://media.test/w.mp4"))
+    playback.show_subtitles(FILE)
+    playback.pause()
+    await player.until(lambda: len(player.patches(GUILD)) == 3)
+    _, track, paused = player.patches(GUILD)
+    assert track["track"]["subtitles"] == FILE_ON_WIRE
+    assert paused == {"paused": True}
+
+
+async def test_a_picture_takes_no_subtitles(player, playing):
+    playback = await playing(Painted())
+    playback.show_subtitles(FILE)
+    assert playback.subtitles is None
+
+
+async def test_subtitles_the_player_cannot_show_are_dropped_and_told(player, playing):
+    playback = await playing(captioned(FILE))
+    told: list[str] = []
+    stop = playback.watch_subtitles(told.append)
+
+    async def refuse(track: str) -> None:
+        info = {"id": track, "title": None, "live": False, "duration": None}
+        await player.event(GUILD, "SubtitlesFailedEvent", track=info, reason="unread")
+        await player.update(GUILD, position=float(len(track)), started=True)
+
+    await refuse("another track")
+    await player.until(lambda: playback.position >= 13.0)
+    assert not told and playback.subtitles == FILE
+    await refuse(player.patches(GUILD)[0]["track"]["id"])
+    await player.until(lambda: told == ["unread"])
+    assert playback.subtitles is None and not playback.finished
+    stop()

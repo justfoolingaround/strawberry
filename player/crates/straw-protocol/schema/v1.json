@@ -232,6 +232,20 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/SubtitlesFailed",
+          "description": "A track plays without its subtitles.",
+          "properties": {
+            "type": {
+              "const": "SubtitlesFailedEvent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/WebSocketClosed",
           "description": "A Discord connection's WebSocket closed.",
           "properties": {
@@ -340,6 +354,20 @@
           "properties": {
             "type": {
               "const": "TrackStuckEvent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SubtitlesFailed",
+          "description": "A track plays without its subtitles.",
+          "properties": {
+            "type": {
+              "const": "SubtitlesFailedEvent",
               "type": "string"
             }
           },
@@ -892,6 +920,17 @@
             }
           ],
           "description": "Open, or move, the stream connection (needs the voice connection)."
+        },
+        "subtitles": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Subtitles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Draw these subtitles on the current track from now on; `null` draws none."
         },
         "track": {
           "anyOf": [
@@ -1449,7 +1488,7 @@
       "oneOf": [
         {
           "const": "ass",
-          "description": "Advanced SubStation Alpha.",
+          "description": "Advanced SubStation Alpha, or SSA.",
           "type": "string"
         },
         {
@@ -1460,6 +1499,11 @@
         {
           "const": "vtt",
           "description": "WebVTT.",
+          "type": "string"
+        },
+        {
+          "const": "srv3",
+          "description": "YouTube's timed text, version 3.",
           "type": "string"
         }
       ]
@@ -1517,26 +1561,62 @@
     },
     "Subtitles": {
       "additionalProperties": false,
-      "description": "Subtitles to burn into the video.",
+      "description": "Subtitles drawn into the video: a file (`data` and its `format`), or a text subtitle\n`stream` of the media itself. Exactly one of the two.",
       "properties": {
+        "data": {
+          "default": null,
+          "description": "The file's bytes in base64, whatever encoding its text is in; never logged.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "format": {
-          "$ref": "#/$defs/SubtitleFormat",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubtitleFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
           "description": "The file's format."
         },
         "offset": {
           "default": 0.0,
-          "description": "Seconds added to every cue.",
+          "description": "Seconds added to every line.",
           "format": "double",
           "type": "number"
         },
-        "url": {
-          "description": "Where to read the subtitle file (http(s) URL or absolute local path); never logged.",
+        "stream": {
+          "default": null,
+          "description": "A subtitle stream's index in the media, as a probe lists them.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SubtitlesFailed": {
+      "description": "`SubtitlesFailedEvent`.",
+      "properties": {
+        "reason": {
+          "description": "Why they cannot be shown, for people.",
           "type": "string"
+        },
+        "track": {
+          "$ref": "#/$defs/TrackInfo",
+          "description": "The track."
         }
       },
       "required": [
-        "url",
-        "format"
+        "track",
+        "reason"
       ],
       "type": "object"
     },
@@ -1757,7 +1837,7 @@
             }
           ],
           "default": null,
-          "description": "Subtitles to burn in."
+          "description": "Subtitles to draw. If they cannot be, the track plays without them and a\n`SubtitlesFailedEvent` says why."
         },
         "title": {
           "default": null,

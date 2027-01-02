@@ -20,14 +20,15 @@ pub mod input;
 mod parts;
 mod playlist;
 pub mod still;
+pub mod subtitle;
 
 #[allow(unsafe_code)]
 mod ffi;
 
 pub use error::{AvError, Result};
 pub use ffi::{
-    DmaGeometry, DmaPool, DmaStats, DrmLayout, cpu_seconds, dma_upload, dma_view, libavcodec_version, quiet_logs,
-    switches_and_peak, thread_cpu_seconds, version,
+    ChromaPlanes, DmaGeometry, DmaPool, DmaStats, DrmLayout, Planes, cpu_seconds, dma_upload, dma_view,
+    libavcodec_version, quiet_logs, switches_and_peak, thread_cpu_seconds, version,
 };
 pub use frame::{Colour, Frame, FrameDesc, Memory, Packet, PixelFormat, Rational};
 

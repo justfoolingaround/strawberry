@@ -1,6 +1,6 @@
 """What yt-dlp answers, read tolerantly into the shapes the rest of the app uses."""
 
-from typing import Annotated
+from typing import Annotated, Final
 from urllib.parse import parse_qs, urlparse
 
 from pydantic import BaseModel, BeforeValidator, JsonValue, ValidationError
@@ -17,7 +17,12 @@ from strawberry_remote.ext.yt_dlp import engine
 from strawberry_remote.ext.yt_dlp.constants import (
     FINISHED_VIDEO_ARGS,
     LIVE_STATES,
+    ORIGINAL,
     PREFERRED_THUMBNAIL_WIDTH,
+    RECOGNISED,
+    SUBTITLE_FORMATS,
+    TIMED_TEXT,
+    TRANSLATED,
     WATCH_URL,
     format_for,
 )
@@ -25,7 +30,7 @@ from strawberry_remote.media.constants import (
     HIGHEST,
     PLAYLIST_LIMIT,
 )
-from strawberry_remote.media.source import Located
+from strawberry_remote.media.source import Located, Made, SubtitleFile
 
 
 class FlatEntry(BaseModel):
@@ -64,8 +69,34 @@ class Rendition(BaseModel):
     http_headers: Annotated[dict[str, str] | None, BeforeValidator(_headers)] = None
 
 
+class Caption(BaseModel):
+    """One file of captions, in one language and format."""
+
+    url: OptionalText = None
+    ext: OptionalText = None
+    name: OptionalText = None
+    http_headers: Annotated[dict[str, str] | None, BeforeValidator(_headers)] = None
+
+
+def _captions(value: JsonValue) -> JsonValue:
+    """Captions by language; anything else there is left out."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        language: [file for file in files if isinstance(file, dict)]
+        for language, files in value.items()
+        if isinstance(files, list)
+    }
+
+
+type Captions = Annotated[dict[str, list[Caption]], BeforeValidator(_captions)]
+
+
 class Resolved(BaseModel):
     """What yt-dlp answers for one video with a format selected."""
+
+    subtitles: Captions = {}
+    automatic_captions: Captions = {}
 
     title: OptionalText = None
     url: OptionalText = None
@@ -123,6 +154,56 @@ def list_videos(
     )
 
 
+WRITERS: Final[tuple[Made, ...]] = ("people", "speech", "translation")
+"""Who captions are by, best first."""
+
+
+def captions_of(resolved: Resolved) -> tuple[SubtitleFile, ...]:
+    """Every language's best file: those people made, the recognised speech once, then
+    the machine translations of it."""
+    found: dict[tuple[Made, str], SubtitleFile] = {}
+    for language, files in resolved.subtitles.items():
+        if (file := _caption(language, files)) is not None:
+            found["people", language] = file
+    for listed, files in resolved.automatic_captions.items():
+        language = listed.removesuffix(ORIGINAL)
+        if (file := _caption(language, files)) is not None:
+            made = _written_by(file.url)
+            _ = found.setdefault((made, language), file)
+    return tuple(
+        file.model_copy(update={"made": made})
+        for wanted in WRITERS
+        for (made, _), file in found.items()
+        if made == wanted
+    )
+
+
+def _written_by(url: str) -> Made:
+    """Who wrote captions listed as automatic: YouTube's people's are among them too."""
+    parts = urlparse(url)
+    query = parse_qs(parts.query)
+    if TRANSLATED in query:
+        return "translation"
+    if parts.path == TIMED_TEXT and query.get("kind") != [RECOGNISED]:
+        return "people"
+    return "speech"
+
+
+def _caption(language: str, files: list[Caption]) -> SubtitleFile | None:
+    """The file of `files` in the format that keeps most of how they look."""
+    for wanted in SUBTITLE_FORMATS:
+        for file in files:
+            if file.ext == wanted and file.url and file.url.startswith("http"):
+                return SubtitleFile(
+                    url=file.url,
+                    name=file.name or language,
+                    format=wanted,
+                    language=language,
+                    headers=file.http_headers or {},
+                )
+    return None
+
+
 def locate(
     url: str,
     max_height: int = HIGHEST,
@@ -158,6 +239,7 @@ def locate(
         title=resolved.title,
         headers=usable[0].http_headers or {},
         hls=any((f.protocol or "").startswith("m3u8") for f in usable),
+        subtitles=captions_of(resolved),
     )
 
 

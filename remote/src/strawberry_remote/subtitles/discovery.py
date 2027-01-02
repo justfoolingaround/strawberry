@@ -14,6 +14,7 @@ from strawberry_remote.subtitles.tracks import (
     is_forced,
     language_of,
     match_sidecars,
+    primary,
     track_label,
 )
 
@@ -39,18 +40,34 @@ def _track(
     )
 
 
-def from_extension(files: Sequence[SubtitleFile]) -> list[SubtitleTrack]:
-    """The subtitle files a lookup came with (a torrent's, say)."""
-    return [
-        _track(
-            number,
-            file.name,
-            file.url,
-            "extension",
-            file.language or language_of(file.name),
-        ).model_copy(update={"forced": file.forced or is_forced(file.name)})
-        for number, file in enumerate(files, start=1)
-    ]
+def from_extension(
+    files: Sequence[SubtitleFile], languages: Sequence[str] = ()
+) -> list[SubtitleTrack]:
+    """The subtitle files a lookup came with (a torrent's, say). Machine translations
+    only into `languages` that nothing better is in."""
+    wanted = {primary(language) for language in languages}
+    found: list[SubtitleTrack] = []
+    covered: set[str | None] = set()
+    for number, file in enumerate(files, start=1):
+        language = file.language or language_of(file.name)
+        if file.made == "translation":
+            if primary(language) not in wanted - covered:
+                continue
+        else:
+            covered.add(primary(language))
+        track = _track(number, file.name, file.url, "extension", language)
+        found.append(
+            track.model_copy(
+                update={
+                    "label": track.label + c.MADE_BY[file.made],
+                    "format": file.format or track.format,
+                    "forced": file.forced or is_forced(file.name),
+                    "automatic": file.made != "people",
+                    "headers": file.headers,
+                }
+            )
+        )
+    return found
 
 
 def beside(media: Path) -> list[SubtitleTrack]:

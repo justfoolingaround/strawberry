@@ -25,6 +25,9 @@ pub enum DrawError {
     /// Script exceeded a resource budget.
     #[error("subtitle resource limit exceeded")]
     Limit,
+    /// No lines in the file.
+    #[error("there are no subtitles in it")]
+    Empty,
     /// Invalid dimensions, buffer or subtitle data.
     #[error("invalid drawing input")]
     Invalid,

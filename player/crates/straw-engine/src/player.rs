@@ -10,6 +10,7 @@ use straw_media::{Access, AccessUnit, Epoch, OpusPacket};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::captions::Subtitles;
 use crate::clock::Clock;
 use crate::produce::{Feeds, Media, Opened, Preview, Producer, TEARDOWN, start};
 use crate::spec::{Output, TrackSpec};
@@ -67,6 +68,8 @@ pub enum Event {
     Exception(String, String),
     /// Nothing went out for this long while playing.
     Stuck(String, Duration),
+    /// The track plays without its subtitles; the message says why.
+    SubtitlesFailed(String, String),
 }
 
 /// The player's state, for `playerUpdate` (its flags are the protocol's).
@@ -126,6 +129,8 @@ pub enum Command {
     Keyframe,
     /// Open the track again where it is.
     Refresh,
+    /// Draw these subtitles from now on, or none.
+    Subtitles(Option<Subtitles>),
     /// Reply with the state once every command sent before this one is applied.
     Sync(oneshot::Sender<Snapshot>),
 }
@@ -454,10 +459,10 @@ impl Player {
                     Some(command) => self.apply(command),
                     None => break,
                 },
-                opened = once(opened) => on_opened(self.current.as_mut(), opened),
+                opened = once(opened) => on_opened(self.current.as_mut(), opened, &self.events),
                 media = recv(video), if want_video => if let Some(c) = &mut self.current { c.take_video(media) },
                 media = recv(audio), if want_audio => if let Some(c) = &mut self.current { c.take_audio(media) },
-                opened = once(saved_opened) => on_opened(self.saved.as_mut(), opened),
+                opened = once(saved_opened) => on_opened(self.saved.as_mut(), opened, &self.events),
                 media = recv(saved_video), if fill_video => if let Some(c) = &mut self.saved { c.take_video(media) },
                 media = recv(saved_audio), if fill_audio => if let Some(c) = &mut self.saved { c.take_audio(media) },
                 () = sleep_until(wake) => self.release(),
@@ -675,6 +680,15 @@ impl Player {
                 let position = self.current.as_ref().map_or(0.0, |c| c.position);
                 self.restart_at(position);
             }
+            Command::Subtitles(subtitles) => {
+                self.unstall();
+                // What was read ahead has the old ones in it: made again from here.
+                if let Some(current) = self.current.as_mut() {
+                    current.spec.subtitles = subtitles;
+                    let position = current.position;
+                    self.restart_at(position);
+                }
+            }
             Command::Sync(reply) => {
                 self.publish_state();
                 drop(reply.send(self.publish.borrow().clone()));
@@ -779,11 +793,21 @@ impl Player {
     }
 }
 
-fn on_opened(track: Option<&mut Current>, opened: Result<Result<Opened, String>, oneshot::error::RecvError>) {
+fn on_opened(
+    track: Option<&mut Current>,
+    opened: Result<Result<Opened, String>, oneshot::error::RecvError>,
+    events: &mpsc::UnboundedSender<Event>,
+) {
     let Some(track) = track else { return };
     track.opened_rx = None;
     match opened {
-        Ok(Ok(opened)) => track.opened = Some(opened),
+        Ok(Ok(mut opened)) => {
+            if let Some(message) = opened.subtitles_failed.take() {
+                track.spec.subtitles = None;
+                drop(events.send(Event::SubtitlesFailed(track.spec.id.clone(), message)));
+            }
+            track.opened = Some(opened);
+        }
         Ok(Err(message)) => track.failed = Some(message),
         Err(_) => track.failed = Some("the track's reader stopped while opening".into()),
     }

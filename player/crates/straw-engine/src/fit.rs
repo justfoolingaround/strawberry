@@ -54,6 +54,8 @@ pub struct Fit {
     time_base: AvRational,
     chain: Option<(Chain, FrameDesc)>,
     isp: Fitter,
+    /// Where the picture itself lies between the black bars: left, top, width, height.
+    active: [u32; 4],
 }
 
 impl Fit {
@@ -61,7 +63,8 @@ impl Fit {
     #[must_use]
     pub fn new(width: i32, height: i32, keep_drm: bool, time_base: AvRational) -> Self {
         let isp = Fitter::new(width, height, PixelFormat::YUV420P, keep_drm, ScaleMode::Bicubic);
-        Self { width, height, keep_drm, time_base, chain: None, isp }
+        let active = [0, 0, width.max(1) as u32, height.max(1) as u32];
+        Self { width, height, keep_drm, time_base, chain: None, isp, active }
     }
 
     /// Fit `frame`; results (zero, one or a few) go to `out`.
@@ -78,6 +81,7 @@ impl Fit {
         let frame = if matches!(desc.memory, Memory::System) { frame } else { self.isp.copy_to_system(&frame)? };
         let desc = frame.desc();
         let (plan, coded) = plan_for(&desc, self.width as u32, self.height as u32);
+        self.active = [plan.pad[0], plan.pad[1], plan.active.0, plan.active.1];
         let Some(description) = chain_for(&plan, coded, self.width as u32, self.height as u32) else {
             out.push(frame);
             return Ok(());
@@ -90,6 +94,12 @@ impl Fit {
             self.chain = Some((Chain::new(&frame, self.time_base, &description)?, desc));
         }
         self.chain.as_mut().expect("made above").0.push(Some(frame), out)
+    }
+
+    /// Where the source's picture lies in the fitted one: left, top, width, height.
+    #[must_use]
+    pub fn active(&self) -> [u32; 4] {
+        self.active
     }
 
     /// A picture safe to keep for a preview: system pictures are shared, device

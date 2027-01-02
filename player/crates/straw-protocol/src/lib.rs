@@ -14,8 +14,8 @@ mod track;
 
 pub use ids::{GuildId, SessionId};
 pub use message::{
-    ConnectionLost, Exception, KeyframeRequested, ResourceReleased, Severity, TrackEnd, TrackEndReason, TrackException,
-    TrackStart, TrackStuck, WebSocketClosed,
+    ConnectionLost, Exception, KeyframeRequested, ResourceReleased, Severity, SubtitlesFailed, TrackEnd,
+    TrackEndReason, TrackException, TrackStart, TrackStuck, WebSocketClosed,
 };
 pub use message::{Event, EventMessage, PlayerUpdateMessage, Ready, ServerMessage};
 pub use redact::redact_url;

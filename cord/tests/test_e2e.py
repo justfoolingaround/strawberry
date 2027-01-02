@@ -18,7 +18,7 @@ import pytest
 from strawberry_cord import Cord, Discord
 from strawberry_cord.gateway import DiscordGateway
 from strawberry_cord.models import PlanPatch
-from strawberry_cord.tracks import Media, media
+from strawberry_cord.tracks import Media, SubtitleFile, SubtitleStream, media
 from strawberry_cord_testing.binary import BINARY, NEEDS_PLAYER
 from strawberry_cord_testing.decode import decode_opus, decode_video
 from strawberry_cord_testing.fake_discord import (
@@ -352,6 +352,51 @@ async def test_paused_from_the_start_holds_it(fake, clip):
 
 
 # -- test_e2e_crypto ---------------------------------------------------------
+
+
+GREEN = b"""[Script Info]
+ScriptType: v4.00+
+PlayResX: 320
+PlayResY: 240
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, Outline, Shadow, Alignment
+Style: Default,sans-serif,20,&H00FF00,0,0,7
+[Events]
+Format: Layer, Start, End, Style, Text
+Dialogue: 0,0:00:00.00,0:01:00.00,Default,{\\pos(80,60)\\p1}m 0 0 l 160 0 160 120 0 120
+"""
+"""A green box over the middle of the picture, all the time."""
+
+
+async def test_subtitles_reach_the_viewer_and_go_when_told(fake, clip):
+    """On a playing stream, without it ending: none, a file's, then none again."""
+
+    def green(frames: list[ReceivedFrame]) -> list[bool]:
+        pictures = decode_video("H264", frames)
+        assert pictures, "nothing decodes"
+        middle = [
+            p.to_image().getpixel((p.width // 2, p.height // 2)) for p in pictures
+        ]
+        return [g > 180 and r < 90 and b < 90 for r, g, b in middle]
+
+    drawn = SubtitleFile(data=GREEN, format="ass")
+    async with link_go_live(fake, clip) as (_, playback, session):
+        refused: list[str] = []
+        _ = playback.watch_subtitles(refused.append)
+        seen: list[list[bool]] = []
+        for subtitles in (None, drawn, None):
+            playback.show_subtitles(subtitles)
+            await asyncio.sleep(0.5)
+            before = len(session.video_frames())
+            await fake.wait_for(
+                lambda before=before: len(session.video_frames()) >= before + 45,
+                what="pictures",
+            )
+            seen.append(green(session.video_frames()[before:]))
+        playback.show_subtitles(SubtitleStream(index=9))
+        await fake.wait_for(lambda: refused, what="the refusal")
+        assert playback.subtitles is None and not playback.finished
+    assert not any(seen[0]) and all(seen[1]) and not any(seen[2])
 
 
 @pytest.mark.parametrize(

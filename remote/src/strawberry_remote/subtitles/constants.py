@@ -1,6 +1,9 @@
 """Subtitle files and tracks: their names, and the languages in them."""
 
 import locale
+from typing import Final
+
+from strawberry_cord import SubtitleFormat
 
 TEXT = {".srt", ".ass", ".ssa", ".vtt"}
 """Supported standalone subtitle suffixes."""
@@ -39,3 +42,37 @@ FORCED_TAG = "forced"
 
 STREAM = "stream:"
 """How an embedded track's location starts: `stream:<index>`."""
+
+FORMATS: Final[dict[str, SubtitleFormat]] = {
+    "ass": "ass",
+    "ssa": "ass",
+    "srt": "srt",
+    "vtt": "vtt",
+    "srv3": "srv3",
+}
+"""The formats the player reads, by suffix."""
+
+AUTO: Final = "auto"
+"""The mode in which the track is picked from the preferred languages."""
+
+OFF: Final = "off"
+"""The mode in which no subtitles are shown."""
+
+FETCH_TIMEOUT_SECONDS: Final = 10.0
+"""Seconds allowed to download one subtitle file."""
+
+MAX_FILE_BYTES: Final = 15_000_000
+"""Subtitle files larger than this are not read (the player takes 16 MiB)."""
+
+READY_WAIT_SECONDS: Final = 2.0
+"""How long an item waits for the chosen track before starting without it."""
+
+MADE_BY: Final = {
+    "people": "",
+    "speech": " (automatic)",
+    "translation": " (translated)",
+}
+"""What a label adds about who wrote the subtitles."""
+
+MACROLANGUAGE: Final = " (macrolanguage)"
+"""What ISO 639-3 adds to the names of languages with close relatives, as Nepali."""

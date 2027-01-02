@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::redact::{HeadersShown, Shown, UrlShown};
 use crate::state::VideoCodec;
-use crate::track::TrackRequest;
+use crate::track::{Subtitles, TrackRequest};
 
 /// `GET /v1/info`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -240,6 +240,10 @@ pub struct PlayerUpdate {
     /// Whether to produce previews.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<bool>,
+    /// Draw these subtitles on the current track from now on; `null` draws none.
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Subtitles>")]
+    pub subtitles: Option<Option<Subtitles>>,
 }
 
 /// Query of the player update: `?noReplace=true` ignores `track` if one is playing.

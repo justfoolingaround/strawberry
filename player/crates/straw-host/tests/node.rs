@@ -175,6 +175,29 @@ async fn a_missing_source_fails_the_track_with_a_message() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unreadable_subtitles_are_reported_and_the_track_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = wav(dir.path(), 1);
+    let node = start().await;
+    let (mut socket, session) = node.connect().await;
+    let junk = json!({"data": "aGVsbG8=", "format": "srt"});
+    let track = json!({"kind": "media", "id": "t1", "url": url, "subtitles": junk});
+    for update in
+        [json!({"track": track}), json!({"subtitles": junk}), json!({"subtitles": {"data": "?", "format": "ass"}})]
+    {
+        let (status, body) = node.update(&session, update).await;
+        assert_eq!((status, &body["track"]["id"]), (StatusCode::OK, &json!("t1")), "{body}");
+        match next_event(&mut socket).await {
+            Event::SubtitlesFailed(failed) => {
+                assert_eq!(failed.track.id, "t1");
+                assert!(!failed.reason.is_empty() && !failed.reason.contains("hello"), "{}", failed.reason);
+            }
+            other => panic!("expected the failure, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn updates_that_cannot_apply_are_refused_whole() {
     let node = start().await;
     let (_socket, session) = node.connect().await;

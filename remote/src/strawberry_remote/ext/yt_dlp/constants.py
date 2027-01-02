@@ -61,5 +61,20 @@ LOW_RATE_LIMIT = 30
 
 FORMAT = format_for(HIGHEST)
 """Default selection at the maximum supported height."""
+SUBTITLE_FORMATS = ("srv3", "ass", "ssa", "vtt", "srt")
+"""The captions read, best first: YouTube's own keep their colours and places."""
+
+ORIGINAL = "-orig"
+"""How yt-dlp marks the language a video's speech was recognised in."""
+
+TIMED_TEXT = "/api/timedtext"
+"""Where YouTube serves captions."""
+
+RECOGNISED = "asr"
+"""The `kind` of a YouTube caption address that gives recognised speech."""
+
+TRANSLATED = "tlang"
+"""The query field of a caption address that asks for a machine translation."""
+
 WATCH_URL = "https://www.youtube.com/watch?v={}"
 """Fallback page for flat entries with only a YouTube id."""

@@ -3268,6 +3268,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "straw-av",
+ "straw-draw",
  "straw-media",
  "tempfile",
  "thiserror 2.0.31",
@@ -3280,6 +3281,7 @@ dependencies = [
 name = "straw-host"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "futures-util",
  "reqwest",

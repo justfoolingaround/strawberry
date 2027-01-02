@@ -13,6 +13,7 @@ from strawberry_cord.models import (
     ResourceReleasedEvent,
     StatsMessage,
     StreamServerInfo,
+    SubtitlesFailedEvent,
     TrackEndEvent,
     TrackExceptionEvent,
     TrackRequest,
@@ -72,6 +73,16 @@ TRACK = {"id": "t1", "title": "A", "live": False, "duration": 12.5}
                 "thresholdMs": 5000,
             },
             TrackStuckEvent,
+        ),
+        (
+            {
+                "op": "event",
+                "guildId": "1",
+                "type": "SubtitlesFailedEvent",
+                "track": TRACK,
+                "reason": "r",
+            },
+            SubtitlesFailedEvent,
         ),
         (
             {

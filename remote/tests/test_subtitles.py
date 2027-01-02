@@ -65,6 +65,10 @@ def test_labels():
     assert track_label(None, "Subs/a.srt") == "a.srt"
 
 
+def test_a_language_is_called_what_people_call_it():
+    assert track_label("ne", "x.srt") == "Nepali"
+
+
 def test_sidecars():
     target = "dir/Movie A.mp4"
     direct = ["dir/Movie A.en.srt", "dir/Movie A.forced.srt", "dir/Movie A.ASS"]
@@ -143,6 +147,36 @@ def test_files_a_lookup_found_say_their_language_by_name_or_by_themselves():
     )
     assert (named.language, named.forced, named.location) == ("en", False, "http://t/1")
     assert (told.language, told.forced, told.format) == ("fr", True, "vtt")
+
+
+def test_automatic_captions_are_offered_but_only_shown_when_asked_for():
+    """Recognised speech always; translations only into languages asked for that
+    nothing better is in."""
+    files = [
+        SubtitleFile(url=f"http://t/{made}-{language}", name=language, **said)
+        for language, made in (
+            ("de", "people"),
+            ("en", "speech"),
+            ("de", "translation"),
+            ("fr", "translation"),
+            ("pt-BR", "translation"),
+            ("ja", "translation"),
+        )
+        for said in [{"language": language, "made": made, "format": "srv3"}]
+    ]
+    offered = from_extension(files, ["en", "de", "pt", "fr"])
+    assert [(t.label, t.automatic) for t in offered] == [
+        ("German", False),
+        ("English (automatic)", True),
+        ("French (translated)", True),
+        ("Portuguese (BR) (translated)", True),
+    ]
+    assert {t.format for t in offered} == {"srv3"}
+    picked = choose(offered, ["en", "de"])
+    assert picked is not None and picked.label == "German"
+    assert choose(offered, ["en"]) is None
+    english = offered[1]
+    assert choose(offered, ["de"], english.id) == english
 
 
 async def test_the_streams_inside_a_file_are_offered_by_language_and_title(

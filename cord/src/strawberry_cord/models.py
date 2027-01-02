@@ -9,6 +9,7 @@ from pydantic.alias_generators import to_camel
 
 type CodecName = Literal["H264", "H265", "VP8", "VP9", "AV1"]
 type ConnectionKind = Literal["voice", "stream"]
+type SubtitleFormat = Literal["ass", "srt", "vtt", "srv3"]
 type Header = tuple[str, str]
 
 
@@ -194,6 +195,14 @@ class TrackStuckEvent(Wire):
     threshold_ms: int
 
 
+class SubtitlesFailedEvent(Wire):
+    op: Literal["event"]
+    type: Literal["SubtitlesFailedEvent"]
+    guild_id: str
+    track: TrackInfo
+    reason: str
+
+
 class WebSocketClosedEvent(Wire):
     op: Literal["event"]
     type: Literal["WebSocketClosedEvent"]
@@ -229,6 +238,7 @@ type Event = Annotated[
     | TrackEndEvent
     | TrackExceptionEvent
     | TrackStuckEvent
+    | SubtitlesFailedEvent
     | WebSocketClosedEvent
     | ConnectionLostEvent
     | ResourceReleasedEvent
@@ -294,8 +304,11 @@ class PlanPatch(Wire):
 
 
 class SubtitleRequest(Wire):
-    url: Annotated[str, Field(repr=False)]
-    format: Literal["ass", "srt", "vtt"]
+    """A subtitle file (`data` in base64, with its `format`), or a `stream` inside."""
+
+    data: Annotated[str | None, Field(repr=False)] = None
+    format: SubtitleFormat | None = None
+    stream: int | None = None
     offset: float = 0.0
 
 
@@ -329,6 +342,7 @@ class PlayerPatch(Wire):
     paused: bool | None = None
     stall: TrackRequest | None = None
     preview: bool | None = None
+    subtitles: SubtitleRequest | None = None
 
     @override
     def wire(self) -> dict[str, object]:

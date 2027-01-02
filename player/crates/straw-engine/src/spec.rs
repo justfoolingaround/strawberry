@@ -2,6 +2,8 @@
 
 use straw_media::Codec;
 
+use crate::captions::Subtitles;
+
 /// A source to play (its flags are the protocol's track request).
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default)]
@@ -26,6 +28,8 @@ pub struct TrackSpec {
     pub looped: bool,
     /// Whether to send audio.
     pub audio: bool,
+    /// The subtitles drawn into the pictures.
+    pub subtitles: Option<Subtitles>,
 }
 
 impl TrackSpec {

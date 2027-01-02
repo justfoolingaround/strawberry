@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
@@ -12,7 +12,7 @@ use secrecy::SecretString;
 use straw_protocol::{
     GuildId, Info, MediaInfo, Player, PlayerUpdate, PlayerUpdateMessage, PlayerUpdateQuery, ProbeRequest,
     RefreshResponse, ServerMessage, SessionId, SessionInfo, SessionUpdate, SkipRequest, SkipResponse, Stats,
-    StillRequest, TrackRequest, VERSION,
+    StillRequest, Subtitles, TrackRequest, VERSION,
 };
 
 use crate::AppState;
@@ -23,6 +23,8 @@ use crate::socket;
 
 /// The longest resume timeout a client may ask for, in seconds.
 const MAX_RESUME_TIMEOUT: f64 = 86_400.0;
+/// The largest player update: a 16 MiB subtitle file in base64, and the rest.
+const MAX_UPDATE: usize = 24 << 20;
 
 type App = State<Arc<AppState>>;
 type PlayerPath = Path<(SessionId, GuildId)>;
@@ -37,7 +39,10 @@ pub(crate) fn router(app: Arc<AppState>, password: Arc<SecretString>) -> Router 
         .route("/v1/stats", get(stats))
         .route("/v1/sessions/{session}", patch(update_session))
         .route("/v1/sessions/{session}/players", get(list_players))
-        .route(player, get(get_player).patch(update_player).delete(delete_player))
+        .route(
+            player,
+            get(get_player).patch(update_player).delete(delete_player).layer(DefaultBodyLimit::max(MAX_UPDATE)),
+        )
         .route(&format!("{player}/skip"), post(skip))
         .route(&format!("{player}/refresh"), post(refresh))
         .route(&format!("{player}/preview"), get(preview))
@@ -126,9 +131,29 @@ fn check_track(field: &str, track: &TrackRequest) -> Result<(), ApiError> {
 }
 
 /// Rejects values no engine can act on, before a player is made.
+fn check_subtitles(subtitles: &Subtitles) -> Result<(), ApiError> {
+    let file = subtitles.data.is_some() && subtitles.format.is_some();
+    if file == subtitles.stream.is_some() || subtitles.data.is_some() != subtitles.format.is_some() {
+        return Err(ApiError::bad_request("subtitles are either data with its format, or a stream"));
+    }
+    if !subtitles.offset.is_finite() {
+        return Err(ApiError::bad_request("the subtitles' offset must be a number"));
+    }
+    Ok(())
+}
+
 fn check_update(update: &PlayerUpdate) -> Result<(), ApiError> {
     if let Some(Some(track)) = &update.track {
         check_track("track", track)?;
+        if let Some(subtitles) = &track.subtitles {
+            check_subtitles(subtitles)?;
+        }
+    }
+    if let Some(Some(subtitles)) = &update.subtitles {
+        check_subtitles(subtitles)?;
+    }
+    if update.track.is_some() && update.subtitles.is_some() {
+        return Err(ApiError::bad_request("a new track's subtitles go in the track"));
     }
     if let Some(Some(stall)) = &update.stall {
         check_track("stall", stall)?;
@@ -172,6 +197,7 @@ async fn update_player(
         paused = ?update.paused,
         stall = ?update.stall.as_ref().map(Option::is_some),
         preview = ?update.preview,
+        subtitles = ?update.subtitles,
         "player update"
     );
     slot.player.update(update).await?;

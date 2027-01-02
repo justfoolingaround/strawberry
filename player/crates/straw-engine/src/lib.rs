@@ -6,11 +6,13 @@
 //! sink (the voice or stream connection), and applies seeks, pauses, stalls and
 //! replacements between releases.
 
+pub mod captions;
 pub mod clock;
 pub mod fit;
 pub mod player;
 pub mod produce;
 pub mod spec;
 
+pub use captions::Subtitles;
 pub use player::{Command, EndReason, Event, MediaSink, PlayerHandle, Snapshot, spawn};
 pub use spec::{Output, TrackSpec};

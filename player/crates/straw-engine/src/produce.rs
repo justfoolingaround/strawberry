@@ -24,6 +24,7 @@ use straw_av::{AvError, Frame, Packet};
 use straw_media::{Access, AccessUnit, AccessUnitFields, Cadence, Epoch, MediaTime, OpusPacket, Rational};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::captions::{self, Captions, Reading};
 use crate::fit::Fit;
 use crate::spec::{Output, TrackSpec};
 
@@ -63,6 +64,8 @@ pub struct Opened {
     /// Whether its pictures and sound come from one demuxer (then one feed waiting for
     /// room holds the other up).
     pub interleaved: bool,
+    /// Why its subtitles cannot be shown, when they cannot; it plays all the same.
+    pub subtitles_failed: Option<String>,
 }
 
 /// A track's media, as its workers make it. A feed whose sender is gone without an
@@ -205,6 +208,8 @@ enum Sound {
 /// The inputs of a track, open, sought and timed.
 struct Inputs {
     primary: Option<Input>,
+    captions: Option<Captions>,
+    reading: Option<Reading>,
     separate: Option<Input>,
     video: bool,
     sound: Sound,
@@ -247,9 +252,17 @@ impl Inputs {
         }
         let timed = primary.as_ref().or(separate.as_ref());
         let duration = if spec.image { None } else { timed.and_then(|i| i.duration).filter(|_| !spec.live) };
-        let opened = Opened { duration, seekable: duration.is_some(), interleaved: video && sound == Sound::Primary };
+        let interleaved = video && sound == Sound::Primary;
+        let opened = Opened { duration, seekable: duration.is_some(), interleaved, subtitles_failed: None };
         let (origin, audio_origin) = origins(primary.as_ref(), separate.as_ref());
-        let mut inputs = Self { primary, separate, video, sound, opened, origin, audio_origin };
+        let (captions, reading) = (None, None);
+        let mut inputs = Self { primary, captions, reading, separate, video, sound, opened, origin, audio_origin };
+        if let (Some(subtitles), Some(input), true) = (&spec.subtitles, &mut inputs.primary, video && !spec.image) {
+            match captions::open(subtitles, input, origin) {
+                Ok((captions, reading)) => (inputs.captions, inputs.reading) = (Some(captions), reading),
+                Err(message) => inputs.opened.subtitles_failed = Some(message),
+            }
+        }
         if spec.start > 0.0 && inputs.opened.seekable {
             if let Some(input) = inputs.primary.as_mut() {
                 input.seek(inputs.origin + spec.start).map_err(|e| e.to_string())?;
@@ -326,7 +339,8 @@ impl Job {
         if opened.send(Ok(inputs.opened.clone())).is_err() || self.stopped() {
             return;
         }
-        let Inputs { primary, separate, video: send_video, sound, origin, audio_origin, .. } = inputs;
+        let Inputs { primary, captions, reading, separate, video: send_video, sound, origin, audio_origin, .. } =
+            inputs;
         // A feed this track does not have is closed now: the player takes that as its end.
         self.video = send_video.then_some(video);
         let separate_job = if let (Some(input), Sound::Separate) = (separate, sound) {
@@ -338,7 +352,8 @@ impl Job {
         };
         self.origin = origin;
         if let Some(mut input) = primary {
-            let result = if self.spec.image { self.still(&mut input, sound) } else { self.media(&mut input) };
+            let result =
+                if self.spec.image { self.still(&mut input, sound) } else { self.media(&mut input, captions, reading) };
             self.end(result);
         } else if sound == Sound::Silence {
             let result = self.silence();
@@ -476,16 +491,16 @@ impl Job {
         Ok(())
     }
 
-    fn media(&self, input: &mut Input) -> Result<(), String> {
+    fn media(&self, input: &mut Input, captions: Option<Captions>, reading: Option<Reading>) -> Result<(), String> {
         let video = if self.video.is_some() { input.video.clone() } else { None };
         let audio = if self.audio.is_some() { input.audio.clone() } else { None };
         let (hand, take) = sync_channel::<Frame>(HANDOFF);
         let encoding = video.as_ref().map(|track| {
             let job = Job { video: self.video.clone(), ..self.clone_base() };
             let track = track.clone();
-            std::thread::spawn(move || job.encode(&track, &take))
+            std::thread::spawn(move || job.encode(&track, captions, &take))
         });
-        let read = self.demux(input, video.as_ref(), audio.as_ref(), &hand);
+        let read = self.demux(input, video.as_ref(), audio.as_ref(), reading, &hand);
         drop(hand);
         let encoded =
             encoding.map_or(Ok(()), |thread| thread.join().unwrap_or_else(|_| Err("the encoder panicked".into())));
@@ -498,6 +513,7 @@ impl Job {
         input: &mut Input,
         video: Option<&Track>,
         audio: Option<&Track>,
+        mut reading: Option<Reading>,
         hand: &std::sync::mpsc::SyncSender<Frame>,
     ) -> Result<(), String> {
         let mut decoder = match video {
@@ -534,6 +550,11 @@ impl Job {
                         sound.packet(Some(&packet), |p| self.send_audio(p))?;
                     }
                 }
+                Some(Demuxed::Subtitle(packet)) => {
+                    if let Some(reading) = reading.as_mut() {
+                        reading.packet(packet);
+                    }
+                }
                 None => break,
             }
         }
@@ -546,9 +567,10 @@ impl Job {
         Ok(())
     }
 
-    fn encode(&self, track: &Track, take: &FrameReceiver<Frame>) -> Result<(), String> {
+    fn encode(&self, track: &Track, mut captions: Option<Captions>, take: &FrameReceiver<Frame>) -> Result<(), String> {
         let mut encoder = self.encoder(track.time_base)?;
-        let keep_drm = encoder.setup().accepts_drm;
+        // Drawing needs the picture in ordinary memory.
+        let keep_drm = encoder.setup().accepts_drm && captions.is_none();
         let mut fit = Fit::new(self.output.width, self.output.height, keep_drm, track.time_base);
         let mut cadence = Cadence::new(Rational::new(self.output.fps.max(1) as u32, 1));
         let (mut fitted, mut packets) = (Vec::new(), Vec::new());
@@ -563,6 +585,14 @@ impl Job {
             }
             Ok(())
         };
+        let mut caption = |fitted: &mut [Frame], active: [u32; 4]| {
+            let Some(captions) = captions.as_mut() else { return };
+            for frame in fitted {
+                if let Some(at) = seconds(frame.pts(), track.time_base) {
+                    captions.draw(frame, at - origin, active);
+                }
+            }
+        };
         let mut kept = 0_i32;
         while let Ok(frame) = take.recv() {
             if self.stopped() {
@@ -573,6 +603,7 @@ impl Job {
                 continue;
             }
             fit.fit(frame, &mut fitted).map_err(|e| e.to_string())?;
+            caption(&mut fitted, fit.active());
             if let Some(last) = fitted.last()
                 && kept % self.output.fps.max(1) == 0
             {
@@ -585,6 +616,7 @@ impl Job {
             return Err("stopped".into());
         }
         fit.flush(&mut fitted).map_err(|e| e.to_string())?;
+        caption(&mut fitted, fit.active());
         emit(&mut fitted, &mut encoder, &mut packets)?;
         encoder.send(None, &mut packets).map_err(|e| e.to_string())?;
         emit(&mut fitted, &mut encoder, &mut packets)
@@ -596,7 +628,7 @@ impl Job {
         while !self.stopped() {
             match input.read().map_err(|e| e.to_string())? {
                 Some(Demuxed::Audio(packet)) => sound.packet(Some(&packet), |p| self.send_audio(p))?,
-                Some(Demuxed::Video(_)) => {}
+                Some(Demuxed::Video(_) | Demuxed::Subtitle(_)) => {}
                 None => return sound.packet(None, |p| self.send_audio(p)),
             }
         }

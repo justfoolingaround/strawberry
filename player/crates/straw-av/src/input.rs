@@ -89,6 +89,8 @@ pub enum Demuxed {
     Video(Packet),
     /// From the audio track.
     Audio(Packet),
+    /// From the subtitle track chosen with [`Input::take_subtitles`].
+    Subtitle(Packet),
 }
 
 /// The default longest network wait.
@@ -101,6 +103,8 @@ pub struct Input {
     pub video: Option<Track>,
     /// Its audio track, if it has one.
     pub audio: Option<Track>,
+    /// The subtitle track to read too, if one was chosen.
+    subtitles: Option<usize>,
     /// Its duration in seconds, when known.
     pub duration: Option<f64>,
     /// Where its clock starts (its earliest stream), in seconds, when the container says.
@@ -193,7 +197,17 @@ impl Input {
             .then(|| context.duration as f64 / f64::from(ffi::AV_TIME_BASE) + cut.map_or(0.0, |c| c.length));
         let start = (context.start_time != ffi::AV_NOPTS_VALUE)
             .then(|| context.start_time as f64 / f64::from(ffi::AV_TIME_BASE) - cut.map_or(0.0, |c| c.start));
-        Ok(Self { context, video, audio, duration, start, begun: cut.is_some(), _cancel: cancel, _cutting: cutting })
+        Ok(Self {
+            context,
+            video,
+            audio,
+            subtitles: None,
+            duration,
+            start,
+            begun: cut.is_some(),
+            _cancel: cancel,
+            _cutting: cutting,
+        })
     }
 
     /// The video track; an error for an audio-only input.
@@ -201,7 +215,42 @@ impl Input {
         self.video.as_ref().ok_or_else(|| AvError::Invalid("no video track".into()))
     }
 
-    /// The next packet of the video or audio track; `None` at the end.
+    /// Read the subtitle stream `index` too; an error if there is no such stream.
+    pub fn take_subtitles(&mut self, index: usize) -> Result<Track> {
+        let streams = self.context.streams();
+        let stream = streams
+            .get(index)
+            .filter(|s| s.codecpar().codec_type == ffi::AVMEDIA_TYPE_SUBTITLE)
+            .ok_or_else(|| AvError::Invalid(format!("no subtitle stream {index}")))?;
+        let track = Track {
+            index,
+            parameters: StreamParams(stream.codecpar().clone()),
+            time_base: Rational::of(stream.time_base),
+            frames: stream.nb_frames,
+            rate: Rational::of(stream.avg_frame_rate),
+            start: (stream.start_time != ffi::AV_NOPTS_VALUE).then_some(stream.start_time),
+        };
+        self.subtitles = Some(index);
+        Ok(track)
+    }
+
+    /// The fonts that came with the media (Matroska attachments), by file name.
+    #[must_use]
+    pub fn fonts(&self) -> Vec<(String, Vec<u8>)> {
+        let font = [ffi::AV_CODEC_ID_TTF, ffi::AV_CODEC_ID_OTF];
+        self.context
+            .streams()
+            .iter()
+            .filter(|s| font.contains(&s.codecpar().codec_id))
+            .map(|s| {
+                let name = crate::ffi::tag(s, c"filename").unwrap_or_else(|| "font".into());
+                (name, crate::ffi::extradata(&s.codecpar()).to_vec())
+            })
+            .filter(|(_, data)| !data.is_empty())
+            .collect()
+    }
+
+    /// The next packet of the video, audio or chosen subtitle track; `None` at the end.
     pub fn read(&mut self) -> Result<Option<Demuxed>> {
         let video = self.video.as_ref().map(|t| t.index);
         let audio = self.audio.as_ref().map(|t| t.index);
@@ -213,6 +262,9 @@ impl Input {
             if index == audio {
                 return Ok(Some(Demuxed::Audio(Packet::of(packet))));
             }
+            if index == self.subtitles {
+                return Ok(Some(Demuxed::Subtitle(Packet::of(packet))));
+            }
         }
         Ok(None)
     }
@@ -222,7 +274,7 @@ impl Input {
         loop {
             match self.read()? {
                 Some(Demuxed::Video(packet)) => return Ok(Some(packet)),
-                Some(Demuxed::Audio(_)) => {}
+                Some(Demuxed::Audio(_) | Demuxed::Subtitle(_)) => {}
                 None => return Ok(None),
             }
         }

@@ -204,6 +204,9 @@ impl State {
         if update.stream.is_some() && !self.voice && update.voice.is_none() {
             return Err(ApiError::bad_request("A stream needs the voice connection: send voice first"));
         }
+        if update.subtitles.is_some() && self.track.is_none() {
+            return Err(ApiError::bad_request("no track to draw subtitles on"));
+        }
         if update.position.is_some() {
             let can_seek = match &update.track {
                 Some(Some(track)) => seekable(track) && track.url != "fake://fail",

@@ -321,3 +321,55 @@ def test_without_settings_of_the_users_own_a_finished_video_still_skips(monkeypa
     _ = locate("https://youtu.be/x", finished=True)
     _, params = asked[0]
     assert params["extractor_args"] == {"youtube": {"skip": ["hls"]}}
+
+
+def _caption(ext, url, **fields):
+    return {"ext": ext, "url": url, "__yt_dlp_client": "web", **fields}
+
+
+def test_captions_come_once_a_language_in_the_format_that_keeps_their_looks():
+    files = parsing.captions_of(
+        parsing.Resolved.model_validate(
+            {
+                "subtitles": {
+                    "de": [
+                        _caption("json3", "https://y.test/de?fmt=json3"),
+                        _caption("vtt", "https://y.test/de?fmt=vtt"),
+                        _caption("srv3", "https://y.test/de?fmt=srv3", name="German"),
+                    ],
+                    "en": [
+                        _caption(
+                            "srt", "https://a.test/en.srt", http_headers={"A": "b"}
+                        )
+                    ],
+                    "live_chat": [_caption("json", "https://y.test/chat")],
+                    "xx": [_caption("srt", "file:///etc/passwd"), "nonsense"],
+                    "yy": None,
+                },
+                "automatic_captions": {
+                    "en": [_caption("srv3", "https://y.test/a?lang=en")],
+                    "de": [_caption("srv3", "https://y.test/a?lang=en&tlang=de")],
+                    "fr": [_caption("srv3", "https://y.test/api/timedtext?lang=fr")],
+                    "en-orig": [_caption("srv3", "https://y.test/a?lang=en")],
+                    "ne": [_caption("srv3", "https://y.test/api/timedtext?kind=asr")],
+                },
+            }
+        )
+    )
+    assert [(f.language, f.format, f.made) for f in files] == [
+        ("de", "srv3", "people"),
+        ("en", "srt", "people"),
+        ("fr", "srv3", "people"),
+        ("en", "srv3", "speech"),
+        ("ne", "srv3", "speech"),
+        ("de", "srv3", "translation"),
+    ]
+    assert (files[0].name, files[1].headers) == ("German", {"A": "b"})
+
+
+@pytest.mark.parametrize("odd", [None, [], "no", {"en": "no"}, {"en": [1]}])
+def test_odd_captions_never_cost_the_video(odd):
+    resolved = parsing.Resolved.model_validate(
+        {"url": "https://v.test/v.mp4", "subtitles": odd, "automatic_captions": odd}
+    )
+    assert parsing.captions_of(resolved) == ()

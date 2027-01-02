@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 straw-av.workspace = true
+straw-draw.workspace = true
 straw-media.workspace = true
 bytes.workspace = true
 tokio.workspace = true

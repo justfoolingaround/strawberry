@@ -59,6 +59,12 @@ impl Renderer {
         }
         Ok(Self { ass: ffi::Ass::new(script, canvas)?, canvas })
     }
+    /// Add a line to a script made of [`Event`]s, as its stream brings them.
+    pub fn add(&mut self, event: &crate::Event) -> Result<(), DrawError> {
+        event.check()?;
+        self.ass.add(event);
+        Ok(())
+    }
     /// Borrow the image list until the next frame.
     pub fn render(&mut self, at_ms: i64) -> Overlay<'_> {
         let (images, changed) = self.ass.frame(at_ms);

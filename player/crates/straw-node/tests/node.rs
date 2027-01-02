@@ -417,6 +417,12 @@ async fn not_found_and_bad_request_bodies() {
         json!({"stream": stream()}),
         json!({"position": 5.0}),
         json!({"plan": {"width": 0, "height": 720, "fps": 30, "bitrate": 1}}),
+        json!({"subtitles": {"data": "aGk=", "format": "srt"}}),
+        json!({"subtitles": {"data": "aGk="}}),
+        json!({"subtitles": {"format": "srt"}}),
+        json!({"subtitles": {"stream": 2, "data": "aGk=", "format": "srt"}}),
+        json!({"subtitles": {}}),
+        json!({"track": track("x", "fake://seconds/1"), "subtitles": null}),
     ] {
         let (status, body) = h.update(s, bad.clone()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");

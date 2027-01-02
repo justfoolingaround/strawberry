@@ -24,6 +24,7 @@ from strawberry_cord.models import (
     CodecName,
     MediaInfo,
     StreamStats,
+    SubtitleFormat,
     SubtitleInfo,
     VideoInfo,
 )
@@ -40,7 +41,16 @@ from strawberry_cord.survey import (
     Survey,
     SurveyFailed,
 )
-from strawberry_cord.tracks import Media, Picture, Playable, Still, media
+from strawberry_cord.tracks import (
+    Media,
+    Picture,
+    Playable,
+    Still,
+    SubtitleFile,
+    Subtitles,
+    SubtitleStream,
+    media,
+)
 
 __all__ = [
     "CODECS",
@@ -73,7 +83,11 @@ __all__ = [
     "Still",
     "StreamStats",
     "StreamUnavailable",
+    "SubtitleFile",
+    "SubtitleFormat",
     "SubtitleInfo",
+    "SubtitleStream",
+    "Subtitles",
     "Survey",
     "SurveyFailed",
     "VideoInfo",

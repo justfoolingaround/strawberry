@@ -152,7 +152,7 @@ fn track_request_json() -> Value {
         "headers": [["User-Agent", "x"]], "audioUrl": "https://media.example.com/a.m4a",
         "audioHeaders": [["Range", "bytes=0-"]], "start": 5.0, "live": false, "latency": "relaxed",
         "loop": false, "audio": true,
-        "subtitles": {"url": "https://media.example.com/s.vtt", "format": "vtt", "offset": 0.5},
+        "subtitles": {"data": "V0VCVlRU", "format": "vtt", "stream": null, "offset": 0.5},
         "resourceId": "r1"
     })
 }

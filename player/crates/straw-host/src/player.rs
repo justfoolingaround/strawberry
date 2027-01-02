@@ -6,15 +6,18 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
+use straw_engine::captions::{self, CaptionFormat, SubtitleSource};
 use straw_engine::{Command, EndReason, Output, PlayerHandle, TrackSpec};
 use straw_media::Codec;
 use straw_node::{ApiError, EnginePlayer, EventSink};
 use straw_protocol::{
     Connection, ConnectionLost, Event, Exception, GuildId, KeyframeRequested, Plan, Player, PlayerState, PlayerStream,
-    PlayerVoice, ResourceReleased, Severity, StreamMode, StreamServer, TrackEnd, TrackEndReason, TrackException,
-    TrackInfo, TrackKind, TrackRequest, TrackStart, TrackStuck, VideoCodec, VoiceServer, WebSocketClosed,
+    PlayerVoice, ResourceReleased, Severity, StreamMode, StreamServer, SubtitleFormat, Subtitles, SubtitlesFailed,
+    TrackEnd, TrackEndReason, TrackException, TrackInfo, TrackKind, TrackRequest, TrackStart, TrackStuck, VideoCodec,
+    VoiceServer, WebSocketClosed,
 };
 use straw_voice::{ConnectInfo, VideoAttributes, VoiceConnection};
 use tokio::sync::mpsc;
@@ -180,7 +183,32 @@ fn spec(track: &TrackRequest) -> TrackSpec {
         image: track.kind == TrackKind::Image,
         looped: track.looping,
         audio: track.audio && track.kind == TrackKind::Media,
+        subtitles: None,
     }
+}
+
+/// Subtitles as asked for, read and ready to draw; the message says why they cannot be.
+async fn read_subtitles(asked: Subtitles) -> Result<straw_engine::Subtitles, String> {
+    let source = match (asked.stream, asked.data, asked.format) {
+        (Some(index), ..) => SubtitleSource::Stream(index as usize),
+        (None, Some(data), Some(format)) => {
+            let format = match format {
+                SubtitleFormat::Ass => CaptionFormat::Ass,
+                SubtitleFormat::Srt => CaptionFormat::Srt,
+                SubtitleFormat::Vtt => CaptionFormat::Vtt,
+                SubtitleFormat::Srv3 => CaptionFormat::Srv3,
+            };
+            let read = tokio::task::spawn_blocking(move || {
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_err(|_| "the subtitles are not base64".to_owned())?;
+                captions::prepare(format, &data)
+            });
+            SubtitleSource::File(Arc::new(read.await.map_err(|_| "reading the subtitles failed".to_owned())??))
+        }
+        _ => return Err("no subtitles were given".into()),
+    };
+    Ok(straw_engine::Subtitles { source, offset: asked.offset })
 }
 
 fn now_ms() -> u64 {
@@ -312,6 +340,9 @@ impl HostPlayer {
         if update.stream.is_some() && !(has_voice || update.voice.is_some()) {
             return Err(ApiError::bad_request("a stream needs the voice connection first"));
         }
+        if update.subtitles.is_some() && lock(&self.view).track.is_none() {
+            return Err(ApiError::bad_request("no track to draw subtitles on"));
+        }
         if update.position.is_some() && matches!(update.track, None | Some(None)) {
             let state = self.state.borrow();
             if state.track.is_none() || !state.seekable {
@@ -414,9 +445,13 @@ impl HostPlayer {
         }
         drop((voice, stream));
         match update.track {
-            Some(Some(track)) => {
+            Some(Some(mut track)) => {
+                let asked = track.subtitles.take();
                 lock(&self.tracks).insert(track.id.clone(), track.clone());
                 let mut play = spec(&track);
+                if let Some(asked) = asked {
+                    play.subtitles = self.subtitles_for(&track, asked).await;
+                }
                 if let Some(position) = update.position {
                     play.start = position;
                 }
@@ -431,6 +466,9 @@ impl HostPlayer {
             None => {
                 if let Some(position) = update.position {
                     self.command(Command::Seek(position)).await?;
+                }
+                if let Some(asked) = update.subtitles {
+                    self.change_subtitles(asked).await?;
                 }
             }
         }
@@ -452,6 +490,27 @@ impl HostPlayer {
             self.preview.store(preview, Ordering::Relaxed);
         }
         self.sync().await
+    }
+
+    /// Subtitles for `track`, or none and an event saying why: they never keep it from playing.
+    async fn subtitles_for(&self, track: &TrackRequest, asked: Subtitles) -> Option<straw_engine::Subtitles> {
+        match read_subtitles(asked).await {
+            Ok(subtitles) => Some(subtitles),
+            Err(reason) => {
+                tracing::warn!(track = %track.id, "playing without subtitles: {reason}");
+                self.events.emit(Event::SubtitlesFailed(SubtitlesFailed { track: track.info(None), reason }));
+                None
+            }
+        }
+    }
+
+    async fn change_subtitles(&self, asked: Option<Subtitles>) -> Result<(), ApiError> {
+        let Some(track) = lock(&self.view).track.clone() else { return Ok(()) };
+        let subtitles = match asked {
+            Some(asked) => self.subtitles_for(&track, asked).await,
+            None => None,
+        };
+        self.command(Command::Subtitles(subtitles)).await
     }
 
     /// Wait until the engine has applied every command sent so far, so the state read next
@@ -702,6 +761,10 @@ async fn relay_engine_events(
             straw_engine::Event::Exception(id, message) => {
                 let exception = Exception { message, severity: Severity::Common, cause: "load".into() };
                 sink.emit(Event::TrackException(TrackException { track: info_for(&tracks, &id, duration), exception }));
+            }
+            straw_engine::Event::SubtitlesFailed(id, reason) => {
+                let track = info_for(&tracks, &id, duration);
+                sink.emit(Event::SubtitlesFailed(SubtitlesFailed { track, reason }));
             }
             straw_engine::Event::Stuck(id, threshold) => {
                 let threshold_ms = u64::try_from(threshold.as_millis()).unwrap_or(u64::MAX);
