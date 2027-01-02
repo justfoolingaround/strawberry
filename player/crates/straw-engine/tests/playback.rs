@@ -357,6 +357,53 @@ async fn hls_starts_where_it_is_asked_to_in_both_kinds_of_segment() {
     }
 }
 
+/// Serve the files of `dir` over HTTP, one request a connection; returns the address.
+fn serve(dir: std::path::PathBuf) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let mut request = BufReader::new(stream.try_clone().unwrap()).lines().map_while(std::result::Result::ok);
+            let asked = request.next().unwrap_or_default();
+            request.take_while(|line| !line.is_empty()).for_each(drop);
+            let name = asked.split(' ').nth(1).unwrap_or_default().trim_start_matches('/').to_owned();
+            let body = std::fs::read(dir.join(name)).unwrap_or_default();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            // The reader may have left already: nothing to do about it here.
+            drop(stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body)));
+        }
+    });
+    address
+}
+
+/// Servers name HLS media as they like (`.fmp4`), and browsers play it: so does this.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hls_plays_whatever_its_files_are_called() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = dir.path().join("index.m3u8");
+    straw_av::fixture::make_hls(&list, 320, 240, 30, 4.0, true).unwrap();
+    let text = std::fs::read_to_string(&list).unwrap();
+    assert!(text.contains(".m4s") && text.contains(".mp4"), "{text}");
+    std::fs::write(&list, text.replace(".m4s", ".fmp4").replace(".mp4", ".fmp4")).unwrap();
+    for file in std::fs::read_dir(dir.path()).unwrap().flatten().map(|f| f.path()) {
+        if file != list {
+            std::fs::rename(&file, file.with_extension("fmp4")).unwrap();
+        }
+    }
+    let sent = Arc::new(Mutex::new(Sent::default()));
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let player = spawn(output(), Box::new(Collect(Arc::clone(&sent))), events_tx, cancel.clone());
+    let url = format!("{}/index.m3u8", serve(dir.path().to_owned()));
+    player.commands.send(Command::Play(TrackSpec { id: "n".into(), url, ..TrackSpec::default() })).await.unwrap();
+    assert_eq!(next_event(&mut events).await, Event::Start("n".into()));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    cancel.cancel();
+    player.join().await;
+    assert!(sent.lock().unwrap().video.len() > 5);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn released_media_is_flushed_on_a_seek_replace_or_stop_but_not_at_the_end() {
     let dir = tempfile::tempdir().unwrap();

@@ -57,6 +57,8 @@ def container_options(source: str) -> dict[str, str]:
     options = dict(CONTAINER_OPTIONS)
     if not is_network(source):
         return options
+    # Without this, HLS media with an ending ffmpeg does not list (`.fmp4`) is refused.
+    options["extension_picky"] = "0"
     options["rw_timeout"] = str(round(NETWORK_READ_SECONDS * MICROSECONDS))
     # FFmpeg's TLS finds no certificates of its own: without these every HTTPS
     # open fails verifying, and with verifying off any certificate passes.

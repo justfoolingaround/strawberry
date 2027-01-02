@@ -133,6 +133,9 @@ fn network_options(options: &OpenOptions) -> Result<Vec<(CString, CString)>> {
         ("reconnect".to_owned(), "1".to_owned()),
         ("reconnect_on_network_error".to_owned(), "1".to_owned()),
         ("reconnect_delay_max".to_owned(), "5".to_owned()),
+        // FFmpeg refuses HLS media whose name ends in something it does not list (`.fmp4`, say),
+        // whatever the file holds. The protocols a network playlist may use stay limited.
+        ("extension_picky".to_owned(), "0".to_owned()),
     ];
     if !options.headers.is_empty() {
         let headers = options.headers.iter().fold(String::new(), |mut all, (name, value)| {
