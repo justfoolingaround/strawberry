@@ -10,7 +10,7 @@ from pydantic import SecretStr
 from strawberry_cord.discord import Discord
 from strawberry_cord.facade import Cord, VoiceSession
 from strawberry_cord.gateway import GatewayClosed
-from strawberry_cord.playback import RemotePlayback
+from strawberry_cord.playback import Playback
 from strawberry_cord_testing.straw_player import PASSWORD, FakePlayer
 
 from .support.sources import PLAN, Painted, looked
@@ -26,7 +26,7 @@ async def player():
 async def joined(fake, player):
     async with Discord(fake.token) as discord:
         link = Cord(base_url=player.base_url, password=SecretStr(PASSWORD))
-        await link.start(discord.user_id)
+        await link.connect(discord.user_id)
         try:
             voice = await link.join(
                 discord, fake.channel_id, fake.guild_id, region="fake-region"
@@ -53,7 +53,7 @@ async def test_go_live_asks_discord_for_the_stream_and_hands_it_to_the_player(
     async with joined.open_go_live(
         Painted(), codec="H264", rtx=True, audio=True, plan=PLAN
     ) as playback:
-        assert isinstance(playback, RemotePlayback)
+        assert isinstance(playback, Playback)
         assert playback.preview is not None
         [body] = player.patches(fake.guild_id)
         assert body["voice"] == {

@@ -2,13 +2,13 @@
 
 import pytest
 
-from strawberry_remote.core.signaling import directory
-from strawberry_remote.core.signaling.directory import (
+from strawberry_cord import directory
+from strawberry_cord.directory import (
     direct_channels,
     voice_channels,
     voice_occupants,
 )
-from strawberry_remote.core.signaling.voice import VoiceState
+from strawberry_cord.gateway_types import VoiceState
 
 CDN = "https://cdn.discordapp.com"
 
@@ -54,7 +54,7 @@ def test_a_calls_voice_state_has_no_member_and_still_validates():
             "self_deaf": True,
         }
     )
-    assert state.guild_id is None and state.member == {}
+    assert state.guild_id is None
 
 
 def test_a_server_shows_its_icon_wherever_ready_keeps_the_hash():

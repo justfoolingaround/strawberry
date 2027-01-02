@@ -11,6 +11,13 @@ from pydantic import SecretStr
 
 from strawberry_cord.base import Frozen
 from strawberry_cord.constants import PREVIEW_MIME
+from strawberry_cord.directory import (
+    DirectInfo,
+    GuildInfo,
+    direct_channels,
+    voice_channels,
+    voice_occupants,
+)
 from strawberry_cord.gateway import (
     DiscordGateway,
     create_gateway_connection,
@@ -79,6 +86,18 @@ class Discord:
     @property
     def user_id(self) -> str:
         return self.gateway.user_id
+
+    async def guilds(self) -> list[GuildInfo]:
+        """Guilds with their voice channels, from the READY the gateway holds."""
+        return voice_channels(await self.gateway.fetch_ready_state())
+
+    async def direct_channels(self) -> list[DirectInfo]:
+        """Direct messages and group chats, most recently active first."""
+        return direct_channels(await self.gateway.fetch_ready_state())
+
+    async def voice_occupants(self) -> dict[str, frozenset[str]]:
+        """Who else was in each voice channel when READY came."""
+        return voice_occupants(await self.gateway.fetch_ready_state())
 
     async def guild_of(self, channel_id: str) -> str | None:
         """The guild a channel belongs to, from READY; None for a private channel."""

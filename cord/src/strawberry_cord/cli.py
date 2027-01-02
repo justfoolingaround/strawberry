@@ -39,7 +39,7 @@ from strawberry_cord.models import (
     TrackEndEvent,
     TrackStartEvent,
 )
-from strawberry_cord.playback import RemotePlayback
+from strawberry_cord.playback import Playback
 from strawberry_cord.process import PlayerProcess, PlayerUnavailable
 from strawberry_cord.tracks import Media, is_url, locate, media
 
@@ -97,7 +97,7 @@ def _log_event(message: GuildMessage) -> None:
             pass
 
 
-async def _until_done(playback: RemotePlayback, discord: Discord) -> str | None:
+async def _until_done(playback: Playback, discord: Discord) -> str | None:
     """Wait for the item to end; why the whole run must stop, if it must."""
     finished = asyncio.Event()
     playback.when_finished(finished.set)
@@ -158,7 +158,7 @@ async def play_sources(options: PlayOptions) -> int:
     """Start the player, join the channel, play every source in order, and leave."""
     user_id = user_id_of(options.token.get_secret_value())
     async with Cord(options.player) as link:
-        await link.start(user_id)
+        await link.connect(user_id)
         async with Discord(options.token) as discord:
             voice = await link.join(discord, options.channel, options.guild)
             unsubscribe = link.client.subscribe(voice.player_id, _log_event)

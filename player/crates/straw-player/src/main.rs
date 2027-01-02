@@ -49,6 +49,9 @@ enum Command {
         /// Use this H.264 encoder instead (`software`, `h264_v4l2m2m`, `h264_nvenc`, ...).
         #[arg(long)]
         h264_encoder: Option<String>,
+        /// Stop when standard input closes: whoever holds its other end is gone.
+        #[arg(long)]
+        until_stdin_closes: bool,
     },
 }
 
@@ -61,6 +64,7 @@ fn serve(
     allow_remote: bool,
     survey: Option<&std::path::Path>,
     h264_encoder: Option<&str>,
+    until_stdin_closes: bool,
 ) -> Result<()> {
     let password = std::env::var("STRAW_PASSWORD").context("set STRAW_PASSWORD")?;
     straw_av::quiet_logs();
@@ -90,6 +94,15 @@ fn serve(
             tracing::info!("stopping");
             stop.cancel();
         });
+        if until_stdin_closes {
+            let stop = cancel.clone();
+            // A thread of its own: the read blocks for as long as the process runs.
+            std::thread::spawn(move || {
+                drop(std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()));
+                tracing::info!("standard input closed; stopping");
+                stop.cancel();
+            });
+        }
         let engine = std::sync::Arc::new(straw_host::Host::new(routes));
         straw_node::Node::new(config).serve(engine, cancel).await.context("serve")
     })
@@ -357,10 +370,10 @@ fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::new(format!("{wanted},{HEADER_LOGGERS}")))
         .init();
     match cli.command {
-        Command::Serve { bind, port, allow_remote, survey, h264_encoder } => {
+        Command::Serve { bind, port, allow_remote, survey, h264_encoder, until_stdin_closes } => {
             let bind = port.map_or(bind, |port| std::net::SocketAddr::from(([127, 0, 0, 1], port)));
             let survey = survey.or_else(|| std::env::var_os("STRAW_SURVEY").map(PathBuf::from));
-            serve(bind, allow_remote, survey.as_deref(), h264_encoder.as_deref())
+            serve(bind, allow_remote, survey.as_deref(), h264_encoder.as_deref(), until_stdin_closes)
         }
         Command::Diag(Diag::Survey { out, bitrates, timeout }) => {
             run_survey(&bar, out.as_deref(), bitrates.as_deref(), Duration::from_secs(timeout))

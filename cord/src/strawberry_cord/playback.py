@@ -1,4 +1,4 @@
-"""`RemotePlayback`: one player's media, followed and commanded.
+"""`Playback`: one player's media, followed and commanded.
 State: the last `playerUpdate`, moved along. Commands answer now, then go by REST."""
 
 import asyncio
@@ -46,7 +46,7 @@ type Listener = Callable[[bytes], None]
 
 
 @final
-class RemoteControls:
+class Controls:
     """Whether it was paused here, and why it failed."""
 
     def __init__(self) -> None:
@@ -55,7 +55,7 @@ class RemoteControls:
 
 
 @final
-class RemotePreview:
+class Preview:
     """The player's last sent picture, fetched while anybody is looking."""
 
     def __init__(
@@ -125,7 +125,7 @@ class RemotePreview:
 
 
 @final
-class RemotePlayback:
+class Playback:
     """What one Straw Player player plays, and the commands to change it."""
 
     def __init__(
@@ -142,11 +142,11 @@ class RemotePlayback:
     ) -> None:
         self.link: PlayerClient = link
         self.guild_id: str = guild_id
-        self.controls: RemoteControls = RemoteControls()
+        self.controls: Controls = Controls()
         self.lost: asyncio.Event = asyncio.Event()
         """Set when a Discord connection, or the player itself, is gone for good."""
-        self.preview: RemotePreview | None = (
-            RemotePreview(lambda: link.preview(guild_id), self._want_previews)
+        self.preview: Preview | None = (
+            Preview(lambda: link.preview(guild_id), self._want_previews)
             if video
             else None
         )
@@ -165,6 +165,7 @@ class RemotePlayback:
         self._held: float | None = None
         self._finished = False
         self._on_finished: list[Callable[[], None]] = []
+        self._watchers: list[Callable[[], None]] = []
         self._commands: asyncio.Queue[Command] = asyncio.Queue()
         self._busy = 0
         self._tasks: list[asyncio.Task[None]] = []
@@ -277,6 +278,16 @@ class RemotePlayback:
     def state(self) -> PlayerState:
         """The player's last word on its state (not moved along)."""
         return self._state
+
+    def watch_started(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """Call `callback` whenever `started` flips; returns how to stop."""
+        self._watchers.append(callback)
+
+        def stop() -> None:
+            if callback in self._watchers:
+                self._watchers.remove(callback)
+
+        return stop
 
     def stats(self) -> StreamStats | None:
         """What the player last counted for this guild's stream, if it has said."""
@@ -520,7 +531,11 @@ class RemotePlayback:
         self._set(state)
 
     def _set(self, state: PlayerState) -> None:
+        was = self.started
         self._state, self._received = state, time.monotonic()
+        if self.started != was:
+            for callback in list(self._watchers):
+                callback()
 
     def _on_message(self, message: GuildMessage) -> None:
         match message:

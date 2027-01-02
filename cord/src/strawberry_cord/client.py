@@ -14,11 +14,13 @@ from strawberry_cord.constants import (
     AUTHORIZATION,
     CLIENT_NAME,
     CLIENT_NAME_HEADER,
+    MEDIA_TIMEOUT_SECONDS,
     READY_WAIT_SECONDS,
     RECONNECT_BACKOFF,
     REQUEST_TIMEOUT_SECONDS,
     RESUME_TIMEOUT_SECONDS,
     SESSION_ID,
+    STILL_WIDTH,
     USER_ID,
 )
 from strawberry_cord.logs import get_logger
@@ -28,17 +30,21 @@ from strawberry_cord.models import (
     ErrorBody,
     GuildMessage,
     Info,
+    MediaInfo,
     Player,
     PlayerPatch,
     PlayerUpdate,
     PositionReply,
+    ProbeRequest,
     Ready,
     SessionPatch,
     SkipRequest,
     Stats,
     StatsMessage,
+    StillRequest,
     Wire,
 )
+from strawberry_cord.tracks import Media, locate
 
 logger = get_logger("cord.client")
 
@@ -67,13 +73,13 @@ class PlayerClient:
         http: aiohttp.ClientSession,
         base_url: str,
         password: SecretStr,
-        user_id: str,
         *,
         resume_timeout: int = RESUME_TIMEOUT_SECONDS,
         backoff: tuple[float, ...] = RECONNECT_BACKOFF,
     ) -> None:
         self.base_url: str = base_url.rstrip("/")
-        self.user_id: str = user_id
+        self.user_id: str | None = None
+        """Whose session is open (or was, until `close`); None before the first."""
         self.session_id: str | None = None
         self.stats: Stats | None = None
         self.resumes: int = 0
@@ -95,9 +101,12 @@ class PlayerClient:
     def _headers(self) -> dict[str, str]:
         return {AUTHORIZATION: self._password.get_secret_value()}
 
-    async def connect(self) -> Ready:
-        """Open the socket, wait for `ready` and keep the session resumable."""
+    async def connect(self, user_id: str) -> Ready:
+        """Open a session as Discord user `user_id`, wait for `ready` and keep the
+        session resumable."""
         self._closing = False
+        if user_id != self.user_id:
+            self.user_id, self.session_id = user_id, None
         ready = await self._open_socket()
         self._reader = asyncio.create_task(self._read_forever(), name="cord")
         return ready
@@ -138,7 +147,7 @@ class PlayerClient:
 
     async def _open_socket(self) -> Ready:
         headers = self._headers() | {
-            USER_ID: self.user_id,
+            USER_ID: self.user_id or "",
             CLIENT_NAME_HEADER: CLIENT_NAME,
         }
         if self.session_id is not None:
@@ -252,6 +261,7 @@ class PlayerClient:
         body: Wire | None = None,
         *,
         params: Mapping[str, str] | None = None,
+        patience: float = REQUEST_TIMEOUT_SECONDS,
     ) -> bytes | None:
         """One REST call; the reply's body, or None for 404 on a GET."""
         url = f"{self.base_url}{API_PREFIX}{path}"
@@ -262,7 +272,7 @@ class PlayerClient:
                 headers=self._headers(),
                 json=None if body is None else body.wire(),
                 params=params,
-                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS),
+                timeout=aiohttp.ClientTimeout(total=patience),
             ) as reply:
                 data = await reply.read()
                 if reply.status == HTTPStatus.NOT_FOUND and method == "GET":
@@ -284,6 +294,30 @@ class PlayerClient:
         if data is None:
             raise PlayerError("the player has no /v1/stats", HTTPStatus.NOT_FOUND)
         return Stats.model_validate_json(data)
+
+    async def probe(self, item: Media) -> MediaInfo:
+        """What is in `item`'s file or address. Needs no session."""
+        body = ProbeRequest(url=locate(item.url), headers=item.headers)
+        data = await self._request(
+            "POST", "/probe", body, patience=MEDIA_TIMEOUT_SECONDS
+        )
+        return MediaInfo.model_validate_json(data or b"{}")
+
+    async def still(
+        self, item: Media, at: float = 0.0, *, width: int = STILL_WIDTH
+    ) -> bytes | None:
+        """A JPEG of `item` at `at` seconds; None if it has no picture."""
+        body = StillRequest(
+            url=locate(item.url), headers=item.headers, at=at, max_width=width
+        )
+        try:
+            return await self._request(
+                "POST", "/still", body, patience=MEDIA_TIMEOUT_SECONDS
+            )
+        except PlayerError as exc:
+            if exc.status == HTTPStatus.NOT_FOUND:
+                return None
+            raise
 
     async def players(self) -> tuple[Player, ...]:
         data = await self._request("GET", f"/sessions/{await self._session()}/players")

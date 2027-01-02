@@ -14,6 +14,7 @@ from tenacity import AsyncRetrying, RetryError, wait_exponential
 
 from strawberry_cord.constants import (
     BOT_TOKEN_PREFIX,
+    CLOSE_CODE_MEANINGS,
     DISCORD_API,
     FATAL_CLOSE_CODES,
     GATEWAY_VERSION,
@@ -111,6 +112,8 @@ class GatewayClosed(ConnectionError):
             if code == TOKEN_REFUSED_CLOSE_CODE
             else f"gateway closed (code {code})"
         )
+        self.meaning: str | None = CLOSE_CODE_MEANINGS.get(code or 0)
+        """What a code that ends it for good says is wrong; None for any other."""
         self.code: int | None = code
 
 

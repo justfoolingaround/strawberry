@@ -10,7 +10,8 @@ layers =
     strawberry_cord.cli
     strawberry_cord.facade
     strawberry_cord.playback | strawberry_cord.discord
-    strawberry_cord.tracks | strawberry_cord.process | strawberry_cord.client | strawberry_cord.gateway
+    strawberry_cord.process | strawberry_cord.client | strawberry_cord.gateway | strawberry_cord.directory
+    strawberry_cord.tracks
     strawberry_cord.models | strawberry_cord.gateway_types | strawberry_cord.websocket
     strawberry_cord.logs | strawberry_cord.base
     strawberry_cord.constants
@@ -20,6 +21,7 @@ name = the Discord half knows nothing of the player
 type = forbidden
 source_modules =
     strawberry_cord.discord
+    strawberry_cord.directory
     strawberry_cord.gateway
     strawberry_cord.gateway_types
     strawberry_cord.websocket
@@ -41,6 +43,7 @@ source_modules =
     strawberry_cord.tracks
 forbidden_modules =
     strawberry_cord.discord
+    strawberry_cord.directory
     strawberry_cord.gateway
     strawberry_cord.gateway_types
     strawberry_cord.websocket

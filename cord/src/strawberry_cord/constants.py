@@ -25,6 +25,9 @@ SESSION_ID: Final = "Session-Id"
 
 RESUME_TIMEOUT_SECONDS: Final = 60
 REQUEST_TIMEOUT_SECONDS: Final = 15.0
+MEDIA_TIMEOUT_SECONDS: Final = 60.0
+"""For reading media (the player gives up at 20 s, and may have others to do first)."""
+STILL_WIDTH: Final = 640
 READY_WAIT_SECONDS: Final = 20.0
 RECONNECT_BACKOFF: Final = (0.5, 1.0, 2.0, 5.0, 10.0)
 
@@ -65,6 +68,21 @@ SOCKET_CLOSE_TIMEOUT_SECONDS: Final = 5
 BOT_TOKEN_PREFIX: Final = "Bot "
 VOICE_CAPABILITIES: Final = 1 << 7
 PREVIEW_MIME: Final = "image/png"
+CDN: Final = "https://cdn.discordapp.com"
+ICON_SIZE: Final = 64
+DM_TYPE: Final = 1
+GROUP_DM_TYPE: Final = 3
+STAGE_CHANNEL_TYPE: Final = 13
+VOICE_CHANNEL_TYPES: Final = frozenset({2, 13})
+MAX_DIRECT_CHANNELS: Final = 60
+CLOSE_CODE_MEANINGS: Final[dict[int, str]] = {
+    4004: "Discord rejected the token; check that it is a current user token",
+    4010: "Discord refused the connection as an invalid shard",
+    4011: "Discord requires sharding for this account",
+    4012: "Discord does not support this gateway version",
+    4013: "Discord rejected the requested intents",
+    4014: "Discord rejected intents this account may not use",
+}
 CAMERA_KEY: Final = ""
 """A camera rides on the voice connection: it has no stream key or RTC server."""
 

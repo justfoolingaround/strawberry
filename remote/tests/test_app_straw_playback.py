@@ -29,9 +29,9 @@ async def player():
 async def link(player):
     async with aiohttp.ClientSession() as http:
         client = PlayerClient(
-            http, player.base_url, SecretStr(PASSWORD), "42", backoff=(0.01,)
+            http, player.base_url, SecretStr(PASSWORD), backoff=(0.01,)
         )
-        await client.connect()
+        await client.connect("42")
         yield client
         await client.close()
 

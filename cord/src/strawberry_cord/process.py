@@ -148,8 +148,9 @@ class PlayerProcess:
                 "serve",
                 "--port",
                 str(self.port),
+                "--until-stdin-closes",  # so it never outlives us, however we end
                 env=environment,
-                stdin=asyncio.subprocess.DEVNULL,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 start_new_session=True,  # a terminal's Ctrl-C is ours to act on

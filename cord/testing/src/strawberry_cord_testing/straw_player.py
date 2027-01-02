@@ -73,6 +73,9 @@ class FakePlayer:
         self.players: dict[str, dict] = {}
         self.preview: bytes | None = None
         self.refuse_tracks: bool = False
+        self.media: dict | None = {"duration": 60.0, "subtitles": []}
+        """What `probe` answers; None: it cannot be read."""
+        self.still: bytes | None = None
         self.port = port
         self._count = 0
         self._runner: web.AppRunner | None = None
@@ -85,6 +88,8 @@ class FakePlayer:
         app = web.Application(middlewares=[self._auth])
         app.router.add_get("/v1/info", self._info)
         app.router.add_get("/v1/stats", self._stats)
+        app.router.add_post("/v1/probe", self._probe)
+        app.router.add_post("/v1/still", self._still)
         app.router.add_get("/v1/websocket", self._websocket)
         app.router.add_patch("/v1/sessions/{sid}", self._session)
         base = "/v1/sessions/{sid}/players"
@@ -189,6 +194,20 @@ class FakePlayer:
 
     async def _stats(self, request: web.Request) -> web.Response:
         return web.json_response({"players": len(self.players), "uptimeMs": 5})
+
+    async def _probe(self, request: web.Request) -> web.Response:
+        if self.media is None:
+            return web.json_response(
+                {"status": 422, "message": "Cannot read media"}, status=422
+            )
+        return web.json_response(self.media)
+
+    async def _still(self, request: web.Request) -> web.Response:
+        if self.still is None:
+            return web.json_response(
+                {"status": 404, "message": "No picture"}, status=404
+            )
+        return web.Response(body=self.still, content_type="image/jpeg")
 
     async def _websocket(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse()

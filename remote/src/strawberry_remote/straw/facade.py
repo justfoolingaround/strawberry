@@ -374,8 +374,8 @@ class StrawLink:
                 _ = await self.process.start()
                 base_url, password = self.process.base_url, self.process.password
             self._http = aiohttp.ClientSession()
-            self._client = PlayerClient(self._http, base_url, password, user_id)
-            _ = await self._client.connect()
+            self._client = PlayerClient(self._http, base_url, password)
+            _ = await self._client.connect(user_id)
         except BaseException:
             await self.close()
             raise

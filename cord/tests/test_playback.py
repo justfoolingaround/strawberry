@@ -1,4 +1,4 @@
-"""`RemotePlayback`: one player's media, followed and commanded, on a fake Straw Player."""
+"""`Playback`: one player's media, followed and commanded, on a fake Straw Player."""
 
 import asyncio
 from pathlib import Path
@@ -9,7 +9,7 @@ from pydantic import SecretStr
 
 from strawberry_cord.client import PlayerClient
 from strawberry_cord.models import PlayerPatch, VoiceServerInfo
-from strawberry_cord.playback import RemotePlayback
+from strawberry_cord.playback import Playback
 from strawberry_cord.tracks import codec_name
 from strawberry_cord_testing.straw_player import PASSWORD, FakePlayer
 
@@ -29,21 +29,21 @@ async def player():
 async def link(player):
     async with aiohttp.ClientSession() as http:
         client = PlayerClient(
-            http, player.base_url, SecretStr(PASSWORD), "42", backoff=(0.01,)
+            http, player.base_url, SecretStr(PASSWORD), backoff=(0.01,)
         )
-        await client.connect()
+        await client.connect("42")
         yield client
         await client.close()
 
 
 @pytest.fixture
 async def playing(link):
-    opened: list[RemotePlayback] = []
+    opened: list[Playback] = []
 
-    async def play(source, **options) -> RemotePlayback:
+    async def play(source, **options) -> Playback:
         options.setdefault("video", True)
         options.setdefault("repeat", False)
-        playback = RemotePlayback(link, GUILD, source, codec="H264", **options)
+        playback = Playback(link, GUILD, source, codec="H264", **options)
         await playback.open(PlayerPatch(voice=VOICE))
         opened.append(playback)
         return playback

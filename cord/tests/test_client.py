@@ -8,6 +8,7 @@ from pydantic import SecretStr
 
 from strawberry_cord.client import PlayerClient, PlayerError
 from strawberry_cord.models import PlayerPatch, PlayerUpdate, Ready, TrackEndEvent
+from strawberry_cord.tracks import media
 from strawberry_cord_testing.straw_player import PASSWORD, FakePlayer
 
 
@@ -25,13 +26,13 @@ async def http():
 
 def client_for(player, http, password=PASSWORD, **options) -> PlayerClient:
     return PlayerClient(
-        http, player.base_url, SecretStr(password), "42", backoff=(0.01,), **options
+        http, player.base_url, SecretStr(password), backoff=(0.01,), **options
     )
 
 
 async def test_connect_reads_ready_and_asks_to_be_resumable(player, http):
     link = client_for(player, http, resume_timeout=30)
-    ready = await link.connect()
+    ready = await link.connect("42")
     try:
         assert ready == Ready(
             op="ready", resumed=False, session_id="session-1", version="1"
@@ -50,13 +51,13 @@ async def test_connect_reads_ready_and_asks_to_be_resumable(player, http):
 async def test_a_wrong_password_is_refused(player, http):
     link = client_for(player, http, password="wrong")
     with pytest.raises(PlayerError) as refused:
-        await link.connect()
+        await link.connect("42")
     assert refused.value.status == 401
 
 
 async def test_messages_reach_only_their_guilds_subscribers(player, http):
     link = client_for(player, http)
-    await link.connect()
+    await link.connect("42")
     mine: list[object] = []
     theirs: list[object] = []
     link.subscribe("1", mine.append)
@@ -81,7 +82,7 @@ async def test_a_dropped_socket_resumes_the_session_and_replays_what_it_missed(
     player, http
 ):
     link = client_for(player, http)
-    await link.connect()
+    await link.connect("42")
     seen: list[object] = []
     readies: list[Ready] = []
     link.subscribe("1", seen.append)
@@ -100,7 +101,7 @@ async def test_a_dropped_socket_resumes_the_session_and_replays_what_it_missed(
 
 async def test_a_session_the_player_forgot_comes_back_new(player, http):
     link = client_for(player, http)
-    await link.connect()
+    await link.connect("42")
     readies: list[Ready] = []
     link.on_ready(readies.append)
     try:
@@ -114,7 +115,7 @@ async def test_a_session_the_player_forgot_comes_back_new(player, http):
 
 async def test_rest_calls_reach_the_session_and_guild(player, http):
     link = client_for(player, http)
-    await link.connect()
+    await link.connect("42")
     try:
         assert (await link.info()).version == "1"
         assert (await link.fetch_stats()).uptime_ms == 5
@@ -143,7 +144,7 @@ async def test_rest_calls_reach_the_session_and_guild(player, http):
 
 async def test_a_refusal_carries_the_players_message(player, http):
     link = client_for(player, http)
-    await link.connect()
+    await link.connect("42")
     player.refuse_tracks = True
     try:
         from strawberry_cord.models import TrackRequest
@@ -162,8 +163,68 @@ async def test_rest_waits_for_a_session(player, http):
     pending = asyncio.ensure_future(link.players())
     await asyncio.sleep(0.05)
     assert not pending.done()
-    await link.connect()
+    await link.connect("42")
     try:
         assert await pending == ()
+    finally:
+        await link.close()
+
+
+async def test_media_is_described_without_a_session(player, http):
+    player.media = {
+        "duration": 12.5,
+        "video": {
+            "codec": "h264",
+            "width": 1920,
+            "height": 1080,
+            "fps": 59.94,
+            "bitrate": None,
+            "pixelFormat": "yuv420p",
+            "bFrames": True,
+        },
+        "audio": None,
+        "subtitles": [{"index": 2, "codec": "ass", "language": "jpn", "text": True}],
+    }
+    found = await client_for(player, http).probe(
+        media("https://a.example/v.mp4?sig=1", headers=(("Referer", "r"),))
+    )
+    assert not player.sockets
+    assert player.calls[-1].body == {
+        "url": "https://a.example/v.mp4?sig=1",
+        "headers": [["Referer", "r"]],
+    }
+    assert found.duration == 12.5 and found.audio is None
+    assert found.video is not None and found.video.pixel_format == "yuv420p"
+    assert found.video.b_frames and found.video.fps == 59.94
+    assert [(s.index, s.language, s.text) for s in found.subtitles] == [
+        (2, "jpn", True)
+    ]
+
+
+async def test_what_cannot_be_read_is_an_error_and_no_picture_is_not(player, http):
+    link = client_for(player, http)
+    player.media = None
+    with pytest.raises(PlayerError) as refused:
+        await link.probe(media("/films/broken.mkv"))
+    assert refused.value.status == 422
+    assert await link.still(media("/music/song.flac"), 3.0) is None
+    assert player.calls[-1].body == {
+        "url": "/music/song.flac",
+        "headers": [],
+        "at": 3.0,
+        "maxWidth": 640,
+    }
+    player.still = b"\xff\xd8"
+    assert await link.still(media("/films/a.mkv"), 3.0, width=320) == b"\xff\xd8"
+
+
+async def test_another_user_s_session_is_not_resumed(player, http):
+    link = client_for(player, http)
+    await link.connect("42")
+    await link.close()
+    await link.connect("43")
+    try:
+        assert player.sockets[1]["User-Id"] == "43"
+        assert "Session-Id" not in player.sockets[1]
     finally:
         await link.close()

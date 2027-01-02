@@ -6,8 +6,10 @@ Skipped unless the binary is built (``cargo build -p straw-player``) or ``STRAW_
 import asyncio
 import itertools
 import os
+import signal
 import socket
 import subprocess
+import sys
 import time
 import wave
 from collections.abc import AsyncIterator, Iterator
@@ -31,6 +33,7 @@ from strawberry_cord.models import (
     VoiceServerInfo,
 )
 from strawberry_cord_testing.binary import BINARY, NEEDS_PLAYER
+from strawberry_cord_testing.media import make_clip
 
 PASSWORD = "binary-test-password"
 GUILD = "1001"
@@ -71,8 +74,8 @@ def served() -> Iterator[str]:
 @pytest.fixture
 async def link(served: str) -> AsyncIterator[PlayerClient]:
     async with aiohttp.ClientSession() as http:
-        client = PlayerClient(http, served, SecretStr(PASSWORD), "42", backoff=(0.05,))
-        _ = await client.connect()
+        client = PlayerClient(http, served, SecretStr(PASSWORD), backoff=(0.05,))
+        _ = await client.connect("42")
         try:
             yield client
         finally:
@@ -182,7 +185,7 @@ async def test_a_stream_without_voice_is_refused(link: PlayerClient):
 
 async def test_the_app_s_launcher_starts_and_stops_the_binary():
     link = Cord(BINARY)
-    await link.start("42")
+    await link.connect("42")
     try:
         info = await link.client.info()
         assert info.version == "1"
@@ -190,3 +193,47 @@ async def test_the_app_s_launcher_starts_and_stops_the_binary():
         assert link.process.info is not None
     finally:
         await link.close()
+
+
+async def test_a_file_is_described_and_pictured_before_anyone_logs_in(tmp_path: Path):
+    clip = make_clip(tmp_path / "clip.mp4")
+    async with Cord(BINARY) as cord:
+        await cord.start()
+        found = await cord.probe(str(clip))
+        assert found.video is not None and found.video.codec == "h264"
+        assert found.duration is not None and found.duration > 0
+        picture = await cord.still(str(clip), 0.5, width=160)
+        assert picture is not None and picture.startswith(b"\xff\xd8")
+        with pytest.raises(PlayerError) as refused:
+            _ = await cord.probe(str(tmp_path / "secret-name.mkv"))
+        assert refused.value.status == 422
+        assert "secret-name" not in str(refused.value)
+
+
+async def test_the_player_ends_when_its_owner_dies_without_stopping_it():
+    """A killed owner runs no clean-up: the player must notice by itself."""
+    script = (
+        "import asyncio, sys\n"
+        "from pathlib import Path\n"
+        "from strawberry_cord.process import PlayerProcess\n"
+        "async def main():\n"
+        "    process = PlayerProcess(Path(sys.argv[1]))\n"
+        "    await process.start()\n"
+        "    print(process._process.pid, flush=True)\n"
+        "    await asyncio.sleep(60)\n"
+        "asyncio.run(main())\n"
+    )
+    owner = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", script, str(BINARY), stdout=asyncio.subprocess.PIPE
+    )
+    assert owner.stdout is not None
+    player = int(await asyncio.wait_for(owner.stdout.readline(), 20))
+    assert Path(f"/proc/{player}").exists()
+    owner.kill()
+    _ = await owner.wait()
+    for _ in range(100):
+        if not Path(f"/proc/{player}").exists():
+            return
+        await asyncio.sleep(0.05)
+    os.kill(player, signal.SIGKILL)
+    raise AssertionError("the player outlived the process that started it")

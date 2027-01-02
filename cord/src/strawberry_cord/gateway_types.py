@@ -48,19 +48,65 @@ class HelloData(TypedDict):
     heartbeat_interval: float
 
 
-class ChannelData(TypedDict, total=False):
+class UserData(TypedDict, total=False):
     id: str
+    username: str
+    global_name: str | None
+    avatar: Annotated[str | None, "the avatar's hash, not an address"]
+
+
+class ChannelData(TypedDict, total=False):
+    """A channel of a guild. Some payloads strip `type`."""
+
+    id: str
+    name: str
+    type: int
+
+
+class GuildProperties(TypedDict, total=False):
+    name: str
+    icon: str | None
+
+
+class VoiceStateData(TypedDict, total=False):
+    user_id: str
+    channel_id: Annotated[str | None, "null once the user has left"]
 
 
 class GuildData(TypedDict, total=False):
+    """A guild as READY lists it. The name and icon have lived at the top
+    level and under `properties`, depending on the payload."""
+
     id: str
+    name: str
+    icon: str | None
+    properties: GuildProperties | None
     channels: list[ChannelData]
+    voice_states: list[VoiceStateData]
+
+
+class PrivateChannelData(TypedDict, total=False):
+    """A direct message or group chat. The people in it are either inline
+    (`recipients`) or only their ids (`recipient_ids`), described in `users`."""
+
+    id: str
+    type: int
+    name: str | None
+    icon: str | None
+    last_message_id: str | None
+    recipients: list[UserData]
+    recipient_ids: list[str]
 
 
 class ReadyData(TypedDict):
     session_id: NotRequired[str]
     resume_gateway_url: NotRequired[str]
-    private_channels: NotRequired[list[ChannelData]]
+    user: Annotated[NotRequired[UserData], "the account itself"]
+    private_channels: NotRequired[list[PrivateChannelData]]
+    users: Annotated[
+        NotRequired[list[UserData]],
+        "the people those channels name, when READY lists channels by recipient id",
+    ]
     guilds: NotRequired[list[GuildData]]
 
 

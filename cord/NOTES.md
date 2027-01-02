@@ -3,7 +3,7 @@
 `Cord` starts one player process and keeps a resumable session with it; `Discord` is
 one logged-in user's gateway. `Cord.join` joins a channel through the gateway and
 returns a `VoiceSession`, whose `open_*` blocks hand Discord's voice and stream servers
-to the player and yield a `RemotePlayback`. `.importlinter` keeps the two halves apart: only
+to the player and yield a `Playback`. `.importlinter` keeps the two halves apart: only
 `facade` and `cli` know both.
 
 ## How a playback behaves

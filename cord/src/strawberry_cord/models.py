@@ -87,6 +87,56 @@ class Stats(Wire):
     streams: tuple[StreamStats, ...] = ()
 
 
+class ProbeRequest(Wire):
+    url: Annotated[str, Field(repr=False)]
+    headers: Annotated[tuple[Header, ...], Field(repr=False)] = ()
+
+
+class StillRequest(ProbeRequest):
+    at: float
+    max_width: int
+
+
+class VideoInfo(Wire):
+    """The picture of a source; codec and pixel format as FFmpeg names them."""
+
+    codec: str
+    width: int
+    height: int
+    fps: float | None = None
+    bitrate: int | None = None
+    pixel_format: str = ""
+    b_frames: bool = False
+
+
+class AudioInfo(Wire):
+    codec: str
+    sample_rate: int
+    channels: int
+    bitrate: int | None = None
+
+
+class SubtitleInfo(Wire):
+    """A subtitle stream inside a source; `text` is False for drawn pictures."""
+
+    index: int
+    codec: str
+    language: str | None = None
+    title: str | None = None
+    default: bool = False
+    forced: bool = False
+    text: bool = True
+
+
+class MediaInfo(Wire):
+    """What the player found in a source."""
+
+    duration: float | None = None
+    video: VideoInfo | None = None
+    audio: AudioInfo | None = None
+    subtitles: tuple[SubtitleInfo, ...] = ()
+
+
 class Ready(Wire):
     op: Literal["ready"]
     resumed: bool

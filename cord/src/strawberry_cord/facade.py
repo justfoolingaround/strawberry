@@ -12,7 +12,7 @@ import aiohttp
 from pydantic import SecretStr
 
 from strawberry_cord.client import PlayerClient, PlayerError
-from strawberry_cord.constants import CAMERA_KEY
+from strawberry_cord.constants import CAMERA_KEY, STILL_WIDTH
 from strawberry_cord.discord import Discord
 from strawberry_cord.gateway import GatewayClosed
 from strawberry_cord.gateway_types import (
@@ -27,14 +27,15 @@ from strawberry_cord.gateway_types import (
 from strawberry_cord.logs import get_logger
 from strawberry_cord.models import (
     CodecName,
+    MediaInfo,
     PlanPatch,
     PlayerPatch,
     StreamServerInfo,
     VoiceServerInfo,
 )
-from strawberry_cord.playback import RemotePlayback
+from strawberry_cord.playback import Playback
 from strawberry_cord.process import PlayerProcess
-from strawberry_cord.tracks import Playable, codec_name, media
+from strawberry_cord.tracks import Media, Playable, codec_name, media
 
 logger = get_logger("cord.facade")
 
@@ -89,9 +90,9 @@ class VoiceSession:
         codec: str = "auto",
         repeat: bool = True,
         paused: bool = False,
-    ) -> AsyncGenerator[RemotePlayback]:
+    ) -> AsyncGenerator[Playback]:
         """Send the source's audio to the channel while the block runs."""
-        playback = RemotePlayback(
+        playback = Playback(
             self.link,
             self.player_id,
             _playable(source),
@@ -116,7 +117,7 @@ class VoiceSession:
         audio: bool | None = None,
         plan: PlanPatch | None = None,
         paused: bool = False,
-    ) -> AsyncGenerator[RemotePlayback]:
+    ) -> AsyncGenerator[Playback]:
         """Publish the source as video in the channel, as if a camera were on."""
         gateway = self.discord.gateway
         stream = StreamServerInfo(
@@ -129,7 +130,7 @@ class VoiceSession:
             mode="camera",
         )
         connect = _connect(voice_info(self.voice), stream, plan)
-        playback = RemotePlayback(
+        playback = Playback(
             self.link,
             self.player_id,
             _playable(source),
@@ -159,7 +160,7 @@ class VoiceSession:
         audio: bool | None = None,
         plan: PlanPatch | None = None,
         paused: bool = False,
-    ) -> AsyncGenerator[RemotePlayback]:
+    ) -> AsyncGenerator[Playback]:
         """Stream the source as a Go Live stream while the block runs."""
         name = codec_name(codec)
         gateway = self.discord.gateway
@@ -167,7 +168,7 @@ class VoiceSession:
         try:
             target: StreamTarget = (server, name, video_extension, rtx)
             connect = _connect(voice_info(self.voice), _stream_info(*target), plan)
-            playback = RemotePlayback(
+            playback = Playback(
                 self.link,
                 self.player_id,
                 _playable(source),
@@ -195,7 +196,7 @@ class VoiceSession:
     @contextlib.asynccontextmanager
     async def _playing(
         self,
-        playback: RemotePlayback,
+        playback: Playback,
         connect: PlayerPatch,
         paused: bool,
         *,
@@ -304,12 +305,15 @@ class Cord:
         binary: Path | None = None,
         *,
         port: int | None = None,
+        survey: Path | None = None,
         base_url: str | None = None,
         password: SecretStr | None = None,
     ) -> None:
-        """Start `binary` (see `PlayerProcess`), or use the node at `base_url`."""
+        """Start `binary` (see `PlayerProcess`) with the device `survey` to follow,
+        or use the node at `base_url`."""
         self._binary = binary
         self._port = port
+        self._survey = survey
         self._base_url = base_url
         self._password = password
         self.process: PlayerProcess | None = None
@@ -319,23 +323,48 @@ class Cord:
     @property
     def client(self) -> PlayerClient:
         if self._client is None:
-            raise RuntimeError("start the link first")
+            raise RuntimeError("start Cord first")
         return self._client
 
-    async def start(self, user_id: str) -> None:
-        """Start (or reach) the player and open a session as `user_id`."""
+    async def start(self) -> None:
+        """Start (or reach) the player; it can then `probe` and take a `still`."""
+        if self._client is not None:
+            return
         base_url, password = self._base_url, self._password
         try:
             if base_url is None or password is None:
-                self.process = PlayerProcess(self._binary, port=self._port)
+                self.process = PlayerProcess(
+                    self._binary, port=self._port, survey=self._survey
+                )
                 _ = await self.process.start()
                 base_url, password = self.process.base_url, self.process.password
             self._http = aiohttp.ClientSession()
-            self._client = PlayerClient(self._http, base_url, password, user_id)
-            _ = await self._client.connect()
+            self._client = PlayerClient(self._http, base_url, password)
+            _ = await self._client.info()
         except BaseException:
             await self.close()
             raise
+
+    async def connect(self, user_id: str) -> None:
+        """Open a session with the player as Discord user `user_id` (once; another
+        user's session is closed first)."""
+        await self.start()
+        client = self.client
+        if client.user_id == user_id and client.session_id is not None:
+            return
+        await self.client.close()
+        _ = await self.client.connect(user_id)
+
+    async def probe(self, item: Media | str) -> MediaInfo:
+        """What is in a file or behind an address, as the player reads it."""
+        return await self.client.probe(media(item) if isinstance(item, str) else item)
+
+    async def still(
+        self, item: Media | str, at: float = 0.0, *, width: int = STILL_WIDTH
+    ) -> bytes | None:
+        """A JPEG of a file or address at `at` seconds; None if it has no picture."""
+        source = media(item) if isinstance(item, str) else item
+        return await self.client.still(source, at, width=width)
 
     async def close(self) -> None:
         client, self._client = self._client, None
@@ -368,5 +397,6 @@ class Cord:
         region: str | None = None,
     ) -> VoiceSession:
         """Join a voice channel through the gateway; the player sends its media."""
+        await self.connect(discord.user_id)
         joined = await discord.join(channel_id, guild_id, region=region)
         return VoiceSession(discord, joined.voice, joined.region, self.client)
