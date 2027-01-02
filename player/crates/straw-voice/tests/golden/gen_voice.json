@@ -1,0 +1,282 @@
+{
+  "voice": {
+    "op": 0,
+    "d": {
+      "server_id": "3",
+      "user_id": "1",
+      "session_id": "dummy",
+      "token": "dummy",
+      "max_dave_protocol_version": 1,
+      "video": true,
+      "streams": [
+        {
+          "type": "video",
+          "rid": "100",
+          "quality": 100
+        }
+      ]
+    }
+  },
+  "identify": {
+    "op": 0,
+    "d": {
+      "server_id": "4",
+      "user_id": "1",
+      "session_id": "dummy",
+      "token": "dummy",
+      "max_dave_protocol_version": 1,
+      "video": true,
+      "streams": [
+        {
+          "type": "screen",
+          "rid": "100",
+          "quality": 100
+        }
+      ]
+    }
+  },
+  "resume": {
+    "op": 7,
+    "d": {
+      "server_id": "4",
+      "session_id": "dummy",
+      "token": "dummy",
+      "seq_ack": 7
+    }
+  },
+  "heartbeat": {
+    "op": 3,
+    "d": {
+      "t": 1000,
+      "seq_ack": 7
+    }
+  },
+  "speaking": {
+    "op": 5,
+    "d": {
+      "speaking": 2,
+      "delay": 0,
+      "ssrc": 10
+    }
+  },
+  "video": {
+    "op": 12,
+    "d": {
+      "audio_ssrc": 10,
+      "video_ssrc": 11,
+      "rtx_ssrc": 12,
+      "streams": [
+        {
+          "type": "video",
+          "rid": "100",
+          "ssrc": 11,
+          "active": true,
+          "quality": 100,
+          "rtx_ssrc": 12,
+          "max_bitrate": 10000000,
+          "max_framerate": 30,
+          "max_resolution": {
+            "type": "fixed",
+            "width": 1280,
+            "height": 720
+          }
+        }
+      ]
+    }
+  },
+  "silent": {
+    "op": 5,
+    "d": {
+      "speaking": 0,
+      "delay": 0,
+      "ssrc": 10
+    }
+  },
+  "withdraw": {
+    "op": 12,
+    "d": {
+      "audio_ssrc": 10,
+      "video_ssrc": 0,
+      "rtx_ssrc": 0,
+      "streams": []
+    }
+  },
+  "select": {
+    "op": 1,
+    "d": {
+      "protocol": "udp",
+      "codecs": [
+        {
+          "name": "opus",
+          "type": "audio",
+          "priority": 1000,
+          "clockRate": 48000,
+          "payload_type": 120
+        },
+        {
+          "name": "H264",
+          "type": "video",
+          "priority": 3000,
+          "clockRate": 90000,
+          "payload_type": 105,
+          "rtx_payload_type": 106,
+          "encode": true,
+          "decode": true
+        },
+        {
+          "name": "H265",
+          "type": "video",
+          "priority": 2000,
+          "clockRate": 90000,
+          "payload_type": 103,
+          "rtx_payload_type": 104,
+          "encode": true,
+          "decode": true
+        },
+        {
+          "name": "VP8",
+          "type": "video",
+          "priority": 4000,
+          "clockRate": 90000,
+          "payload_type": 107,
+          "rtx_payload_type": 108,
+          "encode": true,
+          "decode": true
+        },
+        {
+          "name": "VP9",
+          "type": "video",
+          "priority": 5000,
+          "clockRate": 90000,
+          "payload_type": 109,
+          "rtx_payload_type": 110,
+          "encode": true,
+          "decode": true
+        },
+        {
+          "name": "AV1",
+          "type": "video",
+          "priority": 1000,
+          "clockRate": 90000,
+          "payload_type": 101,
+          "rtx_payload_type": 102,
+          "encode": true,
+          "decode": true
+        }
+      ],
+      "data": {
+        "address": "127.0.0.1",
+        "port": 1234,
+        "mode": "aead_aes256_gcm_rtpsize"
+      },
+      "rtc_connection_id": "dummy",
+      "experiments": [
+        "test"
+      ]
+    }
+  },
+  "discovery": [
+    0,
+    1,
+    0,
+    70,
+    0,
+    0,
+    0,
+    10,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "23": {
+    "op": 23,
+    "d": {
+      "transition_id": 7
+    }
+  },
+  "31": {
+    "op": 31,
+    "d": {
+      "transition_id": 7
+    }
+  },
+  "26": [
+    26,
+    100,
+    117,
+    109,
+    109,
+    121
+  ],
+  "28": [
+    28,
+    100,
+    117,
+    109,
+    109,
+    121
+  ]
+}
