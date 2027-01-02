@@ -1,0 +1,65 @@
+[
+ {
+  "data": {
+   "currentUser": null,
+   "user": {
+    "id": "7001",
+    "description": "Gardening, slowly.",
+    "displayName": "Fern",
+    "primaryColorHex": "3AA655",
+    "profileImageURL": "https://static.example/fern.png",
+    "followers": {
+     "totalCount": 12345,
+     "__typename": "FollowerConnection"
+    },
+    "roles": {
+     "isPartner": true,
+     "isAffiliate": false,
+     "isStaff": null,
+     "isParticipatingDJ": false
+    },
+    "channel": {
+     "id": "7001",
+     "socialMedias": [
+      {
+       "id": "1",
+       "name": "youtube",
+       "title": "Fern on YouTube",
+       "url": "https://youtube.example/fern"
+      },
+      {
+       "id": "2",
+       "name": "twitter",
+       "title": "",
+       "url": "https://x.example/fern"
+      },
+      {
+       "id": "3",
+       "name": "broken",
+       "title": "No link",
+       "url": ""
+      },
+      {
+       "id": "4",
+       "name": null,
+       "title": null,
+       "url": "https://x.example/anon"
+      }
+     ],
+     "schedule": null
+    },
+    "lastBroadcast": {
+     "id": "9",
+     "game": {
+      "id": "5",
+      "displayName": "Fern Forest"
+     }
+    },
+    "primaryTeam": {
+     "name": "leafy",
+     "displayName": "Leafy Folk"
+    }
+   }
+  }
+ }
+]

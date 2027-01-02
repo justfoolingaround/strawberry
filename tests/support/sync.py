@@ -8,6 +8,8 @@ import av
 import numpy as np
 from strawberry_link.tracks import Media
 
+from strawberry.core.media.source.resolved import Located, ResolvedSource
+
 from .fake_discord import ReceivedFrame
 
 LIP_SYNC_SECONDS = 0.08
@@ -69,3 +71,10 @@ def gaps(pictures: list[float], sounds: list[float], marks: int) -> list[float]:
 def apart(video: Path, audio: Path, *, start: float = 0.0) -> Media:
     """Media whose picture and sound are separate files, as a lookup gives."""
     return Media(url=str(video), audio_url=str(audio), title="sync", start=start)
+
+
+def resolved_apart(video: Path, audio: Path) -> ResolvedSource:
+    """The same, as the app's own source."""
+    return ResolvedSource(
+        "sync", lambda _url, _height: Located(video=str(video), audio=str(audio))
+    )

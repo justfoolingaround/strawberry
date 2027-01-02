@@ -1,0 +1,29 @@
+[
+ {
+  "data": {
+   "user": {
+    "id": "7001",
+    "channel": {
+     "schedule": {
+      "segments": [
+       {
+        "id": "s1",
+        "title": "Garden tour",
+        "startAt": "2026-12-21T18:00:00Z",
+        "endAt": "2026-12-21T20:00:00Z",
+        "isCancelled": false
+       },
+       {
+        "id": "s2",
+        "title": "Pruning",
+        "startAt": "2026-12-22T18:00:00Z",
+        "endAt": null,
+        "isCancelled": true
+       }
+      ]
+     }
+    }
+   }
+  }
+ }
+]

@@ -12,6 +12,9 @@ API_PREFIX: Final = "/v1"
 BINARY_NAME: Final = "straw-player"
 BINARY_ENV: Final = "STRAW_PLAYER"
 TOKEN_ENV: Final = "STRAW_DISCORD_TOKEN"
+TOKEN_ENVS: Final = (TOKEN_ENV, "STRAWBERRY_TOKEN")
+"""Where a user's token may be (the web UI has its own): kept from the player."""
+SURVEY_ENV: Final = "STRAW_SURVEY"
 PASSWORD_ENV: Final = "STRAW_PASSWORD"
 PASSWORD_BYTES: Final = 32
 

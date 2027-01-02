@@ -1,0 +1,4 @@
+[{"data":{"user":{"clips":{"pageInfo":{"hasNextPage":false},"edges":[
+  {"cursor":null,"node":{"slug":"Green-1","url":"https://www.twitch.tv/fern/clip/Green-1","title":"Green","durationSeconds":12.5}},
+  {"cursor":null,"node":{"slug":"Leaf","url":"https://clips.twitch.tv/Leaf","title":"Leaf","durationSeconds":17}}
+]}}}}]

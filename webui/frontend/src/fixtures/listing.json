@@ -1,0 +1,11 @@
+{
+  "multiple": true,
+  "title": "Studio sessions",
+  "entries": [
+    { "url": "https://example.org/intro", "title": "Intro", "duration": 60 },
+    { "url": "https://example.org/live", "title": "Live session", "duration": 3890.5 },
+    { "url": "https://example.org/extra", "title": null, "duration": null },
+    { "url": "https://example.org/outro", "title": "Outro", "duration": 24 }
+  ],
+  "truncated": true
+}

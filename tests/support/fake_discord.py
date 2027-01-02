@@ -635,7 +635,45 @@ class FakeDiscord:
             list[dict],
             "stream requests to leave unanswered (Discord loses some, especially one made straight after deleting the same stream)",
         ] = []
-        self.private_channels: list[dict] = [{"id": "900000000000000001", "type": 1}]
+        self.private_channels: Annotated[
+            list[dict],
+            "direct messages and group chats, in both shapes READY has had: the people inline, or only their ids with the people listed apart",
+        ] = [
+            {
+                "id": "900000000000000001",
+                "type": 1,
+                "last_message_id": "900000000000000500",
+                "recipients": [
+                    {"id": "7001", "username": "alice", "global_name": "Alice"}
+                ],
+            },
+            {
+                "id": "900000000000000002",
+                "type": 3,
+                "name": None,
+                "last_message_id": "900000000000009000",
+                "recipient_ids": ["7002", "7003"],
+            },
+            {
+                "id": "900000000000000003",
+                "type": 3,
+                "name": "Movie night",
+                "last_message_id": "900000000000000100",
+                "recipient_ids": ["7002"],
+            },
+            {"id": "900000000000000004", "type": 0},
+        ]
+        self.private_users: list[dict] = [
+            {"id": "7002", "username": "bob", "global_name": None},
+            {"id": "7003", "username": "carol", "global_name": "Carol"},
+        ]
+        self.voice_states: Annotated[
+            list[dict] | None,
+            "who is in the voice channels, as READY's `voice_states` tells it: a list of {'channel_id', 'user_id'}. None leaves the key out (a payload that says nothing about it), [] says the channels are empty.",
+        ] = None
+        self.guild_icon: Annotated[
+            str | None, "the hash READY gives the server's icon (none by default)"
+        ] = None
         self.ignore_stream_creates: int = 0
         self.stream_delete_delay: Annotated[
             float, "hold the confirmation of a deletion back this long"
@@ -797,10 +835,17 @@ class FakeDiscord:
                     {
                         "id": self.guild_id,
                         "name": "Fake Guild",
+                        "icon": self.guild_icon,
                         "channels": [{"id": self.channel_id, "type": 2}],
+                        **(
+                            {"voice_states": self.voice_states}
+                            if self.voice_states is not None
+                            else {}
+                        ),
                     }
                 ],
                 "private_channels": self.private_channels,
+                "users": self.private_users,
                 "resume_gateway_url": self.gateway_url,
             },
         )

@@ -1,9 +1,48 @@
 [importlinter]
 root_packages =
+    strawberry
+    strawberry.ext
+    strawberry_webui
     strawberry_link
 include_external_packages = False
 
-[importlinter:contract:layers]
+[importlinter:contract:direction]
+name = ui -> app -> ext -> core -> common
+type = layers
+layers =
+    strawberry_webui
+    strawberry.app
+    strawberry.ext.api : strawberry.ext.registry : strawberry.ext.youtube : strawberry.ext.twitch : strawberry.ext.yt_dlp : strawberry.ext.web : strawberry.ext.webtorrent : strawberry_link
+    strawberry.core
+    strawberry.common
+
+[importlinter:contract:common-is-bottom]
+name = common imports nothing of the project
+type = forbidden
+source_modules =
+    strawberry.common
+forbidden_modules =
+    strawberry.core
+    strawberry.ext.api
+    strawberry.ext.registry
+    strawberry.app
+    strawberry_webui
+    strawberry_link
+
+[importlinter:contract:ui-talks-to-app]
+name = the user interfaces reach core and extensions only through app
+type = forbidden
+source_modules =
+    strawberry_webui
+forbidden_modules =
+    strawberry.core
+    strawberry.ext.api
+    strawberry.ext.registry
+    strawberry.common
+    strawberry_link
+allow_indirect_imports = True
+
+[importlinter:contract:link-layers]
 name = cli -> facade -> the Discord and player halves -> shared values
 type = layers
 layers =

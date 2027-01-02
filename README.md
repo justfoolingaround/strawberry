@@ -3,10 +3,11 @@
 
 <h3 align="center">You will most likely get banned for using this with your user token.</h3>
 
-Two parts, split as Lavalink splits them:
+A media node and its client, split as Lavalink splits them, and a web UI on top:
 
 - **Straw Player** ([`player/`](player/README.md)) is a Rust binary. It holds the Discord voice and Go Live connections and the whole media pipeline: reading files and links, decoding, scaling, encoding (H264, H265, VP8, VP9, AV1; in software or on a Raspberry Pi 4, NVENC or Quick Sync), RTP and DAVE.
 - **Straw Link** (`link/`) is its Python client, with a command line. It talks to Discord's main gateway (log in, join a channel, start and stop a Go Live), starts the player and tells it what to play. No media passes through Python.
+- **The web UI** ([`webui/`](webui/README.md)) is a remote for a phone or a PC: a queue, search, seeking, quality, YouTube and Twitch links. It plays through Straw Player; its app is in `src/`.
 
 They speak a small REST + WebSocket protocol on loopback, described in [`player/README.md`](player/README.md#protocol-v1), so another client can drive the player too.
 
@@ -46,6 +47,15 @@ $STRAW_PLAYER diag survey --out device.json
 export STRAW_SURVEY=$PWD/device.json
 ```
 
+## The web UI
+
+```sh
+cp strawberry.example.yaml strawberry.yaml      # the token, the media folder, the port
+uv run strawberry-webui                         # http://127.0.0.1:8080
+```
+
+It finds the player as `straw-link` does (`STRAW_PLAYER`, or `wire.straw_player`), and hands it the survey made under Settings > Hardware. Straw Player cannot draw subtitles yet, so the web UI offers them only with the older engine in Python (`wire.engine: python`). More in [`webui/README.md`](webui/README.md).
+
 ## As a library
 
 ```python
@@ -71,7 +81,7 @@ async def main(token: str, channel_id: str) -> None:
 ## Tests
 
 ```sh
-uv run pytest                                            # Straw Link, and both parts end to end
+uv run pytest                                            # Straw Link, the web UI, and all of it end to end
 (cd player && cargo test --workspace)
 ```
 

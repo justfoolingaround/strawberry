@@ -84,6 +84,73 @@ def make_clip(
     return path
 
 
+def remux_to_mkv(clip: Path, path: Path) -> Path:
+    """The same packets in a Matroska file, which says its length only in the
+    header: its streams carry no duration of their own."""
+    with (
+        av.open(str(clip)) as source,
+        av.open(str(path), "w", format="matroska") as out,
+    ):
+        wanted = [s for s in source.streams if s.type in ("video", "audio")]
+        mapped = {s.index: out.add_stream_from_template(s) for s in wanted}
+        for packet in source.demux(*wanted):
+            if packet.dts is not None:
+                packet.stream = mapped[packet.stream.index]
+                out.mux(packet)
+    return path
+
+
+def remux_to_ts(clip: Path, path: Path) -> Path:
+    """The same packets as an MPEG-TS broadcast: picture and sound interleaved
+    by time, as a live stream carries them (a TS is read in the order written)."""
+    with (
+        av.open(str(clip)) as source,
+        av.open(str(path), "w", format="mpegts") as out,
+    ):
+        wanted = [s for s in source.streams if s.type in ("video", "audio")]
+        mapped = {s.index: out.add_stream_from_template(s) for s in wanted}
+        for packet in source.demux(*wanted):
+            if packet.dts is not None:
+                packet.stream = mapped[packet.stream.index]
+                out.mux(packet)
+    return path
+
+
+def fragment(clip: Path, path: Path) -> tuple[bytes, list[bytes]]:
+    """The clip as fragmented MP4, one fragment per keyframe: its init section
+    (`ftyp` and `moov`) and the fragments (each `moof` with its `mdat`)."""
+    with (
+        av.open(str(clip)) as source,
+        av.open(
+            str(path),
+            "w",
+            format="mp4",
+            options={"movflags": "frag_keyframe+empty_moov+default_base_moof"},
+        ) as out,
+    ):
+        wanted = [s for s in source.streams if s.type in ("video", "audio")]
+        mapped = {s.index: out.add_stream_from_template(s) for s in wanted}
+        for packet in source.demux(*wanted):
+            if packet.dts is not None:
+                packet.stream = mapped[packet.stream.index]
+                out.mux(packet)
+    data = path.read_bytes()
+    init = b""
+    fragments: list[bytes] = []
+    at = 0
+    while at < len(data):
+        size = int.from_bytes(data[at : at + 4], "big")
+        kind, box = data[at + 4 : at + 8], data[at : at + size]
+        if kind in (b"ftyp", b"moov"):
+            init += box
+        elif kind == b"moof":
+            fragments.append(box)
+        elif kind == b"mdat" and fragments:
+            fragments[-1] += box
+        at += size
+    return init, fragments
+
+
 SYNC_BEEP_SECONDS = 0.04
 """How long each beep of a sync clip lasts."""
 

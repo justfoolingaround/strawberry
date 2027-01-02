@@ -1,0 +1,3 @@
+def parse(
+    filename: str, options: dict[str, object] | None = None
+) -> dict[str, str | list[str]] | None: ...

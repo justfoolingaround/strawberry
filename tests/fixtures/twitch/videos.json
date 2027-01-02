@@ -1,0 +1,4 @@
+[{"data":{"user":{"videos":{"pageInfo":{"hasNextPage":false},"edges":[
+  {"cursor":"first","node":{"id":"101","title":"Day one","lengthSeconds":3600}},
+  {"cursor":"second","node":{"id":"102","title":"Day two","lengthSeconds":4000}}
+]}}}}]

@@ -28,7 +28,8 @@ from strawberry_link.constants import (
     RESTART_BACKOFF,
     STABLE_RUN_SECONDS,
     STOP_GRACE_SECONDS,
-    TOKEN_ENV,
+    SURVEY_ENV,
+    TOKEN_ENVS,
 )
 from strawberry_link.logs import get_logger
 from strawberry_link.models import Info
@@ -73,6 +74,7 @@ class PlayerProcess:
         binary: Path | None = None,
         *,
         port: int | None = None,
+        survey: Path | None = None,
         backoff: tuple[float, ...] = RESTART_BACKOFF,
         info_wait: float = INFO_WAIT_SECONDS,
     ) -> None:
@@ -81,6 +83,7 @@ class PlayerProcess:
         self.password: SecretStr = SecretStr(secrets.token_urlsafe(PASSWORD_BYTES))
         self.info: Info | None = None
         self.restarts: int = 0
+        self._survey = survey
         self._backoff = backoff
         self._info_wait = info_wait
         self._process: asyncio.subprocess.Process | None = None
@@ -133,7 +136,10 @@ class PlayerProcess:
     async def _launch(self) -> Info:
         environment = dict(os.environ)
         environment["NO_COLOR"] = "1"  # its lines go into our log
-        _ = environment.pop(TOKEN_ENV, None)  # the player never needs the user's token
+        for name in TOKEN_ENVS:  # the player never needs the user's token
+            _ = environment.pop(name, None)
+        if self._survey is not None and self._survey.is_file():
+            environment[SURVEY_ENV] = str(self._survey)
         environment[PASSWORD_ENV] = self.password.get_secret_value()
         logger.info("starting {} on port {}", self.binary.name, self.port)
         try:

@@ -1,0 +1,6 @@
+id = "stream-proxy"
+name = "Stream proxy"
+description = "Reads HLS streams in Python and serves them to the player locally: right headers, verified certificates, live streams followed at their edge, and segments a source cuts left out."
+kind = "dependency"
+entry = "strawberry.ext.streamproxy.extension:StreamProxyExtension"
+settings = "strawberry.ext.streamproxy.settings:ProxySettings"

@@ -1,0 +1,50 @@
+[
+  {
+    "source": "youtube",
+    "url": "https://www.youtube.com/watch?v=rFZHOHl-L8A",
+    "title": "lofi hip hop radio - beats to relax/study to",
+    "channel": "Lofi Girl",
+    "duration": null,
+    "live": true,
+    "playable": true,
+    "thumbnail": "https://i.ytimg.com/vi/rFZHOHl-L8A/hq720.jpg",
+    "detail": null,
+    "adult": false
+  },
+  {
+    "source": "youtube",
+    "url": "https://www.youtube.com/watch?v=keB27GK61cQ",
+    "title": "A video",
+    "channel": "Someone",
+    "duration": 215.0,
+    "live": false,
+    "playable": true,
+    "thumbnail": null,
+    "detail": null,
+    "adult": false
+  },
+  {
+    "source": "twitch",
+    "url": "https://www.twitch.tv/xqc",
+    "title": "xQc",
+    "channel": "A stream title",
+    "duration": null,
+    "live": true,
+    "playable": true,
+    "thumbnail": "https://static-cdn.jtvnw.net/jtv_user_pictures/x.jpeg",
+    "detail": "Just Chatting \u00b7 49,200 watching",
+    "adult": false
+  },
+  {
+    "source": "twitch",
+    "url": "https://www.twitch.tv/xqc_destiny",
+    "title": "XQC_Destiny",
+    "channel": null,
+    "duration": null,
+    "live": false,
+    "playable": false,
+    "thumbnail": null,
+    "detail": "Offline",
+    "adult": false
+  }
+]

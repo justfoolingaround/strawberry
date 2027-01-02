@@ -1,0 +1,16 @@
+{
+  "path": "",
+  "parent": null,
+  "entries": [
+    {
+      "name": "Movies",
+      "kind": "dir",
+      "size": null
+    },
+    {
+      "name": "Trailer.mp4",
+      "kind": "file",
+      "size": 438649
+    }
+  ]
+}
