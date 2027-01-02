@@ -78,6 +78,41 @@ fn sound_never_overtakes_a_first_picture_whose_start_has_already_left() {
 }
 
 #[test]
+fn a_hardware_encoder_s_big_key_frames_do_not_hold_up_what_follows() {
+    // A busy stretch as the Pi's encoder codes it at a 4 Mb/s target: a 160 kB key frame a
+    // second, 16 kB pictures between, 5 Mb/s in all.
+    let mut p = Pacer::default();
+    p.set_interval(straw_rtp::interval_for(4_000_000));
+    let (mut now, mut late) = (100.0_f64, Vec::new());
+    for index in 0..600_u32 {
+        let due = 100.0 + f64::from(index) / 30.0;
+        now = now.max(due);
+        let packets = if index % 30 == 0 { 160_000 / 1100 } else { 16_000 / 1100 };
+        for _ in 0..packets {
+            assert!(p.submit(due, Video, ()).is_none());
+        }
+        while let Some(delay) = p.delay(now) {
+            now += delay;
+            p.pop(now).unwrap();
+        }
+        late.push(now - due);
+    }
+    late.sort_by(f64::total_cmp);
+    assert!(late[570] < 0.1, "p95 {:.0} ms late", late[570] * 1000.0);
+    assert!(late[599] < 0.15, "at worst {:.0} ms late", late[599] * 1000.0);
+}
+
+#[test]
+fn a_burst_stays_within_what_a_home_connection_takes() {
+    let mut p = Pacer::default();
+    p.set_interval(straw_rtp::interval_for(4_000_000));
+    let times = dues(&mut p, 100.0, 60);
+    // A packet may leave up to half a millisecond early (the shortest sleep).
+    let bits = 59.0 * 1200.0 * 8.0 / (times[59] - times[0] + 0.0005);
+    assert!(bits <= 24.1e6, "a burst of {:.0} Mb/s", bits / 1e6);
+}
+
+#[test]
 fn strict_resync_threshold() {
     let mut p = Pacer::new(0.25, 0.5, 0.15);
     for (now, dropped) in [(100.0, 1), (100.75, 1), (200.0, 2), (300.0, 3)] {
@@ -149,8 +184,7 @@ fn sustained_4_and_10_mbps_keep_the_backlog_bounded() {
         sender.configure_rtx(106, 12, 1024).unwrap();
         let mut key = Transport::new(Mode::Aes, &[7; 32], 1);
         let mut pacer = Pacer::<usize>::default();
-        // The host paces for the plan's peak: 1.4 times its target (PEAK_BITRATE_FACTOR).
-        pacer.set_interval(interval_for(bitrate * 14 / 10));
+        pacer.set_interval(interval_for(bitrate));
         let average = usize::try_from(bitrate / 8 / 30).unwrap();
         let mut now = 100.0;
         let mut worst_before_key = 0;

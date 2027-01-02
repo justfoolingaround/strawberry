@@ -169,7 +169,7 @@ impl VoiceConnection {
     pub async fn set_speaking(&self, active: bool) -> Result<(), Error> {
         Self::submit(&self.input, Request::Speak(active)).await
     }
-    /// Pace video for this peak bitrate, bits per second (Python's `set_video_bitrate`).
+    /// Pace video for this target bitrate, bits per second; the pacer adds its own headroom.
     /// Takes effect before negotiation too; send it again when the plan changes.
     pub async fn set_video_bitrate(&self, bits: u64) -> Result<(), Error> {
         Self::submit(&self.input, Request::Bitrate(bits)).await

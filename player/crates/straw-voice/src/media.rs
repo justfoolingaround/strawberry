@@ -128,7 +128,7 @@ pub async fn transmit(mut input: mpsc::Receiver<Command<Datagram>>) {
                 Some(Command::ArmOrder) => pacer.arm_order(),
                 Some(Command::Bitrate(bits)) => {
                     pacer.set_interval(straw_rtp::interval_for(bits));
-                    info!(bits, interval_ms = pacer.interval() * 1000.0, "video pacing follows the peak bitrate");
+                    info!(bits, interval_ms = pacer.interval() * 1000.0, "video pacing follows the target bitrate");
                 }
                 Some(Command::Flush) => {
                     let held = pacer.len();

@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import socket
 import struct
 import time
 from collections.abc import Callable
@@ -700,6 +701,11 @@ class FakeDiscord:
         )
         assert self.udp.transport is not None
         self.udp_port = self.udp.transport.get_extra_info("sockname")[1]
+        # Room for a key frame while this process is busy, as a real client has: packets lost
+        # here would look like the sender's loss.
+        self.udp.transport.get_extra_info("socket").setsockopt(
+            socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20
+        )
 
     async def stop(self) -> None:
         for task in list(self._tasks):

@@ -356,8 +356,7 @@ impl HostPlayer {
             self.retarget(voice.as_ref(), stream.as_ref(), server.as_ref().map(|s| s.codec)).await;
             if let (Some(link), Some(_)) = (stream.as_ref(), server.as_ref()) {
                 let plan = plan.unwrap_or(DEFAULT_PLAN);
-                // The pacer must carry the encoder's peaks, not only its average.
-                drop(link.connection.set_video_bitrate(peak_bitrate(plan)).await);
+                drop(link.connection.set_video_bitrate(plan.bitrate.into()).await);
                 if link.health.media_ready.load(Ordering::Relaxed) {
                     drop(link.connection.update_video(Some(attributes(plan))).await);
                 }
@@ -461,15 +460,6 @@ impl HostPlayer {
 /// Each guild's voice session and channel, which its stream connection reuses.
 static VOICE_SESSIONS: std::sync::LazyLock<Mutex<HashMap<String, (String, String)>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// How far above its target the encoder may go (Python's PEAK_BITRATE_FACTOR, the plan's
-/// `bitrate_max`), which is what video is paced for.
-const PEAK_BITRATE_FACTOR: f64 = 1.4;
-
-/// The peak video bitrate of `plan`, bits per second.
-fn peak_bitrate(plan: Plan) -> u64 {
-    (f64::from(plan.bitrate) * PEAK_BITRATE_FACTOR) as u64
-}
 
 /// The ceiling announced in op 12 whatever the encoder's bitrate (ANNOUNCED_MAX_BITRATE).
 const ANNOUNCED_MAX_BITRATE: u32 = 10_000_000;

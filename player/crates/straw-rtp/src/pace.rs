@@ -5,12 +5,20 @@ pub const MIN_INTERVAL: f64 = 0.0005;
 /// Longest steady gap between video packets, seconds.
 pub const MAX_INTERVAL: f64 = 0.05;
 
-/// The steady packet spacing for a peak video bitrate (`set_video_bitrate`): one full
-/// [`crate::MTU`] datagram per interval carries `bitrate`.
+/// Shortest gap between video packets in a burst, seconds: 24 Mbit/s, about what the Python
+/// client's bursts reached.
+const MIN_BURST_INTERVAL: f64 = 0.0004;
+/// How much faster than its target bitrate video may leave. A hardware encoder's key frame
+/// is some ten times its other pictures: paced near the target, each one holds up the pictures
+/// after it for a visible moment.
+const PACING_FACTOR: f64 = 2.5;
+
+/// The steady packet spacing for a target video bitrate: one full [`crate::MTU`] datagram per
+/// interval carries it [`PACING_FACTOR`] times over.
 #[must_use]
-pub fn interval_for(bitrate: u64) -> f64 {
+pub fn interval_for(target: u64) -> f64 {
     let bits = (crate::MTU * 8) as f64;
-    (bits / bitrate.max(1) as f64).clamp(MIN_INTERVAL, MAX_INTERVAL)
+    (bits / (target.max(1) as f64 * PACING_FACTOR)).clamp(MIN_INTERVAL, MAX_INTERVAL)
 }
 
 /// Datagram scheduling class.
@@ -103,7 +111,8 @@ impl<T> Pacer<T> {
                 let due = now.max(self.next);
                 self.credit = self.burst.min(self.credit + (due - self.last.unwrap_or(due))) - self.interval;
                 self.last = Some(due);
-                self.next = due + if self.credit < 0.0 { self.interval } else { 0.0002_f64.max(self.interval / 4.0) };
+                let burst = MIN_BURST_INTERVAL.min(self.interval).max(self.interval / 4.0);
+                self.next = due + if self.credit < 0.0 { self.interval } else { burst };
                 self.queue.push_back((due, media, packet));
             }
         }
@@ -196,7 +205,7 @@ pub enum Command<T> {
     Send(Media, T),
     /// Preserve initial ordering under a fresh frame key.
     ArmOrder,
-    /// Pace video for a new peak bitrate, bits per second ([`interval_for`]).
+    /// Pace video for a new target bitrate, bits per second ([`interval_for`]).
     Bitrate(u64),
     /// Drop queued media ([`Pacer::flush`]): a seek, stop or new track.
     Flush,
