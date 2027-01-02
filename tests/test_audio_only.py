@@ -183,3 +183,32 @@ async def test_a_skip_while_the_sound_opens_never_shows_it_playing(
     _ = await asyncio.wait_for(skipped.wait(), 20)
     await until(lambda: controller._runner is None, "the item to end")
     assert ("playing", "first") not in shown
+
+
+def _fill_sound(source: object) -> None:
+    """Fill the sound's buffer to the brim, the picture's left empty."""
+    buffer = cast("pyav_module.PyAVSource", source)._audio_buf
+    at = 0.0
+    while buffer._has_room():
+        buffer.put(at, b"\xf8\xff\xfe")
+        at += 0.02
+
+
+@pytest.mark.parametrize("separate", [True, False])
+def test_a_full_sound_buffer_holds_up_the_picture_only_from_the_same_file(
+    tmp_path, separate: bool
+):
+    """On a Pi the sound of a YouTube video (a file of its own) filled its buffer
+    while the picture was still coming: the player took that for "nothing more
+    will come", ended the buffering screen, starved again and looped."""
+    pictures = make_clip(tmp_path / "v.mp4", seconds=3.0, audio=not separate)
+    sound = make_clip(tmp_path / "a.mp4", seconds=3.0)
+    source = pyav_module.PyAVSource(
+        str(pictures), audio_source=str(sound) if separate else None, buffered=True
+    )
+    try:
+        _fill_sound(source)
+        assert source._video_buf.bytes_ahead == 0
+        assert source.buffer_complete() is not separate
+    finally:
+        source.close()

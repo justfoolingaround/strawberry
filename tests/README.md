@@ -35,6 +35,11 @@ failing the day it is fixed.
 Each was found by a test that asserts the correct behaviour; the test failed
 first, then the source was fixed.
 
+- **A full sound buffer ended the buffering screen while the picture came.**
+  `buffer_complete` counted any full buffer as "nothing more will come", but
+  a full buffer holds up only its own file's reader. With the sound in a file
+  of its own (YouTube), the player resumed, starved and looped every 2.5 s.
+  (`test_audio_only.py::test_a_full_sound_buffer_holds_up_the_picture_only_from_the_same_file`)
 - **The last picture of a piped H.264 stream lost its slice.**
   `NalPacketIterator` kept the NAL unit after the final start code in its buffer
   and never let it out at the end of the stream, so the system ffmpeg encoder's

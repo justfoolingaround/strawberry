@@ -1141,9 +1141,10 @@ class PyAVSource:
         )
 
     def buffer_complete(self) -> bool:
-        """Nothing more will be made until what is buffered is read: it reached
-        the end, failed, or filled a buffer (which holds up the demuxer)."""
-        return any(b.complete for b in self._sent_buffers())
+        """Nothing more will be made until what is buffered is read: it ended,
+        failed, or filled a buffer, which holds up only its own file's reader."""
+        done = [b.complete for b in self._sent_buffers()]
+        return all(done) if self.audio_container is not None else any(done)
 
     def close(self) -> None:
         """Stop decoding, then release PyAV, in that order; only once, and never
