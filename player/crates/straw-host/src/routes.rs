@@ -3,13 +3,20 @@
 //! Until the planner exists (it will choose among measured routes), this is a
 //! fixed rule: for H.264, the survey's recommended encoder if this FFmpeg has
 //! it, otherwise software; other codecs use their software encoder, or NVENC
-//! for H.265 when present. Decoding is in software: on the Pi the one H.264
+//! for H.265 when there is an NVIDIA card. Decoding is in software: on the Pi the one H.264
 //! block is shared by the encoder and decoder, and software decoding beside
 //! the hardware encoder measured best.
 
 use std::path::Path;
 
 use straw_media::Codec;
+
+/// The NVIDIA driver's control device: an FFmpeg built with NVENC says nothing of the card.
+const NVIDIA_DEVICE: &str = "/dev/nvidiactl";
+
+fn h265(nvenc: bool) -> &'static str {
+    if nvenc { "hevc_nvenc" } else { "libx265" }
+}
 
 /// The encoder and decoder choices.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,8 +59,7 @@ impl Routes {
     pub fn encoder(&self, codec: Codec) -> String {
         match codec {
             Codec::H264 | Codec::Opus => self.h264.clone(),
-            Codec::H265 if straw_av::codec::has_encoder("hevc_nvenc") => "hevc_nvenc".into(),
-            Codec::H265 => "libx265".into(),
+            Codec::H265 => h265(straw_av::codec::has_encoder("hevc_nvenc") && Path::new(NVIDIA_DEVICE).exists()).into(),
             Codec::Vp8 => "libvpx".into(),
             Codec::Vp9 => "libvpx-vp9".into(),
             Codec::Av1 => "libsvtav1".into(),
@@ -90,6 +96,15 @@ mod tests {
         assert_eq!(Routes::from_survey(Some(&path)).encoder(Codec::H264), "software");
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(Routes::from_survey(Some(&path)), Routes::default());
+    }
+
+    #[test]
+    fn h265_uses_nvenc_only_where_there_is_a_card() {
+        assert_eq!(h265(true), "hevc_nvenc");
+        assert_eq!(h265(false), "libx265");
+        if !Path::new(NVIDIA_DEVICE).exists() {
+            assert_eq!(Routes::default().encoder(Codec::H265), "libx265", "whatever FFmpeg was built with");
+        }
     }
 
     #[test]
