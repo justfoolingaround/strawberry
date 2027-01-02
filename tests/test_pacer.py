@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import threading
 import time
 from collections.abc import Sized
@@ -26,6 +27,7 @@ async def test_video_leaves_at_the_packet_interval_in_order():
         asyncio.get_running_loop(),
         lambda p: sent.append((time.perf_counter(), p)),
         interval=0.01,
+        burst=0.0,
     )
     pacer.start()
     for i in range(10):
@@ -231,6 +233,45 @@ def test_only_a_schedule_further_behind_than_the_resync_is_abandoned():
     pacer.loop.now = 300.0
     pacer._enqueue(b"4", "video")
     assert pacer.dropped == 3
+
+
+def _dues(pacer: Pacer, count: int) -> list[float]:
+    """Queue `count` video packets at the stub clock's time; when each is due."""
+    start = len(pacer._queue)
+    for _ in range(count):
+        pacer._enqueue(b"v", "video")
+    return [due for due, _ in list(pacer._queue)[start:]]
+
+
+def _gaps(dues: list[float]) -> list[float]:
+    return [round(b - a, 9) for a, b in itertools.pairwise(dues)]
+
+
+def test_a_key_frame_after_quiet_leaves_at_the_burst_rate():
+    """A 166 KiB key frame paced at the steady rate took 170 ms on the Pi: every
+    second the viewer's picture stalled behind it."""
+    pacer = Pacer(StubLoop(100.0), lambda _: None, interval=0.01, burst=0.15)
+    gaps = _gaps(_dues(pacer, 12))
+    assert gaps == [0.0025] * 11
+
+
+def test_sustained_video_is_held_to_the_steady_rate():
+    pacer = Pacer(StubLoop(100.0), lambda _: None, interval=0.01, burst=0.15)
+    dues = _dues(pacer, 500)
+    gaps = _gaps(dues)
+    assert gaps[-100:] == [0.01] * 100, "the burst never ended"
+    assert dues[-1] - dues[0] >= 499 * 0.01 - 0.15, "ran faster than it banked"
+
+
+@pytest.mark.parametrize(("quiet", "fast"), [(0.03, 4), (1.0, 19)])
+def test_quiet_time_refills_the_bank_up_to_its_size(quiet: float, fast: int):
+    pacer = Pacer(StubLoop(100.0), lambda _: None, interval=0.01, burst=0.15)
+    spent = _dues(pacer, 500)
+    pacer._queue.clear()
+    pacer.loop.now = spent[-1] + 0.01 + quiet
+    gaps = _gaps(_dues(pacer, 40))
+    assert gaps.count(0.0025) == fast
+    assert gaps[fast:] == [0.01] * (len(gaps) - fast)
 
 
 async def test_closing_stops_the_sender_task_and_may_be_done_before_starting():

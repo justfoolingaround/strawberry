@@ -9,16 +9,23 @@ from collections.abc import Callable
 from typing import Annotated, final
 
 from strawberry.core.media.frames import Media
-from strawberry.core.media.pace.constants import MIN_SLEEP
+from strawberry.core.media.pace.constants import (
+    BURST_SECONDS,
+    BURST_SPEEDUP,
+    MIN_BURST_INTERVAL,
+    MIN_SLEEP,
+)
 
 
 @final
 class Pacer:
-    """Paces video at `interval` seconds per packet; everything else is immediate."""
+    """Paces video at `interval` per packet, or faster while quiet time banked in
+    `burst` lasts (a key frame); everything else is immediate."""
 
     loop: asyncio.AbstractEventLoop
     interval: float
     resync: float
+    burst: Annotated[float, "seconds of steady-rate sending that can be banked"]
     dropped: Annotated[int, "how many times a stale schedule was abandoned"]
 
     def __init__(
@@ -28,10 +35,14 @@ class Pacer:
         *,
         interval: float = 0.005,
         resync: float = 0.033,
+        burst: float = BURST_SECONDS,
     ) -> None:
         self.loop = loop
         self.interval = interval
         self.resync = resync
+        self.burst = burst
+        self._credit = burst
+        self._credit_at: float | None = None
         self.dropped = 0
         self._transmit = transmit
         self._queue: deque[tuple[float, bytes]] = deque()
@@ -78,9 +89,19 @@ class Pacer:
             self.dropped += 1
             self._next_at = now
         due = max(now, self._next_at)
-        self._next_at = due + self.interval
+        self._next_at = due + self._step(due)
         self._queue.append((due, packet))
         self._wake.set()
+
+    def _step(self, due: float) -> float:
+        """The gap after a packet due at `due`. The bank fills by schedule time, so
+        a steady stream earns no more than it spends: one per `interval` overall."""
+        last = due if self._credit_at is None else self._credit_at
+        self._credit = min(self.burst, self._credit + (due - last)) - self.interval
+        self._credit_at = due
+        if self._credit < 0:
+            return self.interval
+        return max(MIN_BURST_INTERVAL, self.interval / BURST_SPEEDUP)
 
     async def _run(self) -> None:
         while True:
