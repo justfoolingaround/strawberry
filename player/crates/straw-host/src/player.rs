@@ -1,0 +1,561 @@
+//! One guild's player: its voice connection, its stream connection, and a
+//! straw-engine player feeding them.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bytes::Bytes;
+use futures_util::future::BoxFuture;
+use straw_engine::{Command, EndReason, Output, PlayerHandle, TrackSpec};
+use straw_media::Codec;
+use straw_node::{ApiError, EnginePlayer, EventSink};
+use straw_protocol::{
+    Connection, ConnectionLost, Event, Exception, GuildId, KeyframeRequested, Plan, Player, PlayerState, PlayerStream,
+    PlayerVoice, ResourceReleased, Severity, StreamMode, StreamServer, TrackEnd, TrackEndReason, TrackException,
+    TrackInfo, TrackKind, TrackRequest, TrackStart, TrackStuck, VideoCodec, VoiceServer, WebSocketClosed,
+};
+use straw_voice::{ConnectInfo, VideoAttributes, VoiceConnection};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::forward::{self, Counters, Targets};
+use crate::routes::Routes;
+
+/// The stream's shape when the client sets a stream but no plan.
+const DEFAULT_PLAN: Plan = Plan { width: 1280, height: 720, fps: 30, bitrate: 4_000_000 };
+
+/// A Discord connection's health, shared with its event task.
+#[derive(Default)]
+struct Health {
+    connected: AtomicBool,
+    ping: AtomicI64,
+}
+
+struct Link {
+    connection: Arc<VoiceConnection>,
+    health: Arc<Health>,
+    cancel: CancellationToken,
+}
+
+impl Link {
+    async fn close(self) {
+        self.cancel.cancel();
+        if let Ok(connection) = Arc::try_unwrap(self.connection) {
+            connection.close().await;
+        }
+    }
+}
+
+/// What `snapshot()` reads without waiting.
+#[derive(Default)]
+struct View {
+    track: Option<TrackRequest>,
+    stall: bool,
+    voice: Option<Arc<Health>>,
+    stream: Option<(StreamServer, Arc<Health>)>,
+    plan: Option<Plan>,
+    route: Option<String>,
+}
+
+/// One guild's player.
+pub struct HostPlayer {
+    guild: GuildId,
+    user: String,
+    routes: Routes,
+    events: EventSink,
+    engine: Mutex<Option<PlayerHandle>>,
+    state: tokio::sync::watch::Receiver<straw_engine::Snapshot>,
+    view: Arc<Mutex<View>>,
+    targets: Arc<RwLock<Targets>>,
+    /// What was sent, for `stats`.
+    pub counters: Arc<Counters>,
+    tracks: Arc<Mutex<HashMap<String, TrackRequest>>>,
+    voice: tokio::sync::Mutex<Option<Link>>,
+    stream: tokio::sync::Mutex<Option<Link>>,
+    preview: AtomicBool,
+    cancel: CancellationToken,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn media_codec(codec: VideoCodec) -> Codec {
+    match codec {
+        VideoCodec::H264 => Codec::H264,
+        VideoCodec::H265 => Codec::H265,
+        VideoCodec::VP8 => Codec::Vp8,
+        VideoCodec::VP9 => Codec::Vp9,
+        VideoCodec::AV1 => Codec::Av1,
+    }
+}
+
+fn voice_codec(codec: VideoCodec) -> straw_voice::Codec {
+    use straw_voice::Codec as V;
+    match codec {
+        VideoCodec::H264 => V::H264,
+        VideoCodec::H265 => V::H265,
+        VideoCodec::VP8 => V::Vp8,
+        VideoCodec::VP9 => V::Vp9,
+        VideoCodec::AV1 => V::Av1,
+    }
+}
+
+fn spec(track: &TrackRequest) -> TrackSpec {
+    TrackSpec {
+        id: track.id.clone(),
+        url: track.url.clone(),
+        headers: track.headers.clone(),
+        audio_url: track.audio_url.clone(),
+        audio_headers: track.audio_headers.clone(),
+        start: track.start,
+        live: track.live,
+        image: track.kind == TrackKind::Image,
+        looped: track.looping,
+        audio: track.audio && track.kind == TrackKind::Media,
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+impl HostPlayer {
+    /// A player for `guild`, owned by Discord user `user`.
+    #[must_use]
+    pub fn new(guild: GuildId, user: &str, routes: Routes, events: EventSink) -> Self {
+        let cancel = CancellationToken::new();
+        let targets = Arc::new(RwLock::new(Targets::default()));
+        let counters = Arc::new(Counters::default());
+        let sink = forward::start(Arc::clone(&targets), Arc::clone(&counters), cancel.child_token());
+        let (engine_events, engine_rx) = mpsc::unbounded_channel();
+        let output = Self::output_for(&routes, None, None);
+        let engine = straw_engine::spawn(output, Box::new(sink), engine_events, cancel.child_token());
+        let state = engine.state.clone();
+        let tracks = Arc::new(Mutex::new(HashMap::new()));
+        tokio::spawn(relay_engine_events(engine_rx, events.clone(), Arc::clone(&tracks), state.clone()));
+        Self {
+            guild,
+            user: user.to_owned(),
+            routes,
+            events,
+            engine: Mutex::new(Some(engine)),
+            state,
+            view: Arc::new(Mutex::new(View::default())),
+            targets,
+            counters,
+            tracks,
+            voice: tokio::sync::Mutex::new(None),
+            stream: tokio::sync::Mutex::new(None),
+            preview: AtomicBool::new(false),
+            cancel,
+        }
+    }
+
+    /// The engine player's state, for `stats`.
+    #[must_use]
+    pub fn state(&self) -> tokio::sync::watch::Receiver<straw_engine::Snapshot> {
+        self.state.clone()
+    }
+
+    fn output_for(routes: &Routes, stream: Option<&StreamServer>, plan: Option<&Plan>) -> Output {
+        let plan = plan.copied().unwrap_or(DEFAULT_PLAN);
+        let codec = stream.map_or(Codec::H264, |s| media_codec(s.codec));
+        Output {
+            codec,
+            encoder: routes.encoder(codec),
+            decoder: routes.decoder().to_owned(),
+            width: i32::try_from(plan.width).unwrap_or(1280),
+            height: i32::try_from(plan.height).unwrap_or(720),
+            fps: i32::try_from(plan.fps).unwrap_or(30),
+            bitrate: i64::from(plan.bitrate),
+            video: stream.is_some(),
+        }
+    }
+
+    async fn command(&self, command: Command) -> Result<(), ApiError> {
+        let sender = lock(&self.engine).as_ref().map(|e| e.commands.clone());
+        match sender {
+            Some(sender) => sender.send(command).await.map_err(|_| ApiError::internal("the player has stopped")),
+            None => Err(ApiError::internal("the player has stopped")),
+        }
+    }
+
+    fn connect(&self, info: ConnectInfo, connection: Connection) -> Link {
+        let cancel = self.cancel.child_token();
+        let (handle, events) = VoiceConnection::connect(info, cancel.clone());
+        let health = Arc::new(Health { connected: AtomicBool::new(false), ping: AtomicI64::new(-1) });
+        let connection_handle = Arc::new(handle);
+        tokio::spawn(relay_voice_events(
+            events,
+            connection,
+            Arc::clone(&health),
+            Arc::downgrade(&connection_handle),
+            Arc::clone(&self.view),
+            self.events.clone(),
+            cancel.clone(),
+        ));
+        Link { connection: connection_handle, health, cancel }
+    }
+
+    fn retarget(&self, voice: Option<&Link>, stream: Option<&Link>, codec: Option<VideoCodec>) {
+        let targets = match (stream, codec) {
+            // Go Live carries the stream's own audio with its video.
+            (Some(stream), Some(codec)) => Targets {
+                audio: Some(Arc::clone(&stream.connection)),
+                video: Some((Arc::clone(&stream.connection), voice_codec(codec))),
+            },
+            _ => Targets { audio: voice.map(|v| Arc::clone(&v.connection)), video: None },
+        };
+        if let Ok(mut slot) = self.targets.write() {
+            *slot = targets;
+        }
+    }
+
+    fn validate(&self, update: &straw_protocol::PlayerUpdate, has_voice: bool) -> Result<(), ApiError> {
+        if update.stream.is_some() && !(has_voice || update.voice.is_some()) {
+            return Err(ApiError::bad_request("a stream needs the voice connection first"));
+        }
+        if let Some(stream) = &update.stream
+            && stream.mode == StreamMode::Camera
+        {
+            return Err(ApiError::bad_request("camera streams are not supported yet"));
+        }
+        if update.position.is_some() && matches!(update.track, None | Some(None)) {
+            let state = self.state.borrow();
+            if state.track.is_none() || !state.seekable {
+                return Err(ApiError::bad_request("nothing seekable is playing"));
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply(&self, update: straw_protocol::PlayerUpdate) -> Result<(), ApiError> {
+        let mut voice = self.voice.lock().await;
+        let mut stream = self.stream.lock().await;
+        self.validate(&update, voice.is_some())?;
+        let mut reroute = false;
+        if let Some(server) = update.voice {
+            if let Some(old) = voice.take() {
+                old.close().await;
+            }
+            *voice = Some(self.connect(self.voice_info(&server), Connection::Voice));
+            lock(&self.view).voice = voice.as_ref().map(|v| Arc::clone(&v.health));
+            lock(&self.view).stream.take();
+            if let Some(old) = stream.take() {
+                old.close().await;
+            }
+            self.voice_server(&server);
+            reroute = true;
+        }
+        if let Some(server) = update.stream {
+            if let Some(old) = stream.take() {
+                old.close().await;
+            }
+            let info = self
+                .stream_info(&server)
+                .ok_or_else(|| ApiError::bad_request("a stream needs the voice connection first"))?;
+            let link = self.connect(info, Connection::Stream);
+            lock(&self.view).stream = Some((server, Arc::clone(&link.health)));
+            *stream = Some(link);
+            reroute = true;
+        }
+        if let Some(plan) = update.plan {
+            lock(&self.view).plan = Some(plan);
+            reroute = true;
+        }
+        if reroute {
+            let (server, plan) = {
+                let view = lock(&self.view);
+                (view.stream.as_ref().map(|(s, _)| s.clone()), view.plan)
+            };
+            let output = Self::output_for(&self.routes, server.as_ref(), plan.as_ref());
+            lock(&self.view).route = output.video.then(|| format!("{} > {}", output.decoder, output.encoder));
+            self.retarget(voice.as_ref(), stream.as_ref(), server.as_ref().map(|s| s.codec));
+            if let (Some(link), Some(_)) = (stream.as_ref(), server.as_ref()) {
+                let plan = plan.unwrap_or(DEFAULT_PLAN);
+                drop(link.connection.update_video(Some(attributes(plan))).await);
+            }
+            self.command(Command::Output(output)).await?;
+        }
+        drop((voice, stream));
+        match update.track {
+            Some(Some(track)) => {
+                lock(&self.tracks).insert(track.id.clone(), track.clone());
+                let mut play = spec(&track);
+                if let Some(position) = update.position {
+                    play.start = position;
+                }
+                lock(&self.view).track = Some(track);
+                lock(&self.view).stall = false;
+                self.command(Command::Play(play)).await?;
+            }
+            Some(None) => {
+                lock(&self.view).track = None;
+                self.command(Command::Stop).await?;
+            }
+            None => {
+                if let Some(position) = update.position {
+                    self.command(Command::Seek(position)).await?;
+                }
+            }
+        }
+        if let Some(paused) = update.paused {
+            self.command(Command::Pause(paused)).await?;
+        }
+        match update.stall {
+            Some(Some(picture)) => {
+                lock(&self.view).stall = true;
+                self.command(Command::Stall(Some(spec(&picture)))).await?;
+            }
+            Some(None) => {
+                lock(&self.view).stall = false;
+                self.command(Command::Stall(None)).await?;
+            }
+            None => {}
+        }
+        if let Some(preview) = update.preview {
+            self.preview.store(preview, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn voice_server(&self, server: &VoiceServer) {
+        tracing::info!(guild = %self.guild, endpoint = %straw_protocol::redact_url(&server.endpoint), "voice server set");
+    }
+
+    fn voice_info(&self, server: &VoiceServer) -> ConnectInfo {
+        lock(&VOICE_SESSIONS).insert(self.guild.to_string(), (server.session_id.clone(), server.channel_id.clone()));
+        ConnectInfo {
+            endpoint: server.endpoint.clone(),
+            guild_id: Some(self.guild.to_string()),
+            channel_id: server.channel_id.clone(),
+            rtc_server_id: None,
+            user_id: self.user.clone(),
+            session_id: server.session_id.clone(),
+            token: server.token.clone(),
+            video_codec: None,
+            camera: false,
+        }
+    }
+
+    fn stream_info(&self, server: &StreamServer) -> Option<ConnectInfo> {
+        let (session_id, channel_id) = lock(&VOICE_SESSIONS).get(&self.guild.to_string()).cloned()?;
+        Some(ConnectInfo {
+            endpoint: server.endpoint.clone(),
+            guild_id: Some(self.guild.to_string()),
+            channel_id,
+            rtc_server_id: Some(server.rtc_server_id.clone()),
+            user_id: self.user.clone(),
+            session_id,
+            token: server.token.clone(),
+            video_codec: Some(voice_codec(server.codec)),
+            camera: false,
+        })
+    }
+}
+
+/// Each guild's voice session and channel, which its stream connection reuses.
+static VOICE_SESSIONS: std::sync::LazyLock<Mutex<HashMap<String, (String, String)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn attributes(plan: Plan) -> VideoAttributes {
+    VideoAttributes {
+        width: u16::try_from(plan.width).unwrap_or(u16::MAX),
+        height: u16::try_from(plan.height).unwrap_or(u16::MAX),
+        fps: plan.fps,
+        bitrate: plan.bitrate,
+    }
+}
+
+impl EnginePlayer for HostPlayer {
+    fn update(&self, update: straw_protocol::PlayerUpdate) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(self.apply(update))
+    }
+
+    fn skip(&self, seconds: f64) -> BoxFuture<'_, Result<f64, ApiError>> {
+        Box::pin(async move {
+            let (seekable, position, duration) = {
+                let state = self.state.borrow();
+                (state.seekable && state.track.is_some(), state.position, state.duration)
+            };
+            if !seekable {
+                return Err(ApiError::bad_request("nothing seekable is playing"));
+            }
+            let target = (position + seconds).max(0.0);
+            let target = duration.map_or(target, |d| target.min(d));
+            self.command(Command::Seek(target)).await?;
+            Ok(target)
+        })
+    }
+
+    fn refresh(&self) -> BoxFuture<'_, Result<Option<f64>, ApiError>> {
+        Box::pin(async move {
+            let position = {
+                let state = self.state.borrow();
+                state.track.as_ref().map(|_| state.position)
+            };
+            if position.is_some() {
+                self.command(Command::Refresh).await?;
+            }
+            Ok(position)
+        })
+    }
+
+    fn snapshot(&self) -> Player {
+        let state = self.state.borrow().clone();
+        let view = lock(&self.view);
+        let voice = view.voice.as_ref().map_or(PlayerVoice { connected: false, ping: -1 }, |h| PlayerVoice {
+            connected: h.connected.load(Ordering::Relaxed),
+            ping: h.ping.load(Ordering::Relaxed),
+        });
+        let stream = view.stream.as_ref().map(|(_, h)| PlayerStream { connected: h.connected.load(Ordering::Relaxed) });
+        let track = view.track.as_ref().filter(|t| state.track.as_deref() == Some(t.id.as_str()));
+        Player {
+            guild_id: self.guild.clone(),
+            track: track.map(|t| t.info(state.duration)),
+            state: PlayerState {
+                time: now_ms(),
+                position: state.position,
+                duration: state.duration,
+                paused: state.paused,
+                started: state.started,
+                seeking: state.seeking,
+                seekable: state.seekable,
+                stalled: state.stalled,
+                buffered_until: state.buffered_until,
+                buffer_bytes: None,
+                buffer_complete: false,
+                finished: state.finished,
+                connected: voice.connected && stream.is_none_or(|s| s.connected),
+                ping: voice.ping,
+                codec: view.stream.as_ref().map(|(s, _)| s.codec),
+                route: view.route.clone(),
+            },
+            voice,
+            stream,
+            plan: view.plan,
+        }
+    }
+
+    fn preview(&self) -> Option<Bytes> {
+        if !self.preview.load(Ordering::Relaxed) {
+            return None;
+        }
+        let engine = lock(&self.engine);
+        engine.as_ref()?.preview_jpeg(640).map(Bytes::from)
+    }
+
+    fn destroy(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.cancel.cancel();
+            let engine = lock(&self.engine).take();
+            if let Some(engine) = engine {
+                engine.join().await;
+            }
+            if let Some(link) = self.stream.lock().await.take() {
+                link.close().await;
+            }
+            if let Some(link) = self.voice.lock().await.take() {
+                link.close().await;
+            }
+            lock(&VOICE_SESSIONS).remove(&self.guild.to_string());
+        })
+    }
+}
+
+fn info_for(tracks: &Mutex<HashMap<String, TrackRequest>>, id: &str, duration: Option<f64>) -> TrackInfo {
+    lock(tracks)
+        .get(id)
+        .map_or_else(|| TrackInfo { id: id.to_owned(), title: None, live: false, duration }, |t| t.info(duration))
+}
+
+async fn relay_engine_events(
+    mut rx: mpsc::UnboundedReceiver<straw_engine::Event>,
+    sink: EventSink,
+    tracks: Arc<Mutex<HashMap<String, TrackRequest>>>,
+    state: tokio::sync::watch::Receiver<straw_engine::Snapshot>,
+) {
+    while let Some(event) = rx.recv().await {
+        let duration = state.borrow().duration;
+        match event {
+            straw_engine::Event::Start(id) => {
+                sink.emit(Event::TrackStart(TrackStart { track: info_for(&tracks, &id, duration) }));
+            }
+            straw_engine::Event::End(id, reason) => {
+                let track = info_for(&tracks, &id, duration);
+                let reason = match reason {
+                    EndReason::Finished => TrackEndReason::Finished,
+                    EndReason::LoadFailed => TrackEndReason::LoadFailed,
+                    EndReason::Stopped => TrackEndReason::Stopped,
+                    EndReason::Replaced => TrackEndReason::Replaced,
+                    EndReason::Cleanup => TrackEndReason::Cleanup,
+                };
+                sink.emit(Event::TrackEnd(TrackEnd { track, reason }));
+                let released = lock(&tracks).remove(&id).and_then(|t| t.resource_id);
+                if let Some(resource_id) = released {
+                    sink.emit(Event::ResourceReleased(ResourceReleased { resource_id }));
+                }
+            }
+            straw_engine::Event::Exception(id, message) => {
+                let exception = Exception { message, severity: Severity::Common, cause: "load".into() };
+                sink.emit(Event::TrackException(TrackException { track: info_for(&tracks, &id, duration), exception }));
+            }
+            straw_engine::Event::Stuck(id, threshold) => {
+                let threshold_ms = u64::try_from(threshold.as_millis()).unwrap_or(u64::MAX);
+                sink.emit(Event::TrackStuck(TrackStuck { track: info_for(&tracks, &id, duration), threshold_ms }));
+            }
+        }
+    }
+}
+
+async fn relay_voice_events(
+    mut rx: mpsc::UnboundedReceiver<straw_voice::Event>,
+    connection: Connection,
+    health: Arc<Health>,
+    handle: std::sync::Weak<VoiceConnection>,
+    view: Arc<Mutex<View>>,
+    sink: EventSink,
+    cancel: CancellationToken,
+) {
+    while let Some(event) = rx.recv().await {
+        match event {
+            straw_voice::Event::Ready(_) | straw_voice::Event::Resumed => {
+                health.connected.store(true, Ordering::Relaxed);
+                if let Some(handle) = handle.upgrade() {
+                    // Audio goes out on Go Live when streaming, on voice otherwise;
+                    // speaking on both is what the Python client does.
+                    drop(handle.set_speaking(true).await);
+                    let plan = lock(&view).plan;
+                    if connection == Connection::Stream {
+                        drop(handle.update_video(Some(attributes(plan.unwrap_or(DEFAULT_PLAN)))).await);
+                    }
+                }
+            }
+            straw_voice::Event::Stats(rtt) => {
+                health.ping.store(i64::try_from(rtt.as_millis()).unwrap_or(i64::MAX), Ordering::Relaxed);
+            }
+            straw_voice::Event::KeyframeRequested => sink.emit(Event::KeyframeRequested(KeyframeRequested {})),
+            straw_voice::Event::Disconnected { code, will_resume } => {
+                health.connected.store(false, Ordering::Relaxed);
+                if !will_resume {
+                    sink.emit(Event::WebSocketClosed(WebSocketClosed {
+                        code: code.unwrap_or(1006),
+                        reason: String::new(),
+                        by_remote: code.is_some(),
+                        connection,
+                    }));
+                }
+            }
+            straw_voice::Event::Closed => {
+                health.connected.store(false, Ordering::Relaxed);
+                if !cancel.is_cancelled() {
+                    sink.emit(Event::ConnectionLost(ConnectionLost { connection }));
+                }
+                break;
+            }
+        }
+    }
+}

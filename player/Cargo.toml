@@ -45,6 +45,7 @@ straw-rtp = { path = "crates/straw-rtp" }
 straw-voice = { path = "crates/straw-voice" }
 straw-protocol = { path = "crates/straw-protocol" }
 straw-node = { path = "crates/straw-node" }
+straw-host = { path = "crates/straw-host" }
 straw-av = { path = "crates/straw-av" }
 straw-engine = { path = "crates/straw-engine" }
 straw-media = { path = "crates/straw-media" }

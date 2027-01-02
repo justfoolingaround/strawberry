@@ -31,6 +31,56 @@ enum Command {
     /// Measure this device.
     #[command(subcommand)]
     Diag(Diag),
+    /// Serve Straw Link: the protocol on loopback, media to Discord. The
+    /// password comes from `STRAW_PASSWORD`.
+    Serve {
+        /// Where to listen.
+        #[arg(long, default_value = "127.0.0.1:2339")]
+        bind: std::net::SocketAddr,
+        /// A device survey whose recommended H.264 encoder to use.
+        #[arg(long)]
+        survey: Option<PathBuf>,
+        /// Use this H.264 encoder instead (`software`, `h264_v4l2m2m`, `h264_nvenc`, ...).
+        #[arg(long)]
+        h264_encoder: Option<String>,
+    },
+}
+
+/// Libraries that log raw request headers (the password) at TRACE: capped at
+/// INFO whatever `RUST_LOG` asks for.
+const HEADER_LOGGERS: &str = "hyper=info,hyper_util=info,h2=info,tungstenite=info,tokio_tungstenite=info,axum=info";
+
+fn serve(bind: std::net::SocketAddr, survey: Option<&std::path::Path>, h264_encoder: Option<&str>) -> Result<()> {
+    let password = std::env::var("STRAW_PASSWORD").context("set STRAW_PASSWORD")?;
+    straw_av::quiet_logs();
+    let mut routes = straw_host::Routes::from_survey(survey);
+    if let Some(encoder) = h264_encoder {
+        anyhow::ensure!(
+            encoder == straw_av::SOFTWARE || straw_av::codec::has_encoder(encoder),
+            "this FFmpeg has no encoder {encoder}"
+        );
+        routes = routes.with_h264(encoder);
+    }
+    tracing::info!(h264 = %routes.encoder(straw_media::Codec::H264), decoder = routes.decoder(), "routes");
+    let mut config = straw_node::NodeConfig::new(password, env!("CARGO_PKG_VERSION"));
+    config.bind = bind;
+    let runtime = tokio::runtime::Runtime::new().context("start the runtime")?;
+    runtime.block_on(async move {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let stop = cancel.clone();
+        tokio::spawn(async move {
+            let interrupt = tokio::signal::ctrl_c();
+            let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+            tokio::select! {
+                _ = interrupt => {}
+                () = async { match terminate.as_mut() { Some(t) => { t.recv().await; } None => std::future::pending().await } } => {}
+            }
+            tracing::info!("stopping");
+            stop.cancel();
+        });
+        let engine = std::sync::Arc::new(straw_host::Host::new(routes));
+        straw_node::Node::new(config).serve(engine, cancel).await.context("serve")
+    })
 }
 
 #[derive(Subcommand)]
@@ -285,13 +335,17 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let bar = match cli.command {
         Command::Diag(Diag::Survey { .. }) => progress_bar(),
-        Command::Diag(Diag::Probe { .. } | Diag::Bench { .. } | Diag::Load { .. }) => ProgressBar::hidden(),
+        Command::Diag(Diag::Probe { .. } | Diag::Bench { .. } | Diag::Load { .. }) | Command::Serve { .. } => {
+            ProgressBar::hidden()
+        }
     };
+    let wanted = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt()
         .with_writer(AroundBar(bar.clone()))
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_env_filter(tracing_subscriber::EnvFilter::new(format!("{wanted},{HEADER_LOGGERS}")))
         .init();
     match cli.command {
+        Command::Serve { bind, survey, h264_encoder } => serve(bind, survey.as_deref(), h264_encoder.as_deref()),
         Command::Diag(Diag::Survey { out, bitrates, timeout }) => {
             run_survey(&bar, out.as_deref(), bitrates.as_deref(), Duration::from_secs(timeout))
         }

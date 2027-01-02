@@ -3090,6 +3090,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "straw-host"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "straw-av",
+ "straw-engine",
+ "straw-media",
+ "straw-node",
+ "straw-protocol",
+ "straw-voice",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.27.0",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "straw-ingest"
 version = "0.1.0"
 dependencies = [
@@ -3154,7 +3176,12 @@ dependencies = [
  "serde_json",
  "straw-av",
  "straw-diag",
+ "straw-host",
+ "straw-media",
+ "straw-node",
  "tempfile",
+ "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]

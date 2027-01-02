@@ -18,10 +18,11 @@ use crate::error::ApiError;
 
 /// The media side of a node: makes one [`EnginePlayer`] per guild and reports on the machine.
 pub trait Engine: Send + Sync + 'static {
-    /// Makes the player for `guild`. It reports events through `events` until destroyed.
+    /// Makes the player for `guild`, owned by Discord user `user` (the session's `User-Id`,
+    /// needed to identify on voice). It reports events through `events` until destroyed.
     ///
     /// Called when a session first updates a guild's player; must not block.
-    fn create(&self, guild: GuildId, events: EventSink) -> Box<dyn EnginePlayer>;
+    fn create(&self, guild: GuildId, user: &str, events: EventSink) -> Box<dyn EnginePlayer>;
 
     /// What the engine can do, for `GET /v1/info` (the node adds version and build).
     fn info(&self) -> EngineInfo;

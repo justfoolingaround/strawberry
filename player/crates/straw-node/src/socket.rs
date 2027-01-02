@@ -46,7 +46,7 @@ struct Client {
 }
 
 /// Attaches the connection to its (resumed or new) session.
-fn open_session(app: &Arc<AppState>, conn: Conn, resume: Option<&SessionId>) -> (Arc<Session>, bool) {
+fn open_session(app: &Arc<AppState>, conn: Conn, user: &str, resume: Option<&SessionId>) -> (Arc<Session>, bool) {
     let conn = match resume {
         Some(id) => match app.registry.resume(id, conn) {
             Ok(session) => {
@@ -57,7 +57,7 @@ fn open_session(app: &Arc<AppState>, conn: Conn, resume: Option<&SessionId>) -> 
         },
         None => conn,
     };
-    let session = Session::new(new_session_id(), app.config.replay_capacity);
+    let session = Session::new(new_session_id(), user.to_owned(), app.config.replay_capacity);
     session.attach(conn, false);
     app.registry.insert(session.clone());
     tokio::spawn(ticker(app.clone(), Arc::downgrade(&session)));
@@ -69,7 +69,7 @@ async fn run(app: Arc<AppState>, socket: WebSocket, client: Client) {
     let close = app.cancel.child_token();
     let conn_id = app.next_conn.fetch_add(1, Ordering::Relaxed);
     let conn = Conn { id: conn_id, tx, close: close.clone() };
-    let (session, resumed) = open_session(&app, conn, client.resume.as_ref());
+    let (session, resumed) = open_session(&app, conn, &client.user, client.resume.as_ref());
     tracing::info!(session = %session.id, user = %client.user, client = %client.name, resumed, "client connected");
 
     let (mut sink, mut stream) = socket.split();

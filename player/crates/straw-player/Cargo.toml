@@ -9,6 +9,11 @@ publish.workspace = true
 [dependencies]
 straw-av.workspace = true
 straw-diag.workspace = true
+straw-host.workspace = true
+straw-media.workspace = true
+straw-node.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true

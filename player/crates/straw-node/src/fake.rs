@@ -42,7 +42,7 @@ impl FakeEngine {
 }
 
 impl Engine for FakeEngine {
-    fn create(&self, guild: GuildId, events: EventSink) -> Box<dyn EnginePlayer> {
+    fn create(&self, guild: GuildId, _user: &str, events: EventSink) -> Box<dyn EnginePlayer> {
         Box::new(FakePlayer(Arc::new(Shared { guild, sink: events, state: Mutex::new(State::default()) })))
     }
 

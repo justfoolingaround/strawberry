@@ -70,6 +70,8 @@ impl PlayerSlot {
 /// A client session: its players, its socket (or replay buffer) and its resume settings.
 pub(crate) struct Session {
     pub id: SessionId,
+    /// The client's Discord user id (its `User-Id`), for voice identify.
+    pub user: String,
     outbox: Mutex<Outbox>,
     players: Mutex<HashMap<GuildId, Arc<PlayerSlot>>>,
     resume: Mutex<SessionInfo>,
@@ -78,9 +80,10 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn new(id: SessionId, replay_capacity: usize) -> Arc<Self> {
+    pub(crate) fn new(id: SessionId, user: String, replay_capacity: usize) -> Arc<Self> {
         Arc::new(Self {
             id,
+            user,
             outbox: Mutex::new(Outbox { conn: None, replay: ReplayBuffer::new(replay_capacity), generation: 0 }),
             players: Mutex::new(HashMap::new()),
             resume: Mutex::new(SessionInfo { resuming: false, timeout: DEFAULT_RESUME_TIMEOUT }),
@@ -179,7 +182,7 @@ impl Session {
                 session.send(message);
             }
         });
-        let player: Arc<dyn EnginePlayer> = Arc::from(engine.create(guild.clone(), sink));
+        let player: Arc<dyn EnginePlayer> = Arc::from(engine.create(guild.clone(), &self.user, sink));
         tracing::info!(session = %self.id, %guild, "player created");
         let slot = Arc::new(PlayerSlot { player, alive: tokio::sync::Mutex::new(true) });
         players.insert(guild.clone(), slot.clone());

@@ -1,0 +1,172 @@
+//! The node serving the real engine, over HTTP and WebSocket on loopback.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use straw_host::{Host, Routes};
+use straw_node::{Node, NodeConfig};
+use straw_protocol::{Event, ServerMessage, TrackEndReason};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_util::sync::CancellationToken;
+
+const PASSWORD: &str = "test-password";
+const GUILD: &str = "1001";
+
+struct Harness {
+    base: String,
+    http: reqwest::Client,
+    cancel: CancellationToken,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+async fn start() -> Harness {
+    let mut config = NodeConfig::new(PASSWORD, "test");
+    config.bind = "127.0.0.1:0".parse().unwrap();
+    config.player_update_interval = Duration::from_millis(200);
+    let bound = Node::new(config).bind().await.unwrap();
+    let base = format!("127.0.0.1:{}", bound.local_addr().unwrap().port());
+    let cancel = CancellationToken::new();
+    tokio::spawn(bound.serve(Arc::new(Host::new(Routes::default())), cancel.clone()));
+    Harness { base, http: reqwest::Client::new(), cancel }
+}
+
+type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+impl Harness {
+    async fn connect(&self) -> (Socket, String) {
+        let mut request = format!("ws://{}/v1/websocket", self.base).into_client_request().unwrap();
+        request.headers_mut().insert("Authorization", PASSWORD.parse().unwrap());
+        request.headers_mut().insert("User-Id", "42".parse().unwrap());
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let ServerMessage::Ready(ready) = next(&mut socket).await else { panic!("ready first") };
+        (socket, ready.session_id.0)
+    }
+
+    async fn call(&self, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let mut request =
+            self.http.request(method, format!("http://{}{path}", self.base)).header("Authorization", PASSWORD);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    async fn update(&self, session: &str, body: Value) -> (StatusCode, Value) {
+        self.call(Method::PATCH, &format!("/v1/sessions/{session}/players/{GUILD}"), Some(body)).await
+    }
+}
+
+async fn next(socket: &mut Socket) -> ServerMessage {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(20), socket.next()).await.expect("in time");
+        if let Message::Text(text) = message.unwrap().unwrap() {
+            return serde_json::from_str(&text).unwrap();
+        }
+    }
+}
+
+async fn next_event(socket: &mut Socket) -> Event {
+    loop {
+        if let ServerMessage::Event(message) = next(socket).await {
+            return message.event;
+        }
+    }
+}
+
+/// `seconds` of 48 kHz mono silence as a WAV file.
+fn wav(dir: &std::path::Path, seconds: u32) -> String {
+    let samples = 48_000 * seconds;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + samples * 2).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&48_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&96_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&2_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&(samples * 2).to_le_bytes());
+    bytes.resize(bytes.len() + (samples * 2) as usize, 0);
+    let path = dir.join("tone.wav");
+    std::fs::write(&path, bytes).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_track_plays_through_the_real_engine_and_releases_its_resource() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = wav(dir.path(), 1);
+    let node = start().await;
+    let (mut socket, session) = node.connect().await;
+    let track = json!({"kind": "media", "id": "t1", "title": "Tone", "url": url, "resourceId": "r1"});
+    let (status, body) = node.update(&session, json!({"track": track})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    match next_event(&mut socket).await {
+        Event::TrackStart(start) => {
+            assert_eq!((start.track.id.as_str(), start.track.title.as_deref()), ("t1", Some("Tone")));
+        }
+        other => panic!("expected a start, got {other:?}"),
+    }
+    let (_, player) = node.call(Method::GET, &format!("/v1/sessions/{session}/players/{GUILD}"), None).await;
+    assert_eq!(player["track"]["id"], "t1", "{player}");
+    assert_eq!(player["state"]["started"], true, "{player}");
+    match next_event(&mut socket).await {
+        Event::TrackEnd(end) => assert_eq!((end.track.id.as_str(), end.reason), ("t1", TrackEndReason::Finished)),
+        other => panic!("expected the end, got {other:?}"),
+    }
+    match next_event(&mut socket).await {
+        Event::ResourceReleased(released) => assert_eq!(released.resource_id, "r1"),
+        other => panic!("expected the release, got {other:?}"),
+    }
+    let (status, _) = node.call(Method::DELETE, &format!("/v1/sessions/{session}/players/{GUILD}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_source_fails_the_track_with_a_message() {
+    let node = start().await;
+    let (mut socket, session) = node.connect().await;
+    let track = json!({"kind": "media", "id": "gone", "url": "/nonexistent/private-name.mkv"});
+    assert_eq!(node.update(&session, json!({"track": track})).await.0, StatusCode::OK);
+    match next_event(&mut socket).await {
+        Event::TrackException(failed) => {
+            assert_eq!(failed.track.id, "gone");
+            assert!(!failed.exception.message.contains("private-name"), "{}", failed.exception.message);
+        }
+        other => panic!("expected an exception, got {other:?}"),
+    }
+    match next_event(&mut socket).await {
+        Event::TrackEnd(end) => assert_eq!(end.reason, TrackEndReason::LoadFailed),
+        other => panic!("expected the end, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn updates_that_cannot_apply_are_refused_whole() {
+    let node = start().await;
+    let (_socket, session) = node.connect().await;
+    let stream = json!({"streamKey": "k", "rtcServerId": "5", "token": "t", "endpoint": "e.invalid", "codec": "H264",
+        "videoExtension": true, "rtx": true, "mode": "goLive"});
+    let (status, body) = node.update(&session, json!({"stream": stream})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = node.update(&session, json!({"position": 10.0})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, info) = node.call(Method::GET, "/v1/info", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(info["codecs"]["encode"].as_array().unwrap().iter().any(|c| c == "H264"), "{info}");
+}

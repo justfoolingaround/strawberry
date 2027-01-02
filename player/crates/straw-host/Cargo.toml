@@ -1,0 +1,30 @@
+[package]
+name = "straw-host"
+description = "The node's real engine: each guild's voice and stream connections fed by a straw-engine player."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+straw-av.workspace = true
+straw-engine.workspace = true
+straw-media.workspace = true
+straw-node.workspace = true
+straw-protocol.workspace = true
+straw-voice.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+reqwest = { workspace = true, features = ["json"] }
+tempfile.workspace = true
+tokio-tungstenite.workspace = true
+
+[lints]
+workspace = true
