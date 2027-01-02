@@ -126,6 +126,9 @@ pub struct HostPlayer {
     pub counters: Arc<Counters>,
     tracks: Arc<Mutex<HashMap<String, TrackRequest>>>,
     voice: tokio::sync::Mutex<Option<Link>>,
+    /// The voice session and channel this player was given, which its stream connection reuses.
+    /// Never shared: another user of this node may be in the same guild.
+    voice_session: Mutex<Option<(String, String)>>,
     stream: tokio::sync::Mutex<Option<Link>>,
     gate: Arc<Gate>,
     preview: AtomicBool,
@@ -210,6 +213,7 @@ impl HostPlayer {
             counters,
             tracks,
             voice: tokio::sync::Mutex::new(None),
+            voice_session: Mutex::new(None),
             stream: tokio::sync::Mutex::new(None),
             gate,
             preview: AtomicBool::new(false),
@@ -423,7 +427,7 @@ impl HostPlayer {
     }
 
     fn voice_info(&self, server: &VoiceServer) -> ConnectInfo {
-        lock(&VOICE_SESSIONS).insert(self.guild.to_string(), (server.session_id.clone(), server.channel_id.clone()));
+        *lock(&self.voice_session) = Some((server.session_id.clone(), server.channel_id.clone()));
         ConnectInfo {
             endpoint: server.endpoint.clone(),
             guild_id: Some(self.guild.to_string()),
@@ -440,7 +444,7 @@ impl HostPlayer {
     }
 
     fn stream_info(&self, server: &StreamServer) -> Option<ConnectInfo> {
-        let (session_id, channel_id) = lock(&VOICE_SESSIONS).get(&self.guild.to_string()).cloned()?;
+        let (session_id, channel_id) = lock(&self.voice_session).clone()?;
         Some(ConnectInfo {
             endpoint: server.endpoint.clone(),
             guild_id: Some(self.guild.to_string()),
@@ -456,10 +460,6 @@ impl HostPlayer {
         })
     }
 }
-
-/// Each guild's voice session and channel, which its stream connection reuses.
-static VOICE_SESSIONS: std::sync::LazyLock<Mutex<HashMap<String, (String, String)>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The ceiling announced in op 12 whatever the encoder's bitrate (ANNOUNCED_MAX_BITRATE).
 const ANNOUNCED_MAX_BITRATE: u32 = 10_000_000;
@@ -569,7 +569,7 @@ impl EnginePlayer for HostPlayer {
             if let Some(engine) = engine {
                 engine.join().await;
             }
-            lock(&VOICE_SESSIONS).remove(&self.guild.to_string());
+            *lock(&self.voice_session) = None;
         })
     }
 }
@@ -702,6 +702,40 @@ impl VoiceRelay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn two_users_in_one_guild_keep_their_own_voice_sessions() {
+        let guild = GuildId::from("100000000000000001");
+        let player =
+            |user: &str| HostPlayer::new(guild.clone(), user, Routes::default(), EventSink::new(guild.clone(), |_| {}));
+        let voice = |session: &str, channel: &str| VoiceServer {
+            token: "voice-token".into(),
+            endpoint: "voice.example".into(),
+            session_id: session.into(),
+            channel_id: channel.into(),
+        };
+        let stream = StreamServer {
+            stream_key: "key".into(),
+            rtc_server_id: "1".into(),
+            token: "stream-token".into(),
+            endpoint: "stream.example".into(),
+            codec: VideoCodec::H264,
+            video_extension: true,
+            rtx: true,
+            mode: straw_protocol::StreamMode::GoLive,
+        };
+        let (first, second) = (player("1"), player("2"));
+        first.voice_info(&voice("first-session", "10"));
+        second.voice_info(&voice("second-session", "20"));
+        let used = |player: &HostPlayer| {
+            player.stream_info(&stream).map(|info| (info.user_id, info.session_id, info.channel_id))
+        };
+        let expected = |user: &str, session: &str, channel: &str| Some((user.into(), session.into(), channel.into()));
+        assert_eq!(used(&first), expected("1", "first-session", "10"));
+        assert_eq!(used(&second), expected("2", "second-session", "20"));
+        second.destroy().await;
+        assert_eq!(used(&first), expected("1", "first-session", "10"), "one user leaving ends no one else's stream");
+    }
 
     #[tokio::test]
     async fn key_frame_requests_reach_the_encoder_at_most_once_a_second() {
