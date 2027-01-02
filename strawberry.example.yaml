@@ -44,6 +44,8 @@ wire:
   rich_extension: true
   # region: rotterdam           # unset: the region Discord marks optimal
   # payload_types: {av1: 96}
+  engine: python                # python | strawlink (media sent by Straw Player)
+  # straw_player: /usr/local/bin/straw-player   # unset: $STRAW_PLAYER, then PATH
 
 voice:                          # only `strawberry-cli` uses these
   # channel_id: "123456789012345678"

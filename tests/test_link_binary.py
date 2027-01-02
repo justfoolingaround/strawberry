@@ -1,0 +1,154 @@
+"""Straw Link against the real Straw Player binary: the two protocol halves agree.
+
+Skipped unless the binary is built (``cargo build -p straw-player``) or ``STRAW_PLAYER`` names it.
+"""
+
+import asyncio
+import os
+import socket
+import subprocess
+import wave
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+
+import aiohttp
+import pytest
+from pydantic import SecretStr
+from strawberry_link.client import LinkClient, LinkError
+from strawberry_link.models import (
+    GuildMessage,
+    PlanPatch,
+    PlayerPatch,
+    ResourceReleasedEvent,
+    StreamServerInfo,
+    TrackEndEvent,
+    TrackRequest,
+    TrackStartEvent,
+    VoiceServerInfo,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+BINARY = Path(
+    os.environ.get(
+        "STRAW_PLAYER", ROOT / "player" / "target" / "debug" / "straw-player"
+    )
+)
+PASSWORD = "binary-test-password"
+GUILD = "1001"
+
+pytestmark = pytest.mark.skipif(
+    not BINARY.is_file(), reason="straw-player is not built"
+)
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+@pytest.fixture
+def served() -> Iterator[str]:
+    port = free_port()
+    env = {**os.environ, "STRAW_PASSWORD": PASSWORD, "RUST_LOG": "warn"}
+    process = subprocess.Popen(
+        [str(BINARY), "serve", "--bind", f"127.0.0.1:{port}"],
+        env=env,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        for _ in range(100):
+            with socket.socket() as probe:
+                if probe.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            if process.poll() is not None:
+                pytest.fail("straw-player serve exited at start")
+            subprocess.run(["sleep", "0.05"], check=True)
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        process.terminate()
+        _ = process.wait(timeout=10)
+
+
+@pytest.fixture
+async def link(served: str) -> AsyncIterator[LinkClient]:
+    async with aiohttp.ClientSession() as http:
+        client = LinkClient(http, served, SecretStr(PASSWORD), "42", backoff=(0.05,))
+        _ = await client.connect()
+        try:
+            yield client
+        finally:
+            await client.close()
+
+
+def tone(folder: Path, seconds: float) -> Path:
+    path = folder / "tone.wav"
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(48000)
+        out.writeframes(b"\0\0" * int(48000 * seconds))
+    return path
+
+
+async def next_of[T](queue: asyncio.Queue[GuildMessage], kind: type[T]) -> T:
+    while True:
+        message = await asyncio.wait_for(queue.get(), timeout=20)
+        if isinstance(message, kind):
+            return message
+
+
+async def test_a_track_plays_and_its_events_parse_on_the_python_side(
+    link: LinkClient, tmp_path: Path
+):
+    messages: asyncio.Queue[GuildMessage] = asyncio.Queue()
+    _ = link.subscribe(GUILD, messages.put_nowait)
+    track = TrackRequest(
+        kind="media",
+        id="t1",
+        title="Tone",
+        url=str(tone(tmp_path, 1.0)),
+        resource_id="r1",
+    )
+    player = await link.update_player(GUILD, PlayerPatch(track=track))
+    assert player.guild_id == GUILD
+    started = await next_of(messages, TrackStartEvent)
+    assert (started.track.id, started.track.title) == ("t1", "Tone")
+    ended = await next_of(messages, TrackEndEvent)
+    assert (ended.track.id, ended.reason) == ("t1", "finished")
+    released = await next_of(messages, ResourceReleasedEvent)
+    assert released.resource_id == "r1"
+    info = await link.info()
+    assert info.version == "1"
+    assert "H264" in info.codecs.encode
+    await link.destroy_player(GUILD)
+
+
+async def test_a_full_go_live_patch_is_accepted_as_python_sends_it(link: LinkClient):
+    # Nothing listens at the endpoints: the player accepts the update, then loses the connections.
+    voice = VoiceServerInfo(
+        token="t", endpoint="127.0.0.1:9", session_id="s", channel_id="2"
+    )
+    stream = StreamServerInfo(
+        stream_key="guild:1001:2:42",
+        rtc_server_id="5",
+        token="t",
+        endpoint="127.0.0.1:9",
+    )
+    plan = PlanPatch(width=1280, height=720, fps=30, bitrate=4_000_000)
+    player = await link.update_player(
+        GUILD, PlayerPatch(voice=voice, stream=stream, plan=plan)
+    )
+    assert player.plan == plan
+    assert player.stream is not None
+    assert player.state.codec == "H264"
+    await link.destroy_player(GUILD)
+
+
+async def test_a_stream_without_voice_is_refused(link: LinkClient):
+    stream = StreamServerInfo(
+        stream_key="k", rtc_server_id="5", token="t", endpoint="127.0.0.1:9"
+    )
+    with pytest.raises(LinkError) as refused:
+        _ = await link.update_player(GUILD, PlayerPatch(stream=stream))
+    assert refused.value.status == 400

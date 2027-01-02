@@ -4,12 +4,12 @@ import asyncio
 import contextlib
 from collections.abc import AsyncGenerator, Callable
 
+from strawberry.app.engine import AnyPreview
 from strawberry.app.screens.constants import IDLE_CHECK_SECONDS
-from strawberry.core.playback.preview import Preview
 
 
 async def preview_frames(
-    preview: Preview, still_open: Callable[[], bool]
+    preview: AnyPreview, still_open: Callable[[], bool]
 ) -> AsyncGenerator[bytes]:
     """Newest picture first: a slow viewer skips ahead rather than falling behind."""
     loop = asyncio.get_running_loop()

@@ -45,7 +45,12 @@ from strawberry.core.signaling.gateway_types import (
     VoiceStateUpdateData,
     payload_of,
 )
-from strawberry.core.signaling.voice import VoiceConnection, VoiceServer, VoiceState
+from strawberry.core.signaling.voice import (
+    StreamServer,
+    VoiceConnection,
+    VoiceServer,
+    VoiceState,
+)
 from strawberry.core.transport import (
     StreamConnection,
     VoiceChannelConnection,
@@ -569,6 +574,34 @@ class DiscordGateway:
         video_extension: bool = True,
     ) -> StreamConnection:
         """Create a Go Live stream and return it connected and ready."""
+        server = await self.request_stream(voice_conn, preferred_region)
+        try:
+            conn = await create_stream_connection(
+                session,
+                user_id=voice_conn.state.user_id,
+                channel_id=voice_conn.state.channel_id,
+                session_id=voice_conn.state.session_id,
+                guild_id=voice_conn.state.guild_id,
+                stream_key=server.stream_key,
+                rtc_server_id=server.rtc_server_id,
+                endpoint=server.endpoint,
+                token=server.token,
+                video_codec=video_codec,
+                video_extension=video_extension,
+                dave_channel_id=str(int(server.rtc_server_id) - 1),
+            )
+        except BaseException:
+            await self.delete_stream(server.stream_key)
+            raise
+
+        conn.on_close = lambda: self.delete_stream(server.stream_key)
+        return conn
+
+    async def request_stream(
+        self, voice_conn: VoiceConnection, preferred_region: str | None = None
+    ) -> StreamServer:
+        """Ask Discord for a Go Live stream (STREAM_CREATE, then its server) without
+        connecting to it; the caller deletes it when done."""
         is_call = voice_conn.state.guild_id is None
 
         create_request: StreamCreateRequest = {
@@ -639,30 +672,12 @@ class DiscordGateway:
         stream_server_update = payload_of(
             stream_server_update_event, StreamServerUpdateData
         )
-        stream_key = stream_create["stream_key"]
-        rtc_server_id = stream_create["rtc_server_id"]
-
-        try:
-            conn = await create_stream_connection(
-                session,
-                user_id=voice_conn.state.user_id,
-                channel_id=voice_conn.state.channel_id,
-                session_id=voice_conn.state.session_id,
-                guild_id=voice_conn.state.guild_id,
-                stream_key=stream_key,
-                rtc_server_id=rtc_server_id,
-                endpoint=stream_server_update["endpoint"],
-                token=stream_server_update["token"],
-                video_codec=video_codec,
-                video_extension=video_extension,
-                dave_channel_id=str(int(rtc_server_id) - 1),
-            )
-        except BaseException:
-            await self.delete_stream(stream_key)
-            raise
-
-        conn.on_close = lambda: self.delete_stream(stream_key)
-        return conn
+        return StreamServer(
+            stream_key=stream_create["stream_key"],
+            rtc_server_id=stream_create["rtc_server_id"],
+            endpoint=stream_server_update["endpoint"],
+            token=stream_server_update["token"],
+        )
 
     async def delete_stream(self, stream_key: str) -> None:
         """Remove a Go Live stream. Safe to call more than once."""

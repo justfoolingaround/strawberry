@@ -13,6 +13,7 @@ from strawberry.common.logs import context, get_logger, hidden
 from strawberry.core.facade import open_source
 from strawberry.core.media.accel import Acceleration
 from strawberry.core.media.source import Resolver, Source
+from strawberry.core.playback import Playback
 from strawberry.ext.registry import Extensions
 
 logger = get_logger("webui.controller")
@@ -124,7 +125,9 @@ class Prefetch:
         source = open_source(
             entry.target, resolver=resolver, max_height=self._max_height()
         )
-        if stage is not None and stage.playback.codec is not None:
+        # Warmed only for a playback of this process: Straw Player reads its own.
+        local = stage is not None and isinstance(stage.playback, Playback)
+        if local and stage is not None and stage.playback.codec is not None:
             _ = source.configure(
                 stage.playback.codec,
                 profile=settings.profile,

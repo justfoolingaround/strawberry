@@ -10,9 +10,10 @@ from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Annotated, final
 
-from strawberry import Strawberry, VoiceSession
+from strawberry import Strawberry
 from strawberry.app.diagnostics import DeviceProfile, DeviceStore, DiagnosticsStatus
 from strawberry.app.diagnostics.constants import H264_FAMILY
+from strawberry.app.engine import AnyPlayback, AnyVoice, Engine
 from strawberry.app.errors import CommandError
 from strawberry.app.events.broadcast import (
     Broadcaster,
@@ -103,7 +104,6 @@ from strawberry.core.media.source import (
     SourceUnavailable,
     VideoPlan,
 )
-from strawberry.core.playback import Playback
 from strawberry.core.signaling.constants import CLOSE_CODE_MEANINGS, FATAL_CLOSE_CODES
 from strawberry.core.signaling.gateway import GatewayClosed
 from strawberry.ext.registry import Extensions, load_extensions
@@ -147,6 +147,7 @@ class Controller:
         ] = device if device is not None else DeviceProfile(DeviceStore(None))
         self.tuning: Tuning = tuning if tuning is not None else Tuning()
         self._wire: Wire = wire if wire is not None else Wire()
+        self._engine: Engine = Engine(self._wire)
         self._factory = client_factory
         self._start_at: Annotated[
             dict[str, float],
@@ -175,7 +176,7 @@ class Controller:
         set_private(self.settings.incognito)
         self._book.incognito = self.settings.incognito
         self._client: Strawberry | None = None
-        self._voice: VoiceSession | None = None
+        self._voice: AnyVoice | None = None
         self._channel: Channel | None = None
         self._voice_session: Annotated[
             str | None,
@@ -213,7 +214,7 @@ class Controller:
             Kind, "what the status screen is saying, when it is what is being sent"
         ] = "idle"
         self._slate_detail: str = ""
-        self._playback: Playback | None = None
+        self._playback: AnyPlayback | None = None
         self._last_position: float = 0.0
         self._last_seekable: Annotated[
             bool, "the item last played on the stream could be repositioned"
@@ -277,6 +278,7 @@ class Controller:
                 _ = task.cancel()
         await self._cancel_runner()
         await self._stages.close()
+        await self._engine.close()
         await self.extensions.close()
         for task in (self._ticker, self._supervisor):
             if task is not None:
@@ -377,7 +379,9 @@ class Controller:
             behind_live=self._behind_live(playback, position),
         )
 
-    def _behind_live(self, playback: Playback | None, position: float) -> float | None:
+    def _behind_live(
+        self, playback: AnyPlayback | None, position: float
+    ) -> float | None:
         """How far behind its broadcaster a live stream is, when it says."""
         address = self._address
         if playback is None or playback.seekable or not playback.started:
@@ -391,7 +395,7 @@ class Controller:
         upcoming = self.playlist.peek()
         return None if upcoming is None else self._ahead.ready(upcoming.item.id)
 
-    def _stream_health(self, playback: Playback | None) -> Health | None:
+    def _stream_health(self, playback: AnyPlayback | None) -> Health | None:
         if playback is None or self._status not in ("playing", "paused"):
             self._health.forget()
             return None
@@ -405,7 +409,7 @@ class Controller:
             missed_heartbeats=(beat.sent - beat.acked) if beat else 0,
         )
 
-    def _buffer_reading(self, playback: Playback) -> Buffering | None:
+    def _buffer_reading(self, playback: AnyPlayback) -> Buffering | None:
         stage = self._stages.stage
         counted = playback.buffer_bytes
         if stage is None or counted is None:
@@ -413,7 +417,7 @@ class Controller:
         return reading(counted[0], counted[1], stage.plan.bitrate)
 
     def _buffering(
-        self, playback: Playback | None, position: float, status: str
+        self, playback: AnyPlayback | None, position: float, status: str
     ) -> BufferingOut | None:
         stage = self._stages.stage
         if playback is None or stage is None or status != "playing":
@@ -612,7 +616,7 @@ class Controller:
                 logger.warning("could not carry on in {}: {}", channel.channel_id, exc)
         self._publish()
 
-    def _hold_if_left_paused(self, entry: Entry, playback: Playback) -> None:
+    def _hold_if_left_paused(self, entry: Entry, playback: AnyPlayback) -> None:
         if entry.item.id in self._start_paused:
             self._start_paused.discard(entry.item.id)
             playback.pause()
@@ -672,8 +676,8 @@ class Controller:
             self._keep_playing_item_for_the_next_channel()
             await self._leave_locked()
             try:
-                self._voice = await client.join(
-                    channel_id, guild_id, region=self._wire.region
+                self._voice = await self._engine.join(
+                    client, channel_id, guild_id, region=self._wire.region
                 )
             except Exception as exc:
                 raise CommandError(
@@ -933,7 +937,7 @@ class Controller:
                 )
         self._publish()
 
-    async def _settle_idle(self, voice: VoiceSession) -> None:
+    async def _settle_idle(self, voice: AnyVoice) -> None:
         """An idle stream goes back to its usual size: one an item was passed
         through at would keep the encoder busy for a status screen."""
         try:
@@ -1140,7 +1144,7 @@ class Controller:
         self._publish()
         return self.state()
 
-    def _require_playback(self) -> Playback:
+    def _require_playback(self) -> AnyPlayback:
         if self._playback is None:
             raise CommandError("nothing is playing")
         return self._playback
@@ -1270,7 +1274,7 @@ class Controller:
             stage.art.show(self._slate_message())
 
     async def _play_entry(
-        self, voice: VoiceSession, entry: Entry, start: float = 0.0
+        self, voice: AnyVoice, entry: Entry, start: float = 0.0
     ) -> float | None:
         """Play one item. Returns where to pick it up again if the stream had
         to be reopened under it, else None."""
@@ -1392,7 +1396,7 @@ class Controller:
         return None
 
     async def _connect_stage(
-        self, voice: VoiceSession, source: Source, stage: Stage | None
+        self, voice: AnyVoice, source: Source, stage: Stage | None
     ) -> Stage:
         """Make sure a stream is open that suits `source`."""
         self._phase = "Connecting to Discord..."
@@ -1554,7 +1558,7 @@ class Controller:
 
     async def _play_audio(
         self,
-        voice: VoiceSession,
+        voice: AnyVoice,
         source: Source,
         ended: asyncio.Future[str],
         entry: Entry,
@@ -1615,7 +1619,7 @@ class Controller:
             raise ConnectionError("lost the Discord connection")
         return MEDIA_LOST
 
-    def _start_review(self, playback: Playback) -> Callable[[], None]:
+    def _start_review(self, playback: AnyPlayback) -> Callable[[], None]:
         """Act on playback progress when it matters; returns how to stop."""
         progress = _Progress(flowing=playback.started)
         review = Review(
@@ -1632,7 +1636,7 @@ class Controller:
 
         return stop
 
-    def _review(self, playback: Playback, progress: _Progress) -> float | None:
+    def _review(self, playback: AnyPlayback, progress: _Progress) -> float | None:
         if playback.started != progress.flowing:
             progress.flowing = playback.started
             self._publish()
@@ -1641,7 +1645,9 @@ class Controller:
             self._review_milestones(playback, progress),
         )
 
-    def _review_buffer(self, playback: Playback, progress: _Progress) -> float | None:
+    def _review_buffer(
+        self, playback: AnyPlayback, progress: _Progress
+    ) -> float | None:
         now = self._clock()
         position = playback.position
         if playback.stalled:
@@ -1671,7 +1677,7 @@ class Controller:
             return min(BUFFERING_REFRESH, self.tuning.stall_after - waited)
         return BUFFERING_REFRESH
 
-    def _review_stall(self, playback: Playback) -> float | None:
+    def _review_stall(self, playback: AnyPlayback) -> float | None:
         """While the buffering screen is up: keep its numbers moving, and take
         it down once enough has refilled."""
         if playback.buffer_complete:
@@ -1688,7 +1694,7 @@ class Controller:
         return BUFFERING_REFRESH
 
     def _review_milestones(
-        self, playback: Playback, progress: _Progress
+        self, playback: AnyPlayback, progress: _Progress
     ) -> float | None:
         duration = playback.duration
         if duration is None or not playback.seekable or not progress.flowing:
@@ -1719,7 +1725,7 @@ class Controller:
             up_next=self.tuning.up_next,
         )
 
-    def _begin_stall(self, playback: Playback) -> None:
+    def _begin_stall(self, playback: AnyPlayback) -> None:
         self._stalls += 1
         stage = self._stages.stage
         line = self._buffer_reading(playback)
@@ -1734,13 +1740,13 @@ class Controller:
         else:
             self._sync_slate()
 
-    def _end_stall(self, playback: Playback) -> None:
+    def _end_stall(self, playback: AnyPlayback) -> None:
         _ = playback.unstall()
         self._sync_slate()
         self._publish()
 
     def _show_buffering(
-        self, playback: Playback, line: Buffering, *, live: bool
+        self, playback: AnyPlayback, line: Buffering, *, live: bool
     ) -> None:
         stage = self._stages.stage
         item = self._current

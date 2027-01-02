@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, final
 
+from strawberry.app.engine import AnyPreview
 from strawberry.app.library.still import still
 from strawberry.app.queue.playlist import Entry
 from strawberry.app.screens.constants import (
@@ -17,7 +18,6 @@ from strawberry.app.screens.constants import (
     PICTURE_REUSE_SECONDS,
     RELEASE_GRACE_SECONDS,
 )
-from strawberry.core.playback.preview import Preview
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,7 +25,9 @@ class NowPlaying:
     item_id: str
     position: float
     entry: Entry | None
-    preview: Annotated[Preview | None, "the open stream's preview, when there is one"]
+    preview: Annotated[
+        AnyPreview | None, "the open stream's preview, when there is one"
+    ]
     picture_on_wire: Annotated[
         bool, "whether the stream is carrying the item's picture, not a status screen"
     ]
@@ -57,7 +59,7 @@ class Artwork:
             self._taken_for, self._picture = moment, picture
         return self._picture
 
-    def _keep_decoding(self, preview: Preview) -> None:
+    def _keep_decoding(self, preview: AnyPreview) -> None:
         """The preview decodes only while someone listens; asking for artwork
         is a reason to, for a little while."""
         loop = asyncio.get_running_loop()

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Annotated, final
 
 from strawberry.app.diagnostics import DeviceProfile
+from strawberry.app.engine import AnyPlayback, AnyVoice
 from strawberry.app.models import Settings
 from strawberry.app.player.constants import CLOSE_SECONDS
 from strawberry.app.quality.plan import stage_key, stream_plan
@@ -14,10 +15,8 @@ from strawberry.app.screens.slate_art import Message, SlateArt
 from strawberry.app.settings.schema import Wire
 from strawberry.common.asyncx.quietly import quietly
 from strawberry.common.logs import get_logger
-from strawberry.core.facade import VoiceSession
 from strawberry.core.media.source import VideoPlan
 from strawberry.core.media.source.slate import SlateSource
-from strawberry.core.playback import Playback
 
 logger = get_logger("webui.controller")
 
@@ -27,7 +26,7 @@ class Stage:
     """The open stream: it outlives the items played on it."""
 
     stack: AsyncExitStack
-    playback: Playback
+    playback: AnyPlayback
     slate: SlateSource
     art: SlateArt
     plan: VideoPlan
@@ -73,7 +72,7 @@ class StageManager:
         self.stage: Stage | None = None
         self._lock = asyncio.Lock()
 
-    async def ensure(self, voice: VoiceSession) -> Stage:
+    async def ensure(self, voice: AnyVoice) -> Stage:
         """The stream, opened if it is not (or is not what the settings say)."""
         if self._settings().mode == "audio":
             raise StageRefused("voice only: nothing is streamed")
@@ -94,7 +93,7 @@ class StageManager:
         async with self._lock:
             await self._close_locked()
 
-    async def _open(self, voice: VoiceSession) -> Stage:
+    async def _open(self, voice: AnyVoice) -> Stage:
         settings = self._settings()
         plan = self._plan(settings)
         art = SlateArt()

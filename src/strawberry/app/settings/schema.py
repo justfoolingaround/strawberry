@@ -141,6 +141,14 @@ class Wire(Section):
     payload_types: dict[str, int] = Field(
         default_factory=dict, description="override a codec's payload type"
     )
+    engine: Annotated[
+        Literal["python", "strawlink"],
+        Field(description="who sends the media: this process, or Straw Player"),
+    ] = "python"
+    straw_player: Annotated[
+        Path | None,
+        Field(description="the straw-player binary; unset: $STRAW_PLAYER, then PATH"),
+    ] = None
 
 
 class Voice(Section):

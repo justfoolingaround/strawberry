@@ -140,6 +140,7 @@ class StreamServerUpdateData(TypedDict):
 
     endpoint: str
     token: str
+    stream_key: NotRequired[str]
 
 
 class IdentifyData(TypedDict):

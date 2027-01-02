@@ -867,18 +867,36 @@ class StreamConnection(BaseConnection):
     ) -> bool:
         if self.stream_key is None:
             raise ValueError("Stream key for the stream connection is not set")
+        return await upload_stream_preview(
+            session,
+            api_endpoint,
+            authorization_token,
+            self.stream_key,
+            preview,
+            preview_type,
+        )
 
-        async with session.post(
-            f"{api_endpoint}/streams/{self.stream_key}/preview",
-            headers={"Authorization": authorization_token},
-            json={
-                "thumbnail": (
-                    f"data:{preview_type};base64,"
-                    f"{base64.b64encode(preview).decode('utf-8')}"
-                )
-            },
-        ) as response:
-            return response.status == HTTPStatus.NO_CONTENT
+
+async def upload_stream_preview(
+    session: aiohttp.ClientSession,
+    api_endpoint: str,
+    authorization_token: str,
+    stream_key: str,
+    preview: bytes,
+    preview_type: str = "image/jpeg",
+) -> bool:
+    """Set the thumbnail Discord shows for a Go Live stream; True if it took it."""
+    async with session.post(
+        f"{api_endpoint}/streams/{stream_key}/preview",
+        headers={"Authorization": authorization_token},
+        json={
+            "thumbnail": (
+                f"data:{preview_type};base64,"
+                f"{base64.b64encode(preview).decode('utf-8')}"
+            )
+        },
+    ) as response:
+        return response.status == HTTPStatus.NO_CONTENT
 
 
 class VoiceChannelConnection(StreamConnection):

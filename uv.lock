@@ -16,6 +16,7 @@ resolution-markers = [
 members = [
     "strawberry",
     "strawberry-cli",
+    "strawberry-link",
     "strawberry-webui",
 ]
 
@@ -2523,6 +2524,7 @@ dependencies = [
 [package.dev-dependencies]
 apps = [
     { name = "strawberry-cli" },
+    { name = "strawberry-link" },
     { name = "strawberry-webui" },
 ]
 dev = [
@@ -2578,6 +2580,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 apps = [
     { name = "strawberry-cli", editable = "cli" },
+    { name = "strawberry-link", editable = "link" },
     { name = "strawberry-webui", editable = "webui" },
 ]
 dev = [
@@ -2616,6 +2619,27 @@ requires-dist = [
     { name = "click", specifier = ">=8.5.0" },
     { name = "strawberry", editable = "." },
     { name = "uvloop", specifier = ">=0.23.0" },
+]
+
+[[package]]
+name = "strawberry-link"
+version = "0.1.0"
+source = { editable = "link" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "loguru" },
+    { name = "pillow" },
+    { name = "pydantic" },
+    { name = "strawberry" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", specifier = ">=3.9.0" },
+    { name = "loguru", specifier = ">=0.8.0" },
+    { name = "pillow", specifier = ">=13.0.0" },
+    { name = "pydantic", specifier = ">=2.13.5" },
+    { name = "strawberry", editable = "." },
 ]
 
 [[package]]

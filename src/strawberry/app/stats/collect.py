@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable
 from typing import Literal
 
+from strawberry.app.engine import AnyPlayback
 from strawberry.app.stats.constants import BITS_PER_BYTE, KILOBIT
 from strawberry.app.stats.models import (
     BufferOut,
@@ -17,7 +18,6 @@ from strawberry.app.stats.models import (
 from strawberry.app.stats.process import LoopLag, ProcessMeter
 from strawberry.app.stats.sampler import RateMeter, Totals
 from strawberry.core.media.source import VideoPlan
-from strawberry.core.playback import Playback
 from strawberry.core.transport.state import ConnectionSnapshot
 
 type MediaKind = Literal["stream", "voice"]
@@ -54,7 +54,7 @@ def _feedback(link: ConnectionSnapshot) -> FeedbackOut:
     )
 
 
-def _buffer(playback: Playback) -> BufferOut:
+def _buffer(playback: AnyPlayback) -> BufferOut:
     until = playback.buffered_until
     counted = playback.buffer_bytes
     return BufferOut(
@@ -100,7 +100,7 @@ class StatsCollector:
         *,
         connected: bool,
         gateway_ms: float | None,
-        playback: Playback | None,
+        playback: AnyPlayback | None,
         plan: VideoPlan | None,
         kind: MediaKind | None,
         stalls: int,

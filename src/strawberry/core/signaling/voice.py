@@ -6,9 +6,9 @@ VOICE_SERVER_UPDATE payloads. The actual media connection lives in
 strawberry.core.transport (UDP + DAVE, see stream_connection.py).
 """
 
-from typing import Annotated
+from typing import Annotated, ClassVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class VoiceState(BaseModel):
@@ -44,3 +44,14 @@ class VoiceServer(BaseModel):
 class VoiceConnection(BaseModel):
     state: VoiceState
     server: VoiceServer
+
+
+class StreamServer(BaseModel):
+    """A Go Live stream Discord made: where to connect it, not yet connected."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    stream_key: str
+    rtc_server_id: str
+    endpoint: str
+    token: Annotated[str, Field(repr=False)]
