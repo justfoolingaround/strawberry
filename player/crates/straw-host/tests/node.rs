@@ -161,9 +161,10 @@ async fn updates_that_cannot_apply_are_refused_whole() {
     let node = start().await;
     let (_socket, session) = node.connect().await;
     let stream = json!({"streamKey": "k", "rtcServerId": "5", "token": "t", "endpoint": "e.invalid", "codec": "H264",
-        "videoExtension": true, "rtx": true, "mode": "goLive"});
+        "videoExtension": true, "rtx": true, "mode": "go_live"});
     let (status, body) = node.update(&session, json!({"stream": stream})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["message"].as_str().unwrap().contains("voice connection"), "refused for the right reason: {body}");
     let (status, body) = node.update(&session, json!({"position": 10.0})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     let (status, info) = node.call(Method::GET, "/v1/info", None).await;
