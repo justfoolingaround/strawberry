@@ -4,6 +4,7 @@ Skipped unless the binary is built (``cargo build -p straw-player``) or ``STRAW_
 """
 
 import asyncio
+import itertools
 import os
 import socket
 import subprocess
@@ -99,6 +100,27 @@ async def next_of[T](queue: asyncio.Queue[GuildMessage], kind: type[T]) -> T:
         message = await asyncio.wait_for(queue.get(), timeout=20)
         if isinstance(message, kind):
             return message
+
+
+async def test_every_call_gets_its_own_reply_whatever_was_cancelled(link: LinkClient):
+    """An HTTP library that loses track of a reused connection hands one call another's
+    reply, or cancels the caller: a stream then fails to start, or a leave never ends."""
+    until = time.monotonic() + 2.0
+
+    async def busy(guild: str) -> None:
+        for turn in itertools.count():
+            if time.monotonic() > until:
+                return
+            patch = PlayerPatch(paused=False)
+            assert (await link.update_player(guild, patch)).guild_id == guild
+            call = link.destroy_player if turn % 2 else link.preview
+            abandoned = asyncio.ensure_future(call(guild))
+            await asyncio.sleep(turn % 41 / 10_000)  # up to 4 ms: before, during, after
+            _ = abandoned.cancel()
+            _ = await asyncio.gather(abandoned, return_exceptions=True)
+            await link.destroy_player(guild)
+
+    _ = await asyncio.gather(*(busy(str(2000 + n)) for n in range(8)))
 
 
 async def test_a_track_plays_and_its_events_parse_on_the_python_side(
