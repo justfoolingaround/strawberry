@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[workspace.dependencies]
+straw-av = { path = "crates/straw-av" }
+straw-diag = { path = "crates/straw-diag" }
+# Thin, RAII wrappers over the system FFmpeg (hardware device and frames contexts
+# included). Pinned: few maintainers, and the bindings must match the headers.
+rsmpeg = { version = "=0.18.0", default-features = false, features = ["ffmpeg7_1", "link_system_ffmpeg"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+process-wrap = { version = "11", default-features = false, features = ["std", "process-group"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace.lints.rust]
+# Only each crate's `ffi` module may opt back in.
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+doc_markdown = "allow"
+missing_panics_doc = "allow"
+similar_names = "allow"
+
+[profile.release]
+debug = 1

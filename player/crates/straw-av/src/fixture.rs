@@ -1,0 +1,106 @@
+//! Synthetic pictures and clips: moving detail, no network, nothing private.
+
+use std::ffi::CString;
+use std::path::Path;
+
+use rsmpeg::avfilter::{AVFilter, AVFilterGraph};
+use rsmpeg::avformat::AVFormatContextOutput;
+use rsmpeg::avutil::AVFrame;
+use rsmpeg::error::RsmpegError;
+use rsmpeg::ffi;
+
+use crate::codec::{EncoderRequest, X264};
+use crate::encode::Encoder;
+use crate::error::{AvError, Context, Result};
+
+/// Moving grain: real detail for the encoder and the decoder to chew on.
+pub const NOISE: &str = "alls=12:allf=t+u";
+/// Bits per pixel per picture, about what a streaming site spends on 1080p60 H.264.
+pub const BITS_PER_PIXEL: f64 = 0.072;
+/// Fast to make, yet CABAC-coded like real sources; ultrafast decodes too cheaply.
+pub const PRESET: &str = "superfast";
+/// B-frames as real sources have them.
+pub const B_FRAMES: &str = "2";
+
+/// ffmpeg's testsrc2 with grain: up to `count` pictures of `seconds` of pattern.
+pub fn pictures(width: i32, height: i32, fps: i32, seconds: f64, count: usize) -> Result<Vec<AVFrame>> {
+    let graph = AVFilterGraph::new();
+    let made = {
+        let source = AVFilter::get_by_name(c"testsrc2").ok_or_else(|| AvError::Unavailable("testsrc2".into()))?;
+        let noise = AVFilter::get_by_name(c"noise").ok_or_else(|| AvError::Unavailable("noise".into()))?;
+        let sink = AVFilter::get_by_name(c"buffersink").ok_or_else(|| AvError::Unavailable("buffersink".into()))?;
+        let args = CString::new(format!("size={width}x{height}:rate={fps}:duration={seconds}")).expect("digits");
+        let grain = CString::new(NOISE).expect("static");
+        let mut pattern = graph.create_filter_context(&source, c"pattern", Some(&args)).at("testsrc2")?;
+        let mut noisy = graph.create_filter_context(&noise, c"grain", Some(&grain)).at("noise")?;
+        let mut out = graph.create_filter_context(&sink, c"out", None).at("buffersink")?;
+        pattern.link(0, &mut noisy, 0).at("link")?;
+        noisy.link(0, &mut out, 0).at("link")?;
+        graph.config().at("pattern graph")?;
+        let mut made = Vec::new();
+        let mut sink = graph.get_filter(c"out").ok_or_else(|| AvError::Invalid("sink gone".into()))?;
+        while made.len() < count {
+            match sink.buffersink_get_frame(None) {
+                Ok(mut frame) => {
+                    // testsrc2 marks every picture as a key frame; encoders would obey.
+                    frame.set_pict_type(ffi::AV_PICTURE_TYPE_NONE);
+                    made.push(frame);
+                }
+                Err(RsmpegError::BufferSinkEofError | RsmpegError::BufferSinkDrainError) => break,
+                Err(source) => return Err(AvError::Ffmpeg { what: "pattern", source }),
+            }
+        }
+        made
+    };
+    Ok(made)
+}
+
+/// What a streaming site spends on this size and rate (1080p60: ~9 Mb/s).
+#[must_use]
+pub fn fixture_bitrate(width: i32, height: i32, fps: i32) -> i64 {
+    (f64::from(width) * f64::from(height) * f64::from(fps) * BITS_PER_PIXEL) as i64
+}
+
+/// Write an H.264 MP4 like a real source: High profile, B-frames, 1 s GOP.
+pub fn make_clip(path: &Path, width: i32, height: i32, fps: i32, seconds: f64) -> Result<()> {
+    let frames = pictures(width, height, fps, seconds, usize::MAX)?;
+    let url =
+        CString::new(path.to_string_lossy().as_bytes()).map_err(|_| AvError::Invalid("a NUL in the path".into()))?;
+    let mut output = AVFormatContextOutput::create(&url).at("create clip")?;
+    let request = EncoderRequest { width, height, fps, bitrate: fixture_bitrate(width, height, fps) };
+    let mut encoder = Encoder::new(X264, request)?.with_global_header();
+    // The fixture wants a source-like High profile stream, not the stream's setup.
+    encoder.source_like(PRESET, B_FRAMES);
+    let mut packets = Vec::new();
+    let mut frames = frames.into_iter();
+    let Some(mut first) = frames.next() else {
+        return Err(AvError::Invalid("the pattern made no pictures".into()));
+    };
+    encoder.send(Some(&mut first), &mut packets)?;
+    let time_base = encoder.time_base();
+    {
+        let context = encoder.context().ok_or_else(|| AvError::Invalid("encoder did not open".into()))?;
+        let mut stream = output.new_stream();
+        stream.set_codecpar(context.extract_codecpar());
+        stream.set_time_base(time_base);
+    }
+    output.write_header(&mut None).at("clip header")?;
+    let stream_base = output.streams()[0].time_base;
+    let write = |output: &mut AVFormatContextOutput, packets: &mut Vec<rsmpeg::avcodec::AVPacket>| -> Result<()> {
+        for mut packet in packets.drain(..) {
+            packet.rescale_ts(time_base, stream_base);
+            packet.set_stream_index(0);
+            output.interleaved_write_frame(&mut packet).at("write clip")?;
+        }
+        Ok(())
+    };
+    write(&mut output, &mut packets)?;
+    for mut frame in frames {
+        encoder.send(Some(&mut frame), &mut packets)?;
+        write(&mut output, &mut packets)?;
+    }
+    encoder.send(None, &mut packets)?;
+    write(&mut output, &mut packets)?;
+    output.write_trailer().at("clip trailer")?;
+    Ok(())
+}

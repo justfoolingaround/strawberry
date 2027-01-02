@@ -1,0 +1,181 @@
+//! How each H.264 encoder is set up for a low-latency stream without B-frames.
+//!
+//! Mirrors the Python client's `core/media/accel/encoders.py` and the H.264 row of
+//! `core/media/codecs/specs.py`, so a survey measures what a stream will run.
+
+use rsmpeg::ffi;
+
+use crate::SOFTWARE;
+
+/// The Raspberry Pi's VideoCore H.264 block, through V4L2 memory-to-memory.
+pub const V4L2_H264: &str = "h264_v4l2m2m";
+/// NVIDIA's H.264 encoder.
+pub const NVENC_H264: &str = "h264_nvenc";
+/// Intel Quick Sync's H.264 encoder.
+pub const QSV_H264: &str = "h264_qsv";
+/// NVIDIA's H.264 decoder.
+pub const CUVID_H264: &str = "h264_cuvid";
+/// The software H.264 encoder.
+pub const X264: &str = "libx264";
+
+/// The in-process hardware encoders that can be set up.
+pub const HARDWARE_ENCODERS: [&str; 3] = [V4L2_H264, NVENC_H264, QSV_H264];
+/// The in-process hardware decoders that can be set up.
+pub const HARDWARE_DECODERS: [&str; 2] = [V4L2_H264, CUVID_H264];
+
+/// Encoder capture buffers; the default 4-8 loses pictures when the reader is late.
+pub const V4L2_ENCODE_BUFFERS: u32 = 32;
+/// Decoder capture buffers: frames held beyond the pool stall the decoder.
+pub const V4L2_DECODE_BUFFERS: u32 = 24;
+/// Above this size the VideoCore encoder refuses any declared rate over 30 fps.
+pub const V4L2_RATE_LIMIT_PIXELS: i32 = 1280 * 720;
+/// The rate told to the VideoCore encoder for larger pictures; it keeps up with more.
+pub const V4L2_DECLARED_FPS: i32 = 30;
+/// `AV_PROFILE_H264_CONSTRAINED_BASELINE`: what every Discord client decodes.
+pub const CONSTRAINED_BASELINE: i32 = 0x42 | 0x200;
+
+/// What a stream asks of an encoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncoderRequest {
+    /// Picture width.
+    pub width: i32,
+    /// Picture height.
+    pub height: i32,
+    /// Pictures per second.
+    pub fps: i32,
+    /// Target bits per second.
+    pub bitrate: i64,
+}
+
+/// The settings one encoder needs for `EncoderRequest`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncoderSetup {
+    /// FFmpeg's name for the encoder.
+    pub codec: &'static str,
+    /// The rate the encoder is told (the VideoCore refuses more at large sizes).
+    pub declared_fps: i32,
+    /// Bits per second, scaled to the declared rate.
+    pub bit_rate: i64,
+    /// The software picture layout it takes.
+    pub pix_fmt: ffi::AVPixelFormat,
+    /// Whether it takes DRM PRIME pictures straight from a V4L2 decoder.
+    pub accepts_drm: bool,
+    /// Encoder options, as FFmpeg names them.
+    pub options: Vec<(&'static str, String)>,
+}
+
+/// The setup for encoder `name` (`software` is libx264), or `None` if unknown.
+#[must_use]
+pub fn setup(name: &str, request: &EncoderRequest) -> Option<EncoderSetup> {
+    let kbps = (request.bitrate / 1000).max(1);
+    let keyint = request.fps.max(1);
+    let plain = |codec, options| EncoderSetup {
+        codec,
+        declared_fps: request.fps,
+        bit_rate: request.bitrate,
+        pix_fmt: ffi::AV_PIX_FMT_YUV420P,
+        accepts_drm: false,
+        options,
+    };
+    match name {
+        SOFTWARE | X264 => {
+            let params = format!(
+                "vbv-maxrate={kbps}:vbv-bufsize={kbps}:keyint={keyint}:min-keyint={keyint}\
+                 :scenecut=0:nal-hrd=cbr:sliced-threads=0"
+            );
+            let mut made = plain(
+                X264,
+                vec![
+                    ("preset", "veryfast".into()),
+                    ("tune", "zerolatency".into()),
+                    ("profile", "baseline".into()),
+                    ("forced-idr", "1".into()),
+                    ("crf", "23".into()),
+                    ("x264-params", params),
+                ],
+            );
+            made.bit_rate = 0;
+            Some(made)
+        }
+        V4L2_H264 => {
+            let mut declared = request.fps;
+            if request.width * request.height > V4L2_RATE_LIMIT_PIXELS {
+                declared = declared.min(V4L2_DECLARED_FPS);
+            }
+            let share = f64::from(declared) / f64::from(request.fps.max(1));
+            Some(EncoderSetup {
+                codec: V4L2_H264,
+                declared_fps: declared,
+                bit_rate: (request.bitrate as f64 * share) as i64,
+                pix_fmt: ffi::AV_PIX_FMT_YUV420P,
+                accepts_drm: true,
+                options: vec![
+                    ("num_capture_buffers", V4L2_ENCODE_BUFFERS.to_string()),
+                    ("profile", CONSTRAINED_BASELINE.to_string()),
+                ],
+            })
+        }
+        NVENC_H264 => Some(plain(
+            NVENC_H264,
+            vec![
+                ("preset", "p4".into()),
+                ("tune", "ll".into()),
+                ("rc", "cbr".into()),
+                ("zerolatency", "1".into()),
+                ("forced-idr", "1".into()),
+                ("delay", "0".into()),
+                ("profile", "baseline".into()),
+                ("maxrate", request.bitrate.to_string()),
+                ("bufsize", request.bitrate.to_string()),
+            ],
+        )),
+        QSV_H264 => {
+            let mut made = plain(
+                QSV_H264,
+                vec![
+                    ("preset", "veryfast".into()),
+                    ("look_ahead", "0".into()),
+                    ("async_depth", "1".into()),
+                    ("forced_idr", "1".into()),
+                    ("profile", "baseline".into()),
+                ],
+            );
+            made.pix_fmt = ffi::AV_PIX_FMT_NV12;
+            Some(made)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(width: i32, height: i32, fps: i32) -> EncoderRequest {
+        EncoderRequest { width, height, fps, bitrate: 6_000_000 }
+    }
+
+    #[test]
+    fn the_videocore_is_told_30_fps_above_720p_with_the_bitrate_per_picture_kept() {
+        let big = setup(V4L2_H264, &request(1920, 1080, 60)).unwrap();
+        assert_eq!((big.declared_fps, big.bit_rate), (30, 3_000_000));
+        let small = setup(V4L2_H264, &request(1280, 720, 60)).unwrap();
+        assert_eq!((small.declared_fps, small.bit_rate), (60, 6_000_000));
+        assert!(big.accepts_drm);
+    }
+
+    #[test]
+    fn software_is_libx264_capped_by_vbv_at_the_stream_bitrate() {
+        let made = setup(SOFTWARE, &request(1280, 720, 30)).unwrap();
+        assert_eq!(made.codec, X264);
+        let params = &made.options.iter().find(|(k, _)| *k == "x264-params").unwrap().1;
+        assert!(params.contains("vbv-maxrate=6000:") && params.contains("keyint=30:"));
+        assert!(!made.accepts_drm);
+    }
+
+    #[test]
+    fn quick_sync_takes_nv12_and_unknown_encoders_have_no_setup() {
+        assert_eq!(setup(QSV_H264, &request(1280, 720, 30)).unwrap().pix_fmt, ffi::AV_PIX_FMT_NV12);
+        assert!(setup("h264_amf", &request(1280, 720, 30)).is_none());
+    }
+}

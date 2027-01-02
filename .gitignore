@@ -170,3 +170,6 @@ strawberry.yml
 
 # working notes, tests and tools: kept out of git
 workspace/
+
+# strawlink: Rust build output
+player/target/

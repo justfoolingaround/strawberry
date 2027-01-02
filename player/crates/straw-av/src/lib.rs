@@ -1,0 +1,24 @@
+//! Straw Player's FFmpeg layer, over the system's own FFmpeg.
+//!
+//! Decoders, encoders and the scaler between them, in software or on hardware
+//! (V4L2 on a Raspberry Pi, NVENC/CUVID, Quick Sync). On a Pi, pictures stay in
+//! the media block's memory (DRM PRIME) from decoder to encoder. Every `unsafe`
+//! line lives in [`ffi`]-private code; the rest is safe Rust over `rsmpeg`.
+
+pub mod codec;
+pub mod decode;
+pub mod encode;
+pub mod error;
+pub mod fit;
+pub mod fixture;
+pub mod input;
+
+#[allow(unsafe_code)]
+mod ffi;
+
+pub use error::{AvError, Result};
+pub use ffi::{DrmLayout, cpu_seconds, drm_layout, libavcodec_version, packet_data, quiet_logs, version};
+pub use rsmpeg;
+
+/// The name of the plain CPU path, for encoders and decoders alike.
+pub const SOFTWARE: &str = "software";
