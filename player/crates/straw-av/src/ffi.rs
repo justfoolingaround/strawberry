@@ -899,17 +899,154 @@ unsafe extern "C" fn interrupted(opaque: *mut std::ffi::c_void) -> i32 {
     i32::from(flag.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-/// Open `url` with demuxer/protocol `options`; `cancel` interrupts any wait.
+/// The longest playlist read whole.
+const PLAYLIST_LIMIT: usize = 32 << 20;
+
+type IoOpen = unsafe extern "C" fn(
+    *mut ffi::AVFormatContext,
+    *mut *mut ffi::AVIOContext,
+    *const std::ffi::c_char,
+    std::ffi::c_int,
+    *mut *mut ffi::AVDictionary,
+) -> std::ffi::c_int;
+
+/// What [`open_cut`] needs while an input opens.
+struct Cutting {
+    open: IoOpen,
+    begin: f64,
+    /// Seconds left out of the first playlist cut (the length FFmpeg reports misses them).
+    first: Option<f64>,
+    /// The fewest seconds left out of any (the earliest stream starts that much late).
+    least: f64,
+}
+
+/// `io_open` while an input opens: FFmpeg's own, but a playlist is cut to begin at the wanted
+/// moment (see [`crate::playlist`]).
+unsafe extern "C" fn open_cut(
+    context: *mut ffi::AVFormatContext,
+    pb: *mut *mut ffi::AVIOContext,
+    url: *const std::ffi::c_char,
+    flags: std::ffi::c_int,
+    options: *mut *mut ffi::AVDictionary,
+) -> std::ffi::c_int {
+    // SAFETY: `open_input` sets the opaque to a `Cutting` that outlives the opening, and takes
+    // this callback off before it goes; FFmpeg calls it from that one thread. The rest are
+    // FFmpeg's own arguments, passed on to its own callback, which fills `pb` on success.
+    unsafe {
+        let cutting = &mut *(*context).opaque.cast::<Cutting>();
+        let code = (cutting.open)(context, pb, url, flags, options);
+        if code < 0 || flags & ffi::AVIO_FLAG_WRITE as i32 != 0 || !is_playlist(*pb) {
+            return code;
+        }
+        let Some(text) = read_whole(*pb) else {
+            return refuse(context, pb);
+        };
+        // Else a second playlist would come over the first one's connection, past this callback.
+        if !(*context).priv_data.is_null() {
+            ffi::av_opt_set_int((*context).priv_data, c"http_persistent".as_ptr(), 0, 0);
+        }
+        let cut = std::str::from_utf8(&text).ok().and_then(|t| crate::playlist::beginning_at(t, cutting.begin));
+        let text = match cut {
+            Some((cut, skipped)) => {
+                cutting.least = cutting.first.map_or(skipped, |_| cutting.least.min(skipped));
+                cutting.first.get_or_insert(skipped);
+                cut.into_bytes()
+            }
+            None => text,
+        };
+        if put_back(*pb, &text) { code } else { refuse(context, pb) }
+    }
+}
+
+/// Close what was just opened and fail the opening.
+unsafe fn refuse(context: *mut ffi::AVFormatContext, pb: *mut *mut ffi::AVIOContext) -> std::ffi::c_int {
+    // SAFETY: `pb` holds a context FFmpeg's io_open just made for `context`.
+    unsafe {
+        if let Some(close) = (*context).io_close2 {
+            close(context, *pb);
+        }
+        *pb = std::ptr::null_mut();
+    }
+    ffi::AVERROR_INVALIDDATA
+}
+
+/// Whether what `pb` (just opened) gives starts as a playlist does; nothing is consumed.
+unsafe fn is_playlist(pb: *mut ffi::AVIOContext) -> bool {
+    // SAFETY: a live context; reading one byte fills its buffer, and stepping back over that
+    // byte stays inside it. `buf_ptr..buf_end` is what was read and not yet taken.
+    unsafe {
+        if (*pb).buf_ptr == (*pb).buf_end {
+            ffi::avio_r8(pb);
+            if (*pb).buf_ptr == (*pb).buffer {
+                return false; // nothing came
+            }
+            (*pb).buf_ptr = (*pb).buf_ptr.sub(1);
+        }
+        let waiting = usize::try_from((*pb).buf_end.offset_from((*pb).buf_ptr)).unwrap_or(0);
+        std::slice::from_raw_parts((*pb).buf_ptr, waiting).starts_with(crate::playlist::MARK.as_bytes())
+    }
+}
+
+/// The rest of `pb`; `None` if it fails or never ends.
+unsafe fn read_whole(pb: *mut ffi::AVIOContext) -> Option<Vec<u8>> {
+    let mut all = Vec::new();
+    let mut part = [0_u8; 8 << 10];
+    loop {
+        // SAFETY: a live context, and a buffer of the length given.
+        let read = unsafe { ffi::avio_read(pb, part.as_mut_ptr(), part.len() as i32) };
+        match usize::try_from(read) {
+            Ok(0) => return Some(all),
+            Ok(read) if all.len() + read <= PLAYLIST_LIMIT => all.extend_from_slice(&part[..read]),
+            Err(_) if read == ffi::AVERROR_EOF => return Some(all),
+            _ => return None,
+        }
+    }
+}
+
+/// Make `text` what `pb`, read to its end, gives next.
+unsafe fn put_back(pb: *mut ffi::AVIOContext, text: &[u8]) -> bool {
+    // SAFETY: the buffer is replaced as avio_alloc_context documents it may be: by one from
+    // av_malloc, the old one freed, with every pointer into it moved.
+    unsafe {
+        let buffer = ffi::av_malloc(text.len().max(1)).cast::<u8>();
+        if buffer.is_null() {
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(text.as_ptr(), buffer, text.len());
+        ffi::av_free((*pb).buffer.cast());
+        (*pb).buffer = buffer;
+        (*pb).buffer_size = text.len().max(1) as i32;
+        (*pb).buf_ptr = buffer;
+        (*pb).buf_end = buffer.add(text.len());
+        (*pb).pos = text.len() as i64;
+        (*pb).eof_reached = 0;
+    }
+    true
+}
+
+/// How an input's playlist was cut, in seconds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cut {
+    /// What the reported length misses.
+    pub(crate) length: f64,
+    /// How much later than the whole its first stream starts.
+    pub(crate) start: f64,
+}
+
+/// Open `url` with demuxer/protocol `options`; `cancel` interrupts any wait. An HLS stream that
+/// FFmpeg could not seek in is opened at the segment holding `begin`, and the cut is returned.
 pub(crate) fn open_input(
     url: &CStr,
     options: &[(std::ffi::CString, std::ffi::CString)],
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> crate::Result<rsmpeg::avformat::AVFormatContextInput> {
+    begin: f64,
+) -> crate::Result<(rsmpeg::avformat::AVFormatContextInput, Option<Cut>)> {
     // SAFETY: a context is allocated here and handed to avformat_open_input,
     // which frees it on failure; on success it is wrapped (and then owned) by
     // AVFormatContextInput. The dictionary is built, passed and freed here. The
     // interrupt opaque points into `cancel`, which the caller keeps alive as
-    // long as the context.
+    // long as the context. `cutting` outlives the opening, and is taken off the
+    // context right after it.
     unsafe {
         let mut context = ffi::avformat_alloc_context();
         if context.is_null() {
@@ -917,6 +1054,14 @@ pub(crate) fn open_input(
         }
         (*context).interrupt_callback.callback = Some(interrupted);
         (*context).interrupt_callback.opaque = std::sync::Arc::as_ptr(cancel).cast_mut().cast();
+        let plain = (*context).io_open;
+        let mut cutting = plain.map(|open| Cutting { open, begin, first: None, least: 0.0 });
+        if begin > 0.0
+            && let Some(cutting) = cutting.as_mut()
+        {
+            (*context).opaque = std::ptr::from_mut(cutting).cast();
+            (*context).io_open = Some(open_cut);
+        }
         let mut dict: *mut ffi::AVDictionary = std::ptr::null_mut();
         for (key, value) in options {
             if ffi::av_dict_set(&raw mut dict, key.as_ptr(), value.as_ptr(), 0) < 0 {
@@ -936,6 +1081,9 @@ pub(crate) fn open_input(
         let input = rsmpeg::avformat::AVFormatContextInput::from_raw(
             std::ptr::NonNull::new(context).expect("opened contexts are not null"),
         );
+        (*context).io_open = plain;
+        (*context).opaque = std::ptr::null_mut();
+        let cut = cutting.and_then(|c| c.first.map(|length| Cut { length, start: c.least }));
         let code = ffi::avformat_find_stream_info(context, std::ptr::null_mut());
         if code < 0 {
             return Err(crate::AvError::Ffmpeg {
@@ -943,7 +1091,7 @@ pub(crate) fn open_input(
                 source: rsmpeg::error::RsmpegError::AVError(code),
             });
         }
-        Ok(input)
+        Ok((input, cut))
     }
 }
 

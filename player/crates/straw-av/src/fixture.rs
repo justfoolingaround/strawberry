@@ -5,6 +5,7 @@ use std::path::Path;
 
 use rsmpeg::avfilter::{AVFilter, AVFilterGraph};
 use rsmpeg::avformat::AVFormatContextOutput;
+use rsmpeg::avutil::AVDictionary;
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 
@@ -79,6 +80,25 @@ pub fn make_clip_from(
     codec: Codec,
     start: f64,
 ) -> Result<()> {
+    write_clip(path, [width, height, fps], seconds, codec, start, None)
+}
+
+/// An H.264 clip as finished HLS at `path` (an `.m3u8`), in 2 s segments beside it: fragmented
+/// MP4, or MPEG-TS.
+pub fn make_hls(path: &Path, width: i32, height: i32, fps: i32, seconds: f64, mp4: bool) -> Result<()> {
+    let options = AVDictionary::new(c"hls_time", c"2", 0).set(c"hls_playlist_type", c"vod", 0);
+    let options = if mp4 { options.set(c"hls_segment_type", c"fmp4", 0) } else { options };
+    write_clip(path, [width, height, fps], seconds, Codec::H264, 0.0, Some(options))
+}
+
+fn write_clip(
+    path: &Path,
+    [width, height, fps]: [i32; 3],
+    seconds: f64,
+    codec: Codec,
+    start: f64,
+    mut options: Option<AVDictionary>,
+) -> Result<()> {
     let frames = pictures(width, height, fps, seconds, usize::MAX)?;
     let url =
         CString::new(path.to_string_lossy().as_bytes()).map_err(|_| AvError::Invalid("a NUL in the path".into()))?;
@@ -102,7 +122,7 @@ pub fn make_clip_from(
         stream.set_codecpar(context.extract_codecpar());
         stream.set_time_base(time_base.raw());
     }
-    output.write_header(&mut None).at("clip header")?;
+    output.write_header(&mut options).at("clip header")?;
     let stream_base = output.streams()[0].time_base;
     let offset = (start * f64::from(stream_base.den) / f64::from(stream_base.num)).round() as i64;
     let write = |output: &mut AVFormatContextOutput, packets: &mut Vec<crate::Packet>| -> Result<()> {

@@ -239,7 +239,7 @@ class ProxyServer:
                 timeline.add(piece.seconds, piece.captured)
                 if not await self._send(session, piece.address, out):
                     timeline.take_back(piece.seconds)
-        except ConnectionResetError:
+        except ConnectionError:
             logger.info("the player stopped reading a followed stream")
         finally:
             _ = looking.cancel()
@@ -349,7 +349,7 @@ class ProxyServer:
                 async for chunk in reply.content.iter_chunked(CHUNK_BYTES):
                     await out.write(chunk)
                 return True
-        except ConnectionResetError:
+        except ConnectionError:
             raise
         except (aiohttp.ClientError, TimeoutError) as exc:
             logger.warning(
@@ -398,7 +398,7 @@ class ProxyServer:
             async for chunk in reply.content.iter_chunked(CHUNK_BYTES):
                 await out.write(chunk)
             _ = await out.write_eof()
-        except ConnectionResetError:
+        except ConnectionError:
             # ffmpeg hangs up mid-answer whenever it seeks or closes
             logger.debug("the player hung up mid-answer")
         return out

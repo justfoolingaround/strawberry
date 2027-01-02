@@ -136,11 +136,18 @@ fn media_time(pts: Option<i64>, base: straw_av::Rational, origin: f64) -> Option
     Some(MediaTime(at.0 - (origin * 1e9).round() as i64))
 }
 
-fn open(url: &str, headers: &[(String, String)], cancel: &Arc<AtomicBool>, audio_only: bool) -> Result<Input, String> {
+fn open(
+    url: &str,
+    headers: &[(String, String)],
+    cancel: &Arc<AtomicBool>,
+    audio_only: bool,
+    begin: f64,
+) -> Result<Input, String> {
     let options = OpenOptions {
         headers: headers.to_vec(),
         cancel: Some(Arc::clone(cancel)),
         audio_only,
+        begin,
         ..OpenOptions::default()
     };
     Input::open_with(url, &options).map_err(|e| e.to_string())
@@ -211,16 +218,18 @@ struct Inputs {
 impl Inputs {
     fn open(spec: &TrackSpec, output: &Output, cancel: &Arc<AtomicBool>) -> Result<Self, String> {
         let voice = !output.video;
+        // A live or open-ended source plays from where it is, whatever start was asked.
+        let begin = if spec.live || spec.image { 0.0 } else { spec.start };
         let separate_wanted = spec.audio && spec.audio_url.is_some() && !spec.image;
         // On a voice connection a separate sound file or a still's silence is all there is:
         // the picture's input is not even opened.
         let primary = if voice && (separate_wanted || spec.image) {
             None
         } else {
-            Some(open(&spec.url, &spec.headers, cancel, voice)?)
+            Some(open(&spec.url, &spec.headers, cancel, voice, begin)?)
         };
         let separate = match (&spec.audio_url, separate_wanted) {
-            (Some(url), true) => Some(open(url, &spec.audio_headers, cancel, true)?),
+            (Some(url), true) => Some(open(url, &spec.audio_headers, cancel, true, begin)?),
             _ => None,
         };
         let sound = if separate.is_some() {
