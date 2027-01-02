@@ -2,9 +2,11 @@
 
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import pytest
+import uvloop
 from strawberry_link.process import PlayerProcess, PlayerUnavailable, find_binary
 
 from .support.link_binary import fake_binary
@@ -88,3 +90,15 @@ async def test_the_player_gets_the_survey_but_never_the_discord_token(
         environment = json.loads(seen.read_text())
     assert environment["STRAW_SURVEY"] == "/srv/device.json"
     assert "a-token" not in environment.values()
+
+
+def test_the_player_starts_on_the_web_ui_s_event_loop_and_ignores_our_ctrl_c(binary):
+    """uvloop, which the web UI runs on, takes fewer subprocess options than asyncio."""
+
+    async def started() -> bool:
+        async with PlayerProcess(binary) as player:
+            process = player._process
+            assert player.info is not None and process is not None
+            return os.getpgid(process.pid) != os.getpgid(0)
+
+    assert uvloop.run(started()), "a terminal's Ctrl-C would stop the player under us"

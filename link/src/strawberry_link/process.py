@@ -152,7 +152,7 @@ class PlayerProcess:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
-                process_group=0,  # a terminal's Ctrl-C is ours to act on, in order
+                start_new_session=True,  # a terminal's Ctrl-C is ours to act on
             )
         except OSError as exc:
             raise PlayerUnavailable(
