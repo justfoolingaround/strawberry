@@ -16,6 +16,7 @@ pub mod fit;
 pub mod fixture;
 pub mod frame;
 pub mod input;
+mod playlist;
 pub mod still;
 
 #[allow(unsafe_code)]

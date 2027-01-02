@@ -327,6 +327,36 @@ async fn times_count_from_the_start_of_the_media_not_of_its_container_clock() {
     }
 }
 
+/// A seek in HLS lands where it was asked, with a picture that decodes: both kinds of segment
+/// (FFmpeg before 8.0 reads fragmented MP4 by the first segment's table after its own seek).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hls_starts_where_it_is_asked_to_in_both_kinds_of_segment() {
+    for mp4 in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("index.m3u8");
+        straw_av::fixture::make_hls(&list, 320, 240, 30, 9.0, mp4).unwrap();
+        for start in [0.0, 0.02, 1.0, 4.0, 6.5] {
+            let sent = Arc::new(Mutex::new(Sent::default()));
+            let (events_tx, mut events) = mpsc::unbounded_channel();
+            let cancel = CancellationToken::new();
+            let player = spawn(output(), Box::new(Collect(Arc::clone(&sent))), events_tx, cancel.clone());
+            let url = list.to_string_lossy().into_owned();
+            let track = TrackSpec { id: "s".into(), url, start, ..TrackSpec::default() };
+            player.commands.send(Command::Play(track)).await.unwrap();
+            assert_eq!(next_event(&mut events).await, Event::Start("s".into()), "mp4 {mp4}, from {start}");
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let duration = player.state.borrow().duration.unwrap();
+            cancel.cancel();
+            player.join().await;
+            let sent = sent.lock().unwrap();
+            let first = sent.video[0].0.pts.unwrap().seconds();
+            assert!((first - start).abs() < 0.1, "mp4 {mp4}: asked for {start}, the first picture is at {first}");
+            assert!(sent.video.len() > 5, "mp4 {mp4}, from {start}: {} pictures", sent.video.len());
+            assert!((duration - 9.0).abs() < 0.2, "mp4 {mp4}, from {start}: {duration} s long");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn released_media_is_flushed_on_a_seek_replace_or_stop_but_not_at_the_end() {
     let dir = tempfile::tempdir().unwrap();

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import urllib.error
 import urllib.request
 from collections.abc import AsyncIterator
@@ -259,17 +260,20 @@ def test_twitch_announced_segments_are_all_offered_in_order():
     )
 
 
+@pytest.mark.parametrize(
+    "rest", [0.0, 1.0], ids=["as it flows", "with the proxy waiting for room"]
+)
 async def test_a_player_hanging_up_mid_answer_is_not_an_error(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, rest: float
 ):
     async def slow(request: web.Request) -> web.StreamResponse:
         out = web.StreamResponse()
         _ = await out.prepare(request)
         try:
-            for _ in range(200):
+            for _ in range(1000):
                 await out.write(b"x" * 64 * 1024)
-                await asyncio.sleep(0.01)
-        except ConnectionResetError:
+                await asyncio.sleep(0.001)
+        except ConnectionError:
             pass  # the proxy let go of it once its player did
         return out
 
@@ -289,6 +293,7 @@ async def test_a_player_hanging_up_mid_answer_is_not_an_error(
         def hang_up(address: str) -> None:
             with urllib.request.urlopen(address, timeout=10) as reply:
                 _ = reply.read(1024)
+                time.sleep(rest)
 
         caplog.set_level(logging.ERROR, logger="aiohttp.server")
         await asyncio.to_thread(hang_up, wrapped.video)

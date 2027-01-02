@@ -78,6 +78,9 @@ pub struct OpenOptions {
     pub cancel: Option<Arc<AtomicBool>>,
     /// Whether a video track is required (default) or audio alone will do.
     pub audio_only: bool,
+    /// Where reading will begin, in seconds from the beginning, for the sources that must be
+    /// opened there (see [`Input::seek`], which is still to be called).
+    pub begin: f64,
 }
 
 /// A demuxed packet, by track.
@@ -102,6 +105,8 @@ pub struct Input {
     pub duration: Option<f64>,
     /// Where its clock starts (its earliest stream), in seconds, when the container says.
     pub start: Option<f64>,
+    /// It was opened at [`OpenOptions::begin`] already.
+    begun: bool,
     // Keeps the interrupt flag alive as long as the context that reads it.
     _cancel: Arc<AtomicBool>,
 }
@@ -158,16 +163,17 @@ impl Input {
         let cancel = options.cancel.clone().unwrap_or_default();
         let network = url.contains("://") && !url.starts_with("file:");
         let pairs = if network { network_options(options)? } else { Vec::new() };
-        let context = open_input(&address, &pairs, &cancel)?;
+        let (context, cut) = open_input(&address, &pairs, &cancel, options.begin)?;
         let video = track(&context, ffi::AVMEDIA_TYPE_VIDEO)?;
         let audio = track(&context, ffi::AVMEDIA_TYPE_AUDIO)?;
         if video.is_none() && !(options.audio_only && audio.is_some()) {
             return Err(AvError::Invalid(if options.audio_only { "no audio track" } else { "no video track" }.into()));
         }
-        let duration = (context.duration > 0).then(|| context.duration as f64 / f64::from(ffi::AV_TIME_BASE));
+        let duration = (context.duration > 0)
+            .then(|| context.duration as f64 / f64::from(ffi::AV_TIME_BASE) + cut.map_or(0.0, |c| c.length));
         let start = (context.start_time != ffi::AV_NOPTS_VALUE)
-            .then(|| context.start_time as f64 / f64::from(ffi::AV_TIME_BASE));
-        Ok(Self { context, video, audio, duration, start, _cancel: cancel })
+            .then(|| context.start_time as f64 / f64::from(ffi::AV_TIME_BASE) - cut.map_or(0.0, |c| c.start));
+        Ok(Self { context, video, audio, duration, start, begun: cut.is_some(), _cancel: cancel })
     }
 
     /// The video track; an error for an audio-only input.
@@ -203,8 +209,12 @@ impl Input {
     }
 
     /// Jump to the key frame at or before `seconds` on the container's clock (add [`Input::start`]
-    /// to go to a time counted from the beginning).
+    /// to go to a time counted from the beginning). The first seek of an input opened at its
+    /// [`OpenOptions::begin`] is that one, and already done.
     pub fn seek(&mut self, seconds: f64) -> Result<()> {
+        if std::mem::take(&mut self.begun) {
+            return Ok(());
+        }
         let target = (seconds.max(0.0) * f64::from(ffi::AV_TIME_BASE)) as i64;
         self.context.seek(-1, target, ffi::AVSEEK_FLAG_BACKWARD as i32).at("seek")
     }
