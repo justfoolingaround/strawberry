@@ -6,13 +6,12 @@ use std::sync::mpsc::sync_channel;
 use std::time::{Duration, Instant};
 
 use straw_av::codec::{Codec, EncoderRequest, HARDWARE_DECODERS, HARDWARE_ENCODERS};
+use straw_av::codec::{has_decoder, has_encoder};
 use straw_av::decode::Decoder;
-use straw_av::encode::{Encoder, is_key};
+use straw_av::encode::{Encoder, nal_heads};
 use straw_av::fit::Fitter;
 use straw_av::input::Input;
-use straw_av::rsmpeg::avcodec::{AVCodec, AVPacket};
-use straw_av::rsmpeg::avutil::AVFrame;
-use straw_av::{AvError, SOFTWARE, cpu_seconds, fixture};
+use straw_av::{AvError, Frame, Packet, SOFTWARE, cpu_seconds, fixture};
 
 use crate::constants::{DISTINCT_PICTURES, PIPELINE_SLACK_PICTURES, PROBE_SECONDS, RUN_CAP, default_bitrate};
 use crate::models::{ProbeJob, ProbeKind, ProbeResult, ProbeStatus};
@@ -45,21 +44,6 @@ fn request(job: &ProbeJob) -> EncoderRequest {
     EncoderRequest { width: job.width, height: job.height, fps: job.fps, bitrate }
 }
 
-/// The first byte of each NAL unit in an Annex B access unit.
-fn nal_heads(data: &[u8]) -> Vec<u8> {
-    let mut heads = Vec::new();
-    let mut i = 0;
-    while i + 3 < data.len() {
-        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
-            heads.push(data[i + 3]);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-    heads
-}
-
 /// NAL unit types in an Annex B H.264 access unit.
 #[cfg(test)]
 fn nal_types(data: &[u8]) -> Vec<u8> {
@@ -68,7 +52,7 @@ fn nal_types(data: &[u8]) -> Vec<u8> {
 
 /// A key frame a viewer can start from: for H.264 and H.265 its parameter sets
 /// and a random-access slice travel with it; the others need only the flag.
-fn starts_a_stream(codec: Codec, packet: &AVPacket) -> bool {
+fn starts_a_stream(codec: Codec, packet: &Packet) -> bool {
     let heads = nal_heads(packet_bytes(packet));
     match codec {
         Codec::H264 => {
@@ -89,8 +73,8 @@ fn cap() -> Duration {
     Duration::from_secs_f64(f64::from(PROBE_SECONDS) * RUN_CAP)
 }
 
-fn packet_bytes(packet: &AVPacket) -> &[u8] {
-    straw_av::packet_data(packet)
+fn packet_bytes(packet: &Packet) -> &[u8] {
+    packet.data()
 }
 
 /// Encode synthetic pictures; every one must come out, the first a key frame.
@@ -101,7 +85,7 @@ fn encode(job: &ProbeJob) -> Result<ProbeResult, AvError> {
     let seconds = f64::from(PROBE_SECONDS).min(DISTINCT_PICTURES as f64 / f64::from(job.fps));
     let setup = encoder.setup().clone();
     let mut fitter = Fitter::new(job.width, job.height, setup.pix_fmt, false, job.scale);
-    let mut distinct: Vec<AVFrame> = Vec::new();
+    let mut distinct: Vec<Frame> = Vec::new();
     for picture in fixture::pictures(job.width, job.height, job.fps, seconds, DISTINCT_PICTURES)? {
         fitter.fit(picture, &mut distinct)?;
     }
@@ -112,16 +96,16 @@ fn encode(job: &ProbeJob) -> Result<ProbeResult, AvError> {
     let measured = timed(|| -> Result<(i64, i64, i64, bool), AvError> {
         let (started, mut packets) = (Instant::now(), Vec::new());
         let (mut sent, mut made, mut keys, mut first_key) = (0, 0, 0, false);
-        let mut count = |packets: &mut Vec<AVPacket>| {
+        let mut count = |packets: &mut Vec<Packet>| {
             for packet in packets.drain(..) {
-                let key = is_key(&packet) && starts_a_stream(codec, &packet);
+                let key = packet.is_key() && starts_a_stream(codec, &packet);
                 first_key = first_key || (made == 0 && key);
                 made += 1;
                 keys += i64::from(key);
             }
         };
         while sent < total && started.elapsed() < cap() {
-            let mut frame = distinct[sent as usize % distinct.len()].clone();
+            let mut frame = distinct[sent as usize % distinct.len()].reference()?;
             encoder.send(Some(&mut frame), &mut packets)?;
             sent += 1;
             count(&mut packets);
@@ -149,12 +133,12 @@ fn decode(job: &ProbeJob) -> Result<ProbeResult, AvError> {
     let mut input = Input::open(&job.clip)?;
     let total = input.frames;
     let mut decoder = Decoder::open(&input.parameters, input.time_base, &job.decoder)?;
-    let measured = timed(|| -> Result<Vec<i64>, AvError> {
+    let measured = timed(|| -> Result<Vec<Option<i64>>, AvError> {
         let mut times = Vec::new();
         loop {
             let packet = input.next_video()?;
             decoder.send(packet.as_ref(), &mut |frame| {
-                times.push(frame.pts);
+                times.push(frame.pts());
                 Ok(())
             })?;
             if packet.is_none() {
@@ -163,8 +147,7 @@ fn decode(job: &ProbeJob) -> Result<ProbeResult, AvError> {
         }
     });
     let times = measured.out?;
-    let unset = straw_av::rsmpeg::ffi::AV_NOPTS_VALUE;
-    let ordered = times.iter().all(|t| *t != unset) && times.is_sorted();
+    let ordered = times.iter().all(Option::is_some) && times.is_sorted();
     let complete = times.len() as i64 >= total - PIPELINE_SLACK_PICTURES;
     let mut result = ProbeResult::new(job.clone(), ProbeStatus::Ok);
     if !(ordered && complete) {
@@ -209,27 +192,27 @@ impl Cadence {
 /// made; decoding and encoding on two threads, as the player does.
 fn pipeline(job: &ProbeJob) -> Result<ProbeResult, AvError> {
     let mut input = Input::open(&job.clip)?;
-    let source_fps = if input.rate.den > 0 { f64::from(input.rate.num) / f64::from(input.rate.den) } else { 0.0 };
+    let source_fps = input.rate.as_f64();
     let mut decoder = Decoder::open(&input.parameters, input.time_base, &job.decoder)?;
     let mut encoder = Encoder::new(&job.encoder, request(job))?;
     let setup = encoder.setup().clone();
     let mut fitter = Fitter::new(job.width, job.height, setup.pix_fmt, setup.accepts_drm, job.scale);
     let wanted = i64::from(job.fps * PROBE_SECONDS);
     let measured = timed(|| -> Result<(Vec<i64>, i64), AvError> {
-        let (hand, take) = sync_channel::<AVFrame>(HANDOFF);
+        let (hand, take) = sync_channel::<Frame>(HANDOFF);
         let encoding = std::thread::spawn(move || -> Result<Vec<i64>, AvError> {
             let (mut times, mut packets) = (Vec::new(), Vec::new());
             while let Ok(mut frame) = take.recv() {
                 encoder.send(Some(&mut frame), &mut packets)?;
-                times.extend(packets.drain(..).map(|p| p.pts));
+                times.extend(packets.drain(..).map(|p| p.pts().unwrap_or(i64::MIN)));
             }
             encoder.send(None, &mut packets)?;
-            times.extend(packets.drain(..).map(|p| p.pts));
+            times.extend(packets.drain(..).map(|p| p.pts().unwrap_or(i64::MIN)));
             Ok(times)
         });
         let mut cadence = Cadence::new(source_fps, f64::from(job.fps));
         let (mut fitted, mut sent) = (Vec::new(), 0_i64);
-        let pass = |fitted: &mut Vec<AVFrame>, sent: &mut i64| -> Result<(), AvError> {
+        let pass = |fitted: &mut Vec<Frame>, sent: &mut i64| -> Result<(), AvError> {
             for picture in fitted.drain(..) {
                 if *sent < wanted {
                     hand.send(picture).map_err(|_| AvError::Invalid("the encoder stopped".into()))?;
@@ -320,10 +303,8 @@ pub fn run(job: &ProbeJob) -> ProbeResult {
 /// This machine: the encoders and decoders its FFmpeg has, software first.
 #[must_use]
 pub fn host() -> Host {
-    let has_encoder =
-        |name: &str| std::ffi::CString::new(name).is_ok_and(|n| AVCodec::find_encoder_by_name(&n).is_some());
-    let has_decoder =
-        |name: &str| std::ffi::CString::new(name).is_ok_and(|n| AVCodec::find_decoder_by_name(&n).is_some());
+    let has_encoder = |name: &str| has_encoder(name);
+    let has_decoder = |name: &str| has_decoder(name);
     let mut encoders = vec![SOFTWARE.to_owned()];
     encoders.extend(HARDWARE_ENCODERS.iter().filter(|n| has_encoder(n)).map(|n| (*n).to_owned()));
     let mut decoders = vec![SOFTWARE.to_owned()];

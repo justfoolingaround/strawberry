@@ -2,24 +2,50 @@
 
 use std::ffi::CString;
 
-use rsmpeg::avcodec::{AVCodecParameters, AVPacket};
+use rsmpeg::avcodec::AVCodecParameters;
 use rsmpeg::avformat::AVFormatContextInput;
 use rsmpeg::ffi;
 
+use crate::codec::Codec;
 use crate::error::{AvError, Context, Result};
+use crate::frame::{Packet, Rational};
+
+/// A stream's codec description, as a decoder is opened from.
+#[derive(Clone)]
+pub struct StreamParams(pub(crate) AVCodecParameters);
+
+impl StreamParams {
+    /// Coded width.
+    #[must_use]
+    pub fn width(&self) -> i32 {
+        self.0.width
+    }
+
+    /// Coded height.
+    #[must_use]
+    pub fn height(&self) -> i32 {
+        self.0.height
+    }
+
+    /// The codec, when it is one of ours.
+    #[must_use]
+    pub fn codec(&self) -> Option<Codec> {
+        Codec::of_id(self.0.codec_id)
+    }
+}
 
 /// An opened container and its best video stream.
 pub struct Input {
     context: AVFormatContextInput,
     video: usize,
-    /// The video stream's codec parameters.
-    pub parameters: AVCodecParameters,
+    /// The video stream's codec description.
+    pub parameters: StreamParams,
     /// The video stream's time base.
-    pub time_base: ffi::AVRational,
+    pub time_base: Rational,
     /// The stream's frame count, when the container says (0 otherwise).
     pub frames: i64,
     /// The stream's average rate, when known.
-    pub rate: ffi::AVRational,
+    pub rate: Rational,
 }
 
 impl Input {
@@ -32,16 +58,17 @@ impl Input {
             .at("find video")?
             .ok_or_else(|| AvError::Invalid("no video stream".into()))?;
         let stream = &context.streams()[video];
-        let parameters = stream.codecpar().clone();
-        let (time_base, frames, rate) = (stream.time_base, stream.nb_frames, stream.avg_frame_rate);
+        let parameters = StreamParams(stream.codecpar().clone());
+        let (time_base, frames, rate) =
+            (Rational::of(stream.time_base), stream.nb_frames, Rational::of(stream.avg_frame_rate));
         Ok(Self { context, video, parameters, time_base, frames, rate })
     }
 
     /// The next packet of the video stream; `None` at the end.
-    pub fn next_video(&mut self) -> Result<Option<AVPacket>> {
+    pub fn next_video(&mut self) -> Result<Option<Packet>> {
         while let Some(packet) = self.context.read_packet().at("read")? {
             if packet.stream_index as usize == self.video {
-                return Ok(Some(packet));
+                return Ok(Some(Packet::of(packet)));
             }
         }
         Ok(None)

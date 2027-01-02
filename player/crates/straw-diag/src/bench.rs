@@ -16,8 +16,10 @@ use straw_av::decode::{Decoder, Threads, Tuning};
 use straw_av::encode::Encoder;
 use straw_av::fit::{Fitter, ScaleMode};
 use straw_av::input::Input;
-use straw_av::rsmpeg::avutil::AVFrame;
-use straw_av::{AvError, DmaPool, SOFTWARE, cpu_seconds, dma_upload, dma_view, switches_and_peak, thread_cpu_seconds};
+use straw_av::{
+    AvError, DmaPool, Frame, Packet, PixelFormat, SOFTWARE, cpu_seconds, dma_upload, dma_view, switches_and_peak,
+    thread_cpu_seconds,
+};
 
 use crate::constants::default_bitrate;
 
@@ -169,14 +171,8 @@ fn clocked<T>(total: &mut f64, work: impl FnOnce() -> T) -> T {
 }
 
 /// A copy of `frame` in a freshly allocated buffer.
-fn copied(frame: &AVFrame) -> Result<AVFrame, AvError> {
-    let mut copy = AVFrame::new();
-    copy.set_width(frame.width);
-    copy.set_height(frame.height);
-    copy.set_format(frame.format);
-    copy.alloc_buffer().map_err(|source| AvError::Ffmpeg { what: "allocate a copy", source })?;
-    straw_av::copy_picture(&mut copy, frame)?;
-    Ok(copy)
+fn copied(frame: &Frame) -> Result<Frame, AvError> {
+    frame.copied()
 }
 
 /// What the second thread reports: packets made, encoder wall seconds, its CPU.
@@ -184,18 +180,18 @@ type Second = (u64, f64, f64);
 
 /// The second thread: it encodes what it is handed, or only lets it go.
 fn second_thread(
-    take: Receiver<AVFrame>,
+    take: Receiver<Frame>,
     encoder: Option<Encoder>,
     mut out: Option<std::fs::File>,
 ) -> JoinHandle<Result<Second, AvError>> {
     std::thread::spawn(move || {
         let cpu = thread_cpu_seconds();
         let (mut made, mut busy, mut packets, mut encoder) = (0_u64, 0.0, Vec::new(), encoder);
-        let mut keep = |packets: &mut Vec<straw_av::rsmpeg::avcodec::AVPacket>| -> Result<u64, AvError> {
+        let mut keep = |packets: &mut Vec<Packet>| -> Result<u64, AvError> {
             let count = packets.len() as u64;
             for packet in packets.drain(..) {
                 if let Some(file) = out.as_mut() {
-                    std::io::Write::write_all(file, straw_av::packet_data(&packet))
+                    std::io::Write::write_all(file, packet.data())
                         .map_err(|error| AvError::Invalid(format!("write the encoded stream: {error}")))?;
                 }
             }
@@ -217,7 +213,7 @@ fn second_thread(
 
 /// Decode up to `wanted` pictures before the clock starts, all different, as a
 /// real source's are, so the encoder cannot lean on its cache.
-fn preload(input: &mut Input, decoder: &mut Decoder, wanted: u64) -> Result<Vec<AVFrame>, AvError> {
+fn preload(input: &mut Input, decoder: &mut Decoder, wanted: u64) -> Result<Vec<Frame>, AvError> {
     let mut held = Vec::new();
     while (held.len() as u64) < wanted {
         let Some(packet) = input.next_video()? else { break };
@@ -233,11 +229,11 @@ fn preload(input: &mut Input, decoder: &mut Decoder, wanted: u64) -> Result<Vec<
 struct Feed {
     sink: Sink,
     pool: Option<Arc<DmaPool>>,
-    hand: SyncSender<AVFrame>,
+    hand: SyncSender<Frame>,
     fused: Option<Encoder>,
     fitter: Fitter,
-    fitted: Vec<AVFrame>,
-    packets: Vec<straw_av::rsmpeg::avcodec::AVPacket>,
+    fitted: Vec<Frame>,
+    packets: Vec<Packet>,
     stages: Stages,
     done: u64,
     made: u64,
@@ -258,7 +254,7 @@ impl Feed {
         }
     }
 
-    fn hand_on(&mut self, frame: AVFrame) -> Result<(), AvError> {
+    fn hand_on(&mut self, frame: Frame) -> Result<(), AvError> {
         clocked(&mut self.stages.handoff_ms, || self.hand.send(frame))
             .map_err(|_| AvError::Invalid("the second thread stopped".into()))
     }
@@ -268,19 +264,19 @@ impl Feed {
     }
 
     /// A copy of `frame` in a DMA buffer, as DRM PRIME.
-    fn upload(&mut self, frame: &AVFrame) -> Result<AVFrame, AvError> {
+    fn upload(&mut self, frame: &Frame) -> Result<Frame, AvError> {
         let pool = Arc::clone(self.pool()?);
         clocked(&mut self.stages.copy_ms, || dma_upload(&pool, frame))
     }
 
     /// The DRM PRIME view of a picture the decoder put in a DMA buffer.
-    fn view(&mut self, frame: &AVFrame) -> Result<AVFrame, AvError> {
+    fn view(&mut self, frame: &Frame) -> Result<Frame, AvError> {
         let pool = Arc::clone(self.pool()?);
         clocked(&mut self.stages.copy_ms, || dma_view(&pool, frame))
             .ok_or_else(|| AvError::Invalid("the decoder's picture is not in the DMA pool".into()))
     }
 
-    fn take(&mut self, frame: AVFrame) -> Result<(), AvError> {
+    fn take(&mut self, frame: Frame) -> Result<(), AvError> {
         if self.done >= self.wanted {
             return Ok(());
         }
@@ -372,7 +368,7 @@ fn open_decoder(bench: &Bench, input: &Input) -> Result<(Option<Arc<DmaPool>>, D
 /// The second thread the sink wants: an encoder, or one that only lets go.
 fn start_second(
     bench: &Bench,
-    take: Receiver<AVFrame>,
+    take: Receiver<Frame>,
     request: EncoderRequest,
 ) -> Result<Option<JoinHandle<Result<Second, AvError>>>, AvError> {
     let out = bench
@@ -394,7 +390,7 @@ fn start_second(
 pub fn run(bench: &Bench) -> Result<Measured, AvError> {
     let mut input = Input::open(&bench.clip)?;
     let rate = if input.rate.den > 0 { f64::from(input.rate.num) / f64::from(input.rate.den) } else { 60.0 };
-    let (width, height) = (input.parameters.width, input.parameters.height);
+    let (width, height) = (input.parameters.width(), input.parameters.height());
     let (pool, mut decoder) = open_decoder(bench, &input)?;
     let request = EncoderRequest { width, height, fps: rate.round() as i32, bitrate: default_bitrate(height) };
     let wanted = u64::from(bench.pictures);
@@ -404,9 +400,8 @@ pub fn run(bench: &Bench) -> Result<Measured, AvError> {
         preloaded = preloaded.iter().map(|frame| dma_upload(pool, frame)).collect::<Result<_, _>>()?;
     }
     // The encoder's own picture format, as the survey's pipeline fits to.
-    let format = straw_av::codec::setup(&bench.encoder, &request)
-        .map_or(straw_av::rsmpeg::ffi::AV_PIX_FMT_YUV420P, |setup| setup.pix_fmt);
-    let (hand, take) = sync_channel::<AVFrame>(bench.depth.max(1));
+    let format = straw_av::codec::setup(&bench.encoder, &request).map_or(PixelFormat::YUV420P, |setup| setup.pix_fmt);
+    let (hand, take) = sync_channel::<Frame>(bench.depth.max(1));
     let second = start_second(bench, take, request)?;
     let fused = if bench.sink == Sink::EncodeFused { Some(Encoder::new(&bench.encoder, request)?) } else { None };
 
@@ -429,11 +424,18 @@ pub fn run(bench: &Bench) -> Result<Measured, AvError> {
         paced: bench.paced,
     };
     let outcome = if bench.sink.preloads() {
-        // Each turn sends a new reference to a held picture.
-        let turns = (0..wanted).map(|index| preloaded[index as usize % preloaded.len().max(1)].clone());
+        // Each turn sends a new reference to a held picture (a new DMA view of
+        // one in the pool: the pool's buffers, not a decoder's, may be shared).
+        let share = |frame: &Frame| match &pool {
+            Some(pool) if bench.sink == Sink::DmaPictures => {
+                dma_view(pool, frame).ok_or_else(|| AvError::Invalid("a held picture left the pool".into()))
+            }
+            _ => frame.reference(),
+        };
+        let turns = (0..wanted).map(|index| share(&preloaded[index as usize % preloaded.len().max(1)]));
         turns
             .take(if preloaded.is_empty() { 0 } else { wanted as usize })
-            .try_for_each(|frame| feed.take(frame))
+            .try_for_each(|frame| feed.take(frame?))
             .map(|()| 0.0)
     } else {
         decode_into(&mut input, &mut decoder, &mut feed)

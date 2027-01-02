@@ -4,8 +4,7 @@ use std::ffi::{CStr, CString};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecParameters, AVPacket};
-use rsmpeg::avutil::AVFrame;
+use rsmpeg::avcodec::{AVCodec, AVCodecContext};
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 
@@ -13,6 +12,8 @@ use crate::SOFTWARE;
 use crate::codec::{V4L2_DECODE_BUFFERS, V4L2_H264};
 use crate::error::{AvError, Context, Result};
 use crate::ffi::{DmaPool, decode_into_pool, open_codec, pick_drm_prime};
+use crate::frame::{Frame, Packet, Rational};
+use crate::input::StreamParams;
 
 /// How often a full decoder is drained before feeding it regardless.
 const FULL_RETRIES: u32 = 200;
@@ -63,26 +64,21 @@ impl Decoder {
     /// Open decoder `name` for a stream with `parameters` and `time_base`.
     ///
     /// The V4L2 decoder hands out DRM PRIME pictures (zero-copy on a Pi).
-    pub fn open(parameters: &AVCodecParameters, time_base: ffi::AVRational, name: &str) -> Result<Self> {
+    pub fn open(parameters: &StreamParams, time_base: Rational, name: &str) -> Result<Self> {
         Self::open_threaded(parameters, time_base, name, Threads::default())
     }
 
     /// [`Decoder::open`], with the software decoder's threading set (hardware
     /// decoders ignore it).
-    pub fn open_threaded(
-        parameters: &AVCodecParameters,
-        time_base: ffi::AVRational,
-        name: &str,
-        threads: Threads,
-    ) -> Result<Self> {
+    pub fn open_threaded(parameters: &StreamParams, time_base: Rational, name: &str, threads: Threads) -> Result<Self> {
         Self::open_tuned(parameters, time_base, name, Tuning { threads, ..Tuning::default() })
     }
 
     /// The software decoder, decoding 8-bit 4:2:0 pictures straight into `pool`
     /// (see [`DmaPool`]); other pictures use FFmpeg's own buffers.
     pub fn open_into_pool(
-        parameters: &AVCodecParameters,
-        time_base: ffi::AVRational,
+        parameters: &StreamParams,
+        time_base: Rational,
         threads: Threads,
         pool: Arc<DmaPool>,
     ) -> Result<Self> {
@@ -91,18 +87,14 @@ impl Decoder {
 
     /// Open decoder `name` as `tuning` says (threads, options and pool apply to
     /// the software decoder).
-    pub fn open_tuned(
-        parameters: &AVCodecParameters,
-        time_base: ffi::AVRational,
-        name: &str,
-        tuning: Tuning,
-    ) -> Result<Self> {
+    pub fn open_tuned(parameters: &StreamParams, time_base: Rational, name: &str, tuning: Tuning) -> Result<Self> {
         let Tuning { threads, options: extra, pool } = tuning;
         let extra: Vec<(CString, CString)> = extra
             .iter()
             .map(|(key, value)| Ok((CString::new(key.as_str())?, CString::new(value.as_str())?)))
             .collect::<std::result::Result<_, std::ffi::NulError>>()
             .map_err(|_| AvError::Invalid("a NUL in a decoder option".into()))?;
+        let parameters = &parameters.0;
         let codec = if name == SOFTWARE {
             if parameters.codec_id == ffi::AV_CODEC_ID_AV1 {
                 // FFmpeg's own AV1 decoder only drives hardware.
@@ -117,7 +109,7 @@ impl Decoder {
         .ok_or_else(|| AvError::Unavailable(format!("decoder {name}")))?;
         let mut context = AVCodecContext::new(&codec);
         context.apply_codecpar(parameters).at("decoder parameters")?;
-        context.set_pkt_timebase(time_base);
+        context.set_pkt_timebase(time_base.raw());
         let buffers = CString::new(V4L2_DECODE_BUFFERS.to_string()).expect("digits");
         let count = if threads.count == 0 {
             c"auto".to_owned()
@@ -165,7 +157,8 @@ impl Decoder {
     ///
     /// One at a time matters: a hardware decoder's pictures are its own buffers,
     /// and one holding them all (as a drain would) starves it into a hang.
-    pub fn send(&mut self, packet: Option<&AVPacket>, each: &mut dyn FnMut(AVFrame) -> Result<()>) -> Result<()> {
+    pub fn send(&mut self, packet: Option<&Packet>, each: &mut dyn FnMut(Frame) -> Result<()>) -> Result<()> {
+        let packet = packet.map(|packet| &packet.0);
         for _ in 0..FULL_RETRIES {
             match self.context.send_packet(packet) {
                 Ok(()) => return self.receive(each).map(|_| ()),
@@ -180,13 +173,13 @@ impl Decoder {
         Err(AvError::Invalid("the decoder stopped taking packets".into()))
     }
 
-    fn receive(&mut self, each: &mut dyn FnMut(AVFrame) -> Result<()>) -> Result<usize> {
+    fn receive(&mut self, each: &mut dyn FnMut(Frame) -> Result<()>) -> Result<usize> {
         let mut count = 0;
         loop {
             match self.context.receive_frame() {
                 Ok(frame) => {
                     count += 1;
-                    each(frame)?;
+                    each(Frame::of(frame))?;
                 }
                 Err(RsmpegError::DecoderDrainError | RsmpegError::DecoderFlushedError) => return Ok(count),
                 Err(source) => return Err(AvError::Ffmpeg { what: "receive frame", source }),

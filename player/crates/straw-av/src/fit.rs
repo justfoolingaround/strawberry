@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AvError, Context, Result};
 use crate::ffi::{drm_layout, set_buffersrc_hardware};
+use crate::frame::{Frame, PixelFormat};
 
 /// The software scaler's kernel, best-looking first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -72,7 +73,7 @@ impl Isp {
         Ok(Self { graph, times: VecDeque::new() })
     }
 
-    fn scale(&mut self, frame: Option<AVFrame>, out: &mut Vec<AVFrame>) -> Result<()> {
+    fn scale(&mut self, frame: Option<AVFrame>, out: &mut Vec<Frame>) -> Result<()> {
         let mut source = self.graph.get_filter(c"in").ok_or_else(|| AvError::Invalid("ISP input gone".into()))?;
         if let Some(frame) = &frame {
             self.times.push_back(frame.pts);
@@ -83,7 +84,7 @@ impl Isp {
             match sink.buffersink_get_frame(None) {
                 Ok(mut scaled) => {
                     scaled.set_pts(self.times.pop_front().unwrap_or(ffi::AV_NOPTS_VALUE));
-                    out.push(scaled);
+                    out.push(Frame::of(scaled));
                 }
                 Err(RsmpegError::BufferSinkDrainError | RsmpegError::BufferSinkEofError) => return Ok(()),
                 Err(source) => return Err(AvError::Ffmpeg { what: "ISP output", source }),
@@ -107,8 +108,8 @@ pub struct Fitter {
 impl Fitter {
     /// Fit to `width`×`height` in `format`; `keep_drm` when the encoder imports DRM PRIME.
     #[must_use]
-    pub fn new(width: i32, height: i32, format: ffi::AVPixelFormat, keep_drm: bool, mode: ScaleMode) -> Self {
-        Self { width, height, format, keep_drm, mode, isp: None, sws: None, copies: 0 }
+    pub fn new(width: i32, height: i32, format: PixelFormat, keep_drm: bool, mode: ScaleMode) -> Self {
+        Self { width, height, format: format.0, keep_drm, mode, isp: None, sws: None, copies: 0 }
     }
 
     /// How many pictures had to be copied out of device memory.
@@ -118,11 +119,12 @@ impl Fitter {
     }
 
     /// Fit `frame`; the result (none, one, or a few from the ISP) goes to `out`.
-    pub fn fit(&mut self, frame: AVFrame, out: &mut Vec<AVFrame>) -> Result<()> {
+    pub fn fit(&mut self, frame: Frame, out: &mut Vec<Frame>) -> Result<()> {
+        let frame = frame.0;
         let frame = if let Some(layout) = drm_layout(&frame) {
             if self.keep_drm && layout.importable() {
                 if frame.width == self.width && frame.height == self.height {
-                    out.push(frame);
+                    out.push(Frame::of(frame));
                     return Ok(());
                 }
                 if self.isp.is_none() {
@@ -137,15 +139,15 @@ impl Fitter {
             self.copy_out(&frame)?
         };
         if frame.width == self.width && frame.height == self.height && frame.format == self.format {
-            out.push(frame);
+            out.push(Frame::of(frame));
             return Ok(());
         }
-        out.push(self.software(&frame)?);
+        out.push(Frame::of(self.software(&frame)?));
         Ok(())
     }
 
     /// At the end: whatever the ISP still holds goes to `out`.
-    pub fn flush(&mut self, out: &mut Vec<AVFrame>) -> Result<()> {
+    pub fn flush(&mut self, out: &mut Vec<Frame>) -> Result<()> {
         match self.isp.take() {
             Some(mut isp) => isp.scale(None, out),
             None => Ok(()),

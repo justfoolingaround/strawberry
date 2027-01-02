@@ -5,13 +5,13 @@ use std::path::Path;
 
 use rsmpeg::avfilter::{AVFilter, AVFilterGraph};
 use rsmpeg::avformat::AVFormatContextOutput;
-use rsmpeg::avutil::AVFrame;
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 
 use crate::codec::{Codec, EncoderRequest};
 use crate::encode::Encoder;
 use crate::error::{AvError, Context, Result};
+use crate::frame::Frame;
 
 /// Moving grain: real detail for the encoder and the decoder to chew on.
 pub const NOISE: &str = "alls=12:allf=t+u";
@@ -23,7 +23,7 @@ pub const PRESET: &str = "superfast";
 pub const B_FRAMES: &str = "2";
 
 /// ffmpeg's testsrc2 with grain: up to `count` pictures of `seconds` of pattern.
-pub fn pictures(width: i32, height: i32, fps: i32, seconds: f64, count: usize) -> Result<Vec<AVFrame>> {
+pub fn pictures(width: i32, height: i32, fps: i32, seconds: f64, count: usize) -> Result<Vec<Frame>> {
     let graph = AVFilterGraph::new();
     let made = {
         let source = AVFilter::get_by_name(c"testsrc2").ok_or_else(|| AvError::Unavailable("testsrc2".into()))?;
@@ -44,7 +44,7 @@ pub fn pictures(width: i32, height: i32, fps: i32, seconds: f64, count: usize) -
                 Ok(mut frame) => {
                     // testsrc2 marks every picture as a key frame; encoders would obey.
                     frame.set_pict_type(ffi::AV_PICTURE_TYPE_NONE);
-                    made.push(frame);
+                    made.push(Frame::of(frame));
                 }
                 Err(RsmpegError::BufferSinkEofError | RsmpegError::BufferSinkDrainError) => break,
                 Err(source) => return Err(AvError::Ffmpeg { what: "pattern", source }),
@@ -86,13 +86,13 @@ pub fn make_clip(path: &Path, width: i32, height: i32, fps: i32, seconds: f64, c
         let context = encoder.context().ok_or_else(|| AvError::Invalid("encoder did not open".into()))?;
         let mut stream = output.new_stream();
         stream.set_codecpar(context.extract_codecpar());
-        stream.set_time_base(time_base);
+        stream.set_time_base(time_base.raw());
     }
     output.write_header(&mut None).at("clip header")?;
     let stream_base = output.streams()[0].time_base;
-    let write = |output: &mut AVFormatContextOutput, packets: &mut Vec<rsmpeg::avcodec::AVPacket>| -> Result<()> {
-        for mut packet in packets.drain(..) {
-            packet.rescale_ts(time_base, stream_base);
+    let write = |output: &mut AVFormatContextOutput, packets: &mut Vec<crate::Packet>| -> Result<()> {
+        for crate::Packet(mut packet) in packets.drain(..) {
+            packet.rescale_ts(time_base.raw(), stream_base);
             packet.set_stream_index(0);
             output.interleaved_write_frame(&mut packet).at("write clip")?;
         }

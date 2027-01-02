@@ -3,7 +3,8 @@
 //! Decoders, encoders and the scaler between them, in software or on hardware
 //! (V4L2 on a Raspberry Pi, NVENC/CUVID, Quick Sync). On a Pi, pictures stay in
 //! the media block's memory (DRM PRIME) from decoder to encoder. Every `unsafe`
-//! line lives in [`ffi`]-private code; the rest is safe Rust over `rsmpeg`.
+//! line lives in [`ffi`]-private code; the rest is safe Rust over `rsmpeg`, whose
+//! types never leave the crate: callers see [`Frame`], [`Packet`] and [`FrameDesc`].
 
 pub mod codec;
 pub mod decode;
@@ -11,6 +12,7 @@ pub mod encode;
 pub mod error;
 pub mod fit;
 pub mod fixture;
+pub mod frame;
 pub mod input;
 
 #[allow(unsafe_code)]
@@ -18,10 +20,10 @@ mod ffi;
 
 pub use error::{AvError, Result};
 pub use ffi::{
-    DmaGeometry, DmaPool, DmaStats, DrmLayout, copy_picture, cpu_seconds, dma_upload, dma_view, drm_layout,
-    libavcodec_version, packet_data, quiet_logs, switches_and_peak, thread_cpu_seconds, version,
+    DmaGeometry, DmaPool, DmaStats, DrmLayout, cpu_seconds, dma_upload, dma_view, libavcodec_version, quiet_logs,
+    switches_and_peak, thread_cpu_seconds, version,
 };
-pub use rsmpeg;
+pub use frame::{Colour, Frame, FrameDesc, Memory, Packet, PixelFormat, Rational};
 
 /// The name of the plain CPU path, for encoders and decoders alike.
 pub const SOFTWARE: &str = "software";

@@ -87,13 +87,15 @@ struct DrmFrame {
     layers: [DrmLayer; 4],
 }
 
-/// How a DRM PRIME picture is laid out in memory.
+/// How a DRM PRIME picture is laid out in memory (checked on reading).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrmLayout {
     /// The first layer's DRM fourcc, as text (`YU12`, `NV12`).
     pub fourcc: [u8; 4],
     /// How many buffers the picture spans.
     pub objects: i32,
+    /// How many planes the first layer has.
+    pub planes: i32,
     /// The first buffer's format modifier (0 is linear).
     pub modifier: u64,
 }
@@ -106,21 +108,51 @@ impl DrmLayout {
     }
 }
 
-/// The layout of a DRM PRIME picture; `None` for any other picture.
-#[must_use]
-pub fn drm_layout(frame: &AVFrame) -> Option<DrmLayout> {
+/// The most objects, layers or planes a descriptor can hold (`AV_DRM_MAX_PLANES`).
+const DRM_MAX: i32 = 4;
+
+/// The layout of a DRM PRIME picture; `None` for any other picture, or for a
+/// descriptor whose counts or plane references are out of range.
+pub(crate) fn drm_layout(frame: &AVFrame) -> Option<DrmLayout> {
     if frame.format != ffi::AV_PIX_FMT_DRM_PRIME || frame.data[0].is_null() {
         return None;
     }
     // SAFETY: for DRM PRIME pictures data[0] points at an AVDRMFrameDescriptor,
-    // allocated by FFmpeg with its natural alignment.
+    // allocated by FFmpeg (or our pool) with its natural alignment, alive while
+    // the frame is borrowed.
     #[allow(clippy::cast_ptr_alignment)]
     let descriptor = unsafe { &*frame.data[0].cast::<DrmFrame>() };
+    let in_range = |n: i32| (1..=DRM_MAX).contains(&n);
+    if !in_range(descriptor.nb_objects) || !in_range(descriptor.nb_layers) {
+        return None;
+    }
+    let layer = &descriptor.layers[0];
+    if !in_range(layer.nb_planes) {
+        return None;
+    }
+    let planes_ok = layer.planes[..layer.nb_planes as usize]
+        .iter()
+        .all(|plane| (0..descriptor.nb_objects).contains(&plane.object_index) && plane.offset >= 0 && plane.pitch > 0);
+    if !planes_ok {
+        return None;
+    }
     Some(DrmLayout {
-        fourcc: descriptor.layers[0].format.to_le_bytes(),
+        fourcc: layer.format.to_le_bytes(),
         objects: descriptor.nb_objects,
+        planes: layer.nb_planes,
         modifier: descriptor.objects[0].format_modifier,
     })
+}
+
+/// FFmpeg's name for a pixel format, or `unknown`.
+pub(crate) fn pixel_format_name(format: ffi::AVPixelFormat) -> String {
+    // SAFETY: returns a static string or null; no ownership moves.
+    let name = unsafe { ffi::av_get_pix_fmt_name(format) };
+    if name.is_null() {
+        return "unknown".into();
+    }
+    // SAFETY: non-null, static and NUL-terminated.
+    unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned()
 }
 
 /// CPU seconds this process has used, all threads, user and system.
@@ -169,7 +201,7 @@ pub fn switches_and_peak() -> (i64, i64, i64) {
 
 /// Copy `source`'s picture into `target`, whose buffers are already allocated
 /// with the same size and format.
-pub fn copy_picture(target: &mut AVFrame, source: &AVFrame) -> crate::Result<()> {
+pub(crate) fn copy_picture(target: &mut AVFrame, source: &AVFrame) -> crate::Result<()> {
     if (target.width, target.height, target.format) != (source.width, source.height, source.format) {
         return Err(crate::AvError::Invalid("copying between pictures of different shapes".into()));
     }
@@ -205,7 +237,7 @@ pub fn libavcodec_version() -> String {
 
 /// The bytes of an encoded packet (empty for an empty packet).
 #[must_use]
-pub fn packet_data(packet: &rsmpeg::avcodec::AVPacket) -> &[u8] {
+pub(crate) fn packet_data(packet: &rsmpeg::avcodec::AVPacket) -> &[u8] {
     if packet.data.is_null() || packet.size <= 0 {
         return &[];
     }
@@ -229,7 +261,11 @@ pub(crate) fn open_codec(
     // are read and then freed exactly once here.
     unsafe {
         for (key, value) in options {
-            ffi::av_dict_set(&raw mut dict, key.as_ptr(), value.as_ptr(), 0);
+            let set = ffi::av_dict_set(&raw mut dict, key.as_ptr(), value.as_ptr(), 0);
+            if set < 0 {
+                ffi::av_dict_free(&raw mut dict);
+                return Err(rsmpeg::error::RsmpegError::AVError(set));
+            }
         }
         let code = ffi::avcodec_open2(context.as_mut_ptr(), std::ptr::null(), &raw mut dict);
         let mut unused = Vec::new();
@@ -641,7 +677,11 @@ pub(crate) fn decode_into_pool(context: &mut rsmpeg::avcodec::AVCodecContext, po
 /// The DRM PRIME view of a picture in a pool buffer, for a device to read: the
 /// CPU's writes are flushed first. `None` if the picture is not in `pool`.
 #[must_use]
-pub fn dma_view(pool: &DmaPool, picture: &AVFrame) -> Option<AVFrame> {
+pub fn dma_view(pool: &DmaPool, picture: &crate::Frame) -> Option<crate::Frame> {
+    raw_dma_view(pool, &picture.0).map(crate::Frame::of)
+}
+
+fn raw_dma_view(pool: &DmaPool, picture: &AVFrame) -> Option<AVFrame> {
     let buffer = picture.buf[0];
     if buffer.is_null() {
         return None;
@@ -679,7 +719,11 @@ pub fn dma_view(pool: &DmaPool, picture: &AVFrame) -> Option<AVFrame> {
 
 /// A picture in a new pool buffer holding a copy of `source` (8-bit 4:2:0),
 /// viewed as DRM PRIME for a device to read.
-pub fn dma_upload(pool: &std::sync::Arc<DmaPool>, source: &AVFrame) -> crate::Result<AVFrame> {
+pub fn dma_upload(pool: &std::sync::Arc<DmaPool>, source: &crate::Frame) -> crate::Result<crate::Frame> {
+    raw_dma_upload(pool, &source.0).map(crate::Frame::of)
+}
+
+fn raw_dma_upload(pool: &std::sync::Arc<DmaPool>, source: &AVFrame) -> crate::Result<AVFrame> {
     if source.format != ffi::AV_PIX_FMT_YUV420P {
         return Err(crate::AvError::Invalid("only 8-bit 4:2:0 pictures go into a DMA pool".into()));
     }
@@ -695,5 +739,91 @@ pub fn dma_upload(pool: &std::sync::Arc<DmaPool>, source: &AVFrame) -> crate::Re
     }
     copy_picture(&mut target, source)?;
     target.set_pts(source.pts);
-    dma_view(pool, &target).ok_or_else(|| crate::AvError::Invalid("the copied picture left the pool".into()))
+    raw_dma_view(pool, &target).ok_or_else(|| crate::AvError::Invalid("the copied picture left the pool".into()))
+}
+
+// ---------------------------------------------------------------------------
+// Packets: joining a parameter-set-only packet onto the picture after it, and
+// bitstream filters built from FFmpeg's filter-string syntax.
+// ---------------------------------------------------------------------------
+
+/// Put `head` in front of `packet`'s bytes.
+pub(crate) fn packet_prepend(packet: &mut rsmpeg::avcodec::AVPacket, head: &[u8]) -> crate::Result<()> {
+    if head.is_empty() {
+        return Ok(());
+    }
+    let grow = i32::try_from(head.len()).map_err(|_| crate::AvError::Invalid("a packet head too large".into()))?;
+    let before = packet.size.max(0) as usize;
+    // SAFETY: av_grow_packet makes the packet's data writable and `grow` bytes
+    // longer (reallocating if needed); then the old bytes move up by `head.len()`
+    // within the new buffer and `head` is copied in front. All ranges lie inside
+    // the packet's `size` after growing.
+    unsafe {
+        let code = ffi::av_grow_packet(packet.as_mut_ptr(), grow);
+        if code < 0 {
+            return Err(crate::AvError::Invalid(format!("av_grow_packet failed ({code})")));
+        }
+        let data = (*packet.as_mut_ptr()).data;
+        std::ptr::copy(data, data.add(head.len()), before);
+        std::ptr::copy_nonoverlapping(head.as_ptr(), data, head.len());
+    }
+    Ok(())
+}
+
+/// A bitstream filter chain (e.g. `h264_metadata=level=4.2`), fed and drained
+/// one packet at a time.
+pub(crate) struct Bsf(*mut ffi::AVBSFContext);
+
+// SAFETY: the context is owned here alone and used from one thread at a time.
+unsafe impl Send for Bsf {}
+
+impl Bsf {
+    /// Parse `chain`, take the stream description from `context`, and open it.
+    pub(crate) fn open(chain: &CStr, context: &rsmpeg::avcodec::AVCodecContext) -> crate::Result<Self> {
+        let mut raw: *mut ffi::AVBSFContext = std::ptr::null_mut();
+        // SAFETY: av_bsf_list_parse_str allocates the context into `raw` (left null
+        // on failure); the parameters are filled from a live, opened encoder; the
+        // context is freed by Drop once wrapped.
+        unsafe {
+            let code = ffi::av_bsf_list_parse_str(chain.as_ptr(), &raw mut raw);
+            if code < 0 || raw.is_null() {
+                return Err(crate::AvError::Invalid(format!("bitstream filter {chain:?} refused ({code})")));
+            }
+            let filter = Self(raw);
+            let code = ffi::avcodec_parameters_from_context((*raw).par_in, context.as_ptr());
+            if code < 0 {
+                return Err(crate::AvError::Invalid(format!("bitstream filter parameters ({code})")));
+            }
+            (*raw).time_base_in = context.time_base;
+            let code = ffi::av_bsf_init(raw);
+            if code < 0 {
+                return Err(crate::AvError::Invalid(format!("bitstream filter {chain:?} did not open ({code})")));
+            }
+            Ok(filter)
+        }
+    }
+
+    /// Filter `packet` in place (these filters give one packet back per packet).
+    pub(crate) fn filter(&mut self, packet: &mut rsmpeg::avcodec::AVPacket) -> crate::Result<()> {
+        // SAFETY: send takes the packet's reference and leaves it blank; receive
+        // fills it again. Both work on our live context.
+        unsafe {
+            let code = ffi::av_bsf_send_packet(self.0, packet.as_mut_ptr());
+            if code < 0 {
+                return Err(crate::AvError::Invalid(format!("bitstream filter send ({code})")));
+            }
+            let code = ffi::av_bsf_receive_packet(self.0, packet.as_mut_ptr());
+            if code < 0 {
+                return Err(crate::AvError::Invalid(format!("bitstream filter gave nothing back ({code})")));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Bsf {
+    fn drop(&mut self) {
+        // SAFETY: frees the context we own and nulls the pointer.
+        unsafe { ffi::av_bsf_free(&raw mut self.0) };
+    }
 }

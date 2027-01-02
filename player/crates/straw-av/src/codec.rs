@@ -5,9 +5,8 @@
 //! `core/media/codecs/specs.py` (its balanced profile), so a survey measures what
 //! a stream will run. Hardware setups beyond H.264 are new here.
 
-use rsmpeg::ffi;
-
 use crate::SOFTWARE;
+use crate::frame::PixelFormat;
 
 /// The Raspberry Pi's VideoCore H.264 block, through V4L2 memory-to-memory.
 pub const V4L2_H264: &str = "h264_v4l2m2m";
@@ -111,7 +110,21 @@ impl Codec {
         (self == Self::Av1).then_some("libdav1d")
     }
 
-    /// The codec an encoder makes, if it is one set up here.
+    /// Ours for FFmpeg's codec id, if it is one of the five.
+    #[must_use]
+    pub(crate) fn of_id(id: rsmpeg::ffi::AVCodecID) -> Option<Self> {
+        use rsmpeg::ffi;
+        match id {
+            ffi::AV_CODEC_ID_H264 => Some(Self::H264),
+            ffi::AV_CODEC_ID_HEVC => Some(Self::H265),
+            ffi::AV_CODEC_ID_VP8 => Some(Self::Vp8),
+            ffi::AV_CODEC_ID_VP9 => Some(Self::Vp9),
+            ffi::AV_CODEC_ID_AV1 => Some(Self::Av1),
+            _ => None,
+        }
+    }
+
+    /// The codec an encoder, by FFmpeg name, makes.
     #[must_use]
     pub fn of_encoder(name: &str) -> Option<Self> {
         if name == SOFTWARE {
@@ -205,11 +218,28 @@ pub struct EncoderSetup {
     /// Bits per second, scaled to the declared rate.
     pub bit_rate: i64,
     /// The software picture layout it takes.
-    pub pix_fmt: ffi::AVPixelFormat,
+    pub pix_fmt: PixelFormat,
     /// Whether it takes DRM PRIME pictures straight from a V4L2 decoder.
     pub accepts_drm: bool,
     /// Encoder options, as FFmpeg names them.
     pub options: Vec<(&'static str, String)>,
+    /// A bitstream filter chain its packets go through, when its own headers
+    /// are wrong (the VideoCore signals the declared rate, not the real one).
+    pub bitstream_filter: Option<String>,
+}
+
+/// The version of these recipes; bump on any change to what an encoder is told.
+pub const RECIPES_VERSION: u32 = 2;
+
+/// H.264 levels by the macroblocks per second they allow (Table A-1), up to
+/// level 5.2; frame size limits hold for every picture up to 1080p.
+const H264_LEVELS: [(&str, i64); 4] = [("4.0", 245_760), ("4.2", 522_240), ("5.1", 983_040), ("5.2", 2_073_600)];
+
+/// The lowest H.264 level (4.0 or above) whose rate limit covers this picture size and rate.
+#[must_use]
+pub fn h264_level_for(width: i32, height: i32, fps: i32) -> &'static str {
+    let macroblocks = i64::from((width + 15) / 16) * i64::from((height + 15) / 16) * i64::from(fps.max(1));
+    H264_LEVELS.iter().find(|(_, limit)| macroblocks <= *limit).map_or("5.2", |(level, _)| level)
 }
 
 /// The setup for encoder `name` (`software` is libx264), or `None` if unknown.
@@ -221,9 +251,10 @@ pub fn setup(name: &str, request: &EncoderRequest) -> Option<EncoderSetup> {
         codec,
         declared_fps: request.fps,
         bit_rate: request.bitrate,
-        pix_fmt: ffi::AV_PIX_FMT_YUV420P,
+        pix_fmt: PixelFormat::YUV420P,
         accepts_drm: false,
         options,
+        bitstream_filter: None,
     };
     match name {
         SOFTWARE | X264 => {
@@ -251,16 +282,24 @@ pub fn setup(name: &str, request: &EncoderRequest) -> Option<EncoderSetup> {
                 declared = declared.min(V4L2_DECLARED_FPS);
             }
             let share = f64::from(declared) / f64::from(request.fps.max(1));
+            // It signals the declared rate and always level 4.0 (it ignores level
+            // requests), so a faster stream is rewritten to say what it is: the VUI
+            // tick is half a picture, and the level covers the real rate.
+            let bitstream_filter = (declared < request.fps).then(|| {
+                let level = h264_level_for(request.width, request.height, request.fps);
+                format!("h264_metadata=level={level}:tick_rate={}", 2 * request.fps)
+            });
             Some(EncoderSetup {
                 codec: V4L2_H264,
                 declared_fps: declared,
                 bit_rate: (request.bitrate as f64 * share) as i64,
-                pix_fmt: ffi::AV_PIX_FMT_YUV420P,
+                pix_fmt: PixelFormat::YUV420P,
                 accepts_drm: true,
                 options: vec![
                     ("num_capture_buffers", V4L2_ENCODE_BUFFERS.to_string()),
                     ("profile", CONSTRAINED_BASELINE.to_string()),
                 ],
+                bitstream_filter,
             })
         }
         NVENC_H264 => {
@@ -272,7 +311,7 @@ pub fn setup(name: &str, request: &EncoderRequest) -> Option<EncoderSetup> {
             let mut options = qsv_options();
             options.push(("profile", "baseline".into()));
             let mut made = plain(QSV_H264, options);
-            made.pix_fmt = ffi::AV_PIX_FMT_NV12;
+            made.pix_fmt = PixelFormat::NV12;
             Some(made)
         }
         _ => other_setup(name, request),
@@ -286,9 +325,10 @@ fn other_setup(name: &str, request: &EncoderRequest) -> Option<EncoderSetup> {
         codec,
         declared_fps: request.fps,
         bit_rate: request.bitrate,
-        pix_fmt: ffi::AV_PIX_FMT_YUV420P,
+        pix_fmt: PixelFormat::YUV420P,
         accepts_drm: false,
         options,
+        bitstream_filter: None,
     };
     // The FFmpeg command line sets this for every encoder; the API leaves libvpx on
     // one thread. The hardware encoders ignore it.
@@ -337,11 +377,23 @@ fn other_setup(name: &str, request: &EncoderRequest) -> Option<EncoderSetup> {
                 _ => "av1_qsv",
             };
             let mut made = plain(codec, qsv_options());
-            made.pix_fmt = ffi::AV_PIX_FMT_NV12;
+            made.pix_fmt = PixelFormat::NV12;
             Some(made)
         }
         _ => None,
     }
+}
+
+/// Whether this FFmpeg build has an encoder by this name.
+#[must_use]
+pub fn has_encoder(name: &str) -> bool {
+    std::ffi::CString::new(name).is_ok_and(|n| rsmpeg::avcodec::AVCodec::find_encoder_by_name(&n).is_some())
+}
+
+/// Whether this FFmpeg build has a decoder by this name.
+#[must_use]
+pub fn has_decoder(name: &str) -> bool {
+    std::ffi::CString::new(name).is_ok_and(|n| rsmpeg::avcodec::AVCodec::find_decoder_by_name(&n).is_some())
 }
 
 #[cfg(test)]
@@ -359,6 +411,23 @@ mod tests {
         let small = setup(V4L2_H264, &request(1280, 720, 60)).unwrap();
         assert_eq!((small.declared_fps, small.bit_rate), (60, 6_000_000));
         assert!(big.accepts_drm);
+    }
+
+    #[test]
+    fn a_1080p60_videocore_stream_is_rewritten_to_level_4_2_at_its_real_rate() {
+        let made = setup(V4L2_H264, &request(1920, 1080, 60)).unwrap();
+        assert_eq!(made.bitstream_filter.as_deref(), Some("h264_metadata=level=4.2:tick_rate=120"));
+        assert!(setup(V4L2_H264, &request(1280, 720, 60)).unwrap().bitstream_filter.is_none());
+        assert!(setup(V4L2_H264, &request(1920, 1080, 30)).unwrap().bitstream_filter.is_none());
+    }
+
+    #[test]
+    fn levels_follow_macroblocks_per_second() {
+        assert_eq!(h264_level_for(1920, 1080, 30), "4.0");
+        assert_eq!(h264_level_for(1920, 1080, 60), "4.2");
+        assert_eq!(h264_level_for(1280, 720, 60), "4.0");
+        assert_eq!(h264_level_for(2560, 1440, 60), "5.1");
+        assert_eq!(h264_level_for(3840, 2160, 60), "5.2");
     }
 
     #[test]
@@ -395,7 +464,7 @@ mod tests {
 
     #[test]
     fn quick_sync_takes_nv12_and_unknown_encoders_have_no_setup() {
-        assert_eq!(setup(QSV_H264, &request(1280, 720, 30)).unwrap().pix_fmt, ffi::AV_PIX_FMT_NV12);
+        assert_eq!(setup(QSV_H264, &request(1280, 720, 30)).unwrap().pix_fmt, PixelFormat::NV12);
         assert!(setup("h264_amf", &request(1280, 720, 30)).is_none());
     }
 }
