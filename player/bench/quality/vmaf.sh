@@ -27,9 +27,9 @@ compare() {  # $1 = label; $2... = ffmpeg input arguments for the distorted deco
   local label=$1; shift
   echo "$label" >&2
   mkfifo "$PIPES/ref.y4m" "$PIPES/dist.y4m"
-  ffmpeg -hide_banner -nostdin -v error -i "$CLIP" -map 0:v -pix_fmt yuv420p -f yuv4mpegpipe -y "$PIPES/ref.y4m" &
+  ffmpeg -hide_banner -nostdin -v error -i "$CLIP" -map 0:v -fps_mode passthrough -pix_fmt yuv420p -f yuv4mpegpipe -y "$PIPES/ref.y4m" &
   local ref=$!
-  ffmpeg -hide_banner -nostdin -v error "$@" -map 0:v -pix_fmt yuv420p -f yuv4mpegpipe -y "$PIPES/dist.y4m" &
+  ffmpeg -hide_banner -nostdin -v error "$@" -map 0:v -fps_mode passthrough -pix_fmt yuv420p -f yuv4mpegpipe -y "$PIPES/dist.y4m" &
   local dist=$!
   "$VMAF" -q -r "$PIPES/ref.y4m" -d "$PIPES/dist.y4m" \
     --model version=vmaf_v0.6.1:name=vmaf --model version=vmaf_v0.6.1neg:name=vmaf_neg \
