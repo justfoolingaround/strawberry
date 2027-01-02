@@ -100,6 +100,8 @@ pub fn info(tcp: &TcpListener, live: bool, camera: bool) -> ConnectInfo {
         token: "dummy".into(),
         camera,
         video_codec: None,
+        rtx: true,
+        video_extension: true,
     }
 }
 

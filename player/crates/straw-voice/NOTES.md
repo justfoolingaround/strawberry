@@ -19,10 +19,10 @@ Each one is implemented here as evidently intended, and no test pins the Python 
 2. **The Go Live video header extension says "video", not "screen".**
    `base_connection.py:220` documents `media_stream_type` as "'video' for a camera, 'screen' for Go
    Live", but nothing ever sets it to "screen", so Go Live packets carry stream type "video" in the
-   extension that `base_connection.py:273` builds. Rust sends "screen" on Go Live, which also sets
-   straw-rtp's screen flag element. **Check this in the first live run.** If Discord only accepts what
-   Python sends today, change `ConnectInfo::stream_type` in `src/wire.rs`, which also sets the
-   IDENTIFY stream type (that one is already "screen" in Python).
+   extension that `base_connection.py:273` builds. **Rust now mirrors this** (`wire::EXTENSION_STREAM_TYPE`):
+   the fake and Discord accept what Python sends, and nothing has shown "screen" to be needed. So the
+   extension's screen flag element is 0 too. IDENTIFY keeps "screen" for Go Live, as Python sends it.
+   Switch the constant if a live run ever shows Discord wanting "screen" in the extension.
 3. **Only the external sender that arrives before the session exists is remembered.**
    `dave.py:142-153` stores the op 25 package only while `self.session is None` (`:146`). Once a
    session exists, a new package goes to the session (`:150`) but not to `_external_sender`, so a
@@ -49,8 +49,13 @@ Each one is implemented here as evidently intended, and no test pins the Python 
 - **PLI/FIR and op 15 raise `Event::KeyframeRequested`.** Python replays its cached key frame itself
   (`resend_keyframe`). Here the player owns the encoder, so it decides what to do. The Python
   condition is kept: only our video SSRC, and for op 15 only when video becomes newly wanted.
-- **Holding media until the DAVE group is up** (`wait_dave_ready`, 60 s) is the caller's job. It is
-  not in this crate (see "Not done").
+- **Holding media until the DAVE group is up** (`wait_dave_ready`). The crate sends
+  `Event::MediaReady` once frames can go out as intended: DAVE is off (or downgraded), or its group
+  is up and a transition has been executed (davey 0.4 has no key before that), or nobody else is in
+  the session one second after the session description (Python skips the wait when
+  `connected_user_ids` is empty at the moment it asks), or 60 s passed (transport-only, with a
+  warning). straw-host holds the engine's clock until every connection carrying media is ready
+  (`straw_engine::Command::Hold`), then sends speaking and the op 12 announcement, in Python's order.
 - **TLS.** tokio-tungstenite turns on rustls without a crypto provider, so the first `wss://`
   connection would panic. The crate builds its own rustls config on the ring provider (aws-lc-rs is
   not vendored). The UDP send buffer is raised to 4 MiB as in Python (via socket2).
@@ -58,6 +63,45 @@ Each one is implemented here as evidently intended, and no test pins the Python 
   stops reading at 512 queued datagrams, so a stalled socket pushes back on frame submission.
 - **Repeated READY or SESSION_DESCRIPTION** after the first negotiation is ignored. Python would
   rebuild the senders and DAVE on a second op 4.
+
+- **RTX and the header extension follow the stream's settings.** `ConnectInfo::rtx` (off: NACKs go
+  unanswered, as with `rtx_enabled = False`) and `ConnectInfo::video_extension` (off: no extension
+  on video) come from the protocol's `StreamServer`; a voice connection has both on, as in Python.
+
+## FakeDiscord parity
+
+`tests/test_e2e_link.py` runs the scenarios of `test_e2e_flow.py`, `test_e2e_crypto.py` and
+`test_e2e_sync.py` through Straw Link and the real `straw-player serve` (skipped when the binary is not
+built). It also compares the JSON ops (IDENTIFY, SELECT_PROTOCOL, speaking, the op 12 announcement) with
+the Python engine's, SSRCs and echoed fields masked. Fixed on the way: frames before the DAVE group
+went out in the clear (now held, above); NACKs were answered with RTX when the stream asked for none;
+`video_extension` was ignored; op 12 announced the encoder's bitrate instead of
+ANNOUNCED_MAX_BITRATE (10 Mb/s); speaking and the announcement could precede the DAVE group; a source
+sought before it played (`Source.seek`) started at 0 in `RemotePlayback`; `straw-player serve` had no
+`--port`.
+
+Differences that remain, by design or because they cannot apply:
+
+- **Time.** The player runs on the wall clock: `fast_time` cannot speed it up, so these runs take real
+  time.
+- **AES-GCM is always available.** The player's AES-GCM is RustCrypto (software), so the scenarios
+  that hide AES from Python's libsodium (`test_aes_is_not_advertised_where_it_cannot_run`,
+  `only-what-we-cannot-run`) do not apply. Their counterpart, a server offering nothing we support,
+  does: the player reports the stream lost within seconds.
+- **"The half-made connection was closed whole"** counts Python `StreamConnection.close` calls; the
+  player's connection task owns its socket, pacer and UDP and ends them together by construction.
+- **A failed handshake is an event, not an exception.** Python's `go_live` raises; through Straw Link
+  the PATCH succeeds and the loss arrives as `WebSocketClosed`/`ConnectionLost`, which sets
+  `RemotePlayback.lost`.
+- **PLI/FIR.** Python replays its cached key frame at once. The player forwards `KeyframeRequested`
+  and relies on its encoder's one-second GOP: the engine reads seconds ahead, so a key frame forced
+  at the encoder would only go out after the media already queued. The test allows 1.5 s.
+- **A switch is a request away.** `play_source` reaches the player over REST, so the old item plays on
+  for a moment; the sync test measures from the moment the new item started.
+- **Go Live also holds a voice connection.** The Python engine opens only the stream connection for
+  Go Live; the player keeps the guild's voice connection as well (it speaks as a microphone and sends
+  nothing). The fake does not mind; Discord's own client does the same.
+- **Speaking on a voice channel** is 1 (defect 1 above); the ops comparison leaves op 5 out there.
 
 ## Caveats found while testing
 

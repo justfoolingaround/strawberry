@@ -5,7 +5,8 @@
 //! everything from the voice websocket (v8) down: IDENTIFY/RESUME, heartbeats, IP discovery,
 //! SELECT_PROTOCOL, DAVE (via davey) and paced, sealed RTP over UDP (via straw-rtp).
 //!
-//! Wait for [Event::Ready] before submitting frames. The wire behaviour follows the Python
+//! Wait for [Event::MediaReady] before submitting frames: frames sent earlier go out unencrypted
+//! (or not at all) while the DAVE group is still forming. The wire behaviour follows the Python
 //! client in `src/strawberry/core/transport/`; see NOTES.md for where it deliberately differs.
 mod dave;
 mod gateway;
@@ -36,6 +37,10 @@ pub struct ConnectInfo {
     pub video_codec: Option<Codec>,
     /// Announce a camera immediately after negotiation.
     pub camera: bool,
+    /// Answer NACKs with retransmissions on the RTX stream (`rtx_enabled`).
+    pub rtx: bool,
+    /// Put Discord's header extension on video packets (`video_extension`).
+    pub video_extension: bool,
 }
 
 /// Announced video limits.
@@ -61,6 +66,9 @@ impl Default for VideoAttributes {
 pub enum Event {
     /// UDP transport established with the selected video codec.
     Ready(Codec),
+    /// Media may go out now: the DAVE group is up with a key (or DAVE is off, nobody else is in
+    /// the session, or the 60 s wait for the group ran out). Sent once, after [Event::Ready].
+    MediaReady,
     /// Server confirmed session continuity.
     Resumed,
     /// Websocket ended. After `will_resume: true`, either [Event::Resumed] or [Event::Closed] follows.

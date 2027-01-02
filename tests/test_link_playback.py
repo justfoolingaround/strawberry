@@ -64,6 +64,15 @@ async def test_opening_connects_and_plays_in_one_patch(player, playing):
     assert body["track"]["loop"] is False
 
 
+async def test_a_source_sought_before_it_plays_starts_there(player, playing):
+    source = Looked("https://media.test/v.mp4", duration=100.0)
+    _ = source.seek(42.0)
+    playback = await playing(source)
+    [body] = player.patches(GUILD)
+    assert body["track"]["start"] == 42.0
+    assert playback.position == 42.0
+
+
 async def test_state_follows_player_updates_and_moves_between_them(player, playing):
     playback = await playing(Looked("https://media.test/v.mp4", duration=100.0))
     assert playback.duration == 100.0 and playback.seekable

@@ -88,6 +88,8 @@ async fn go_live_media_feedback_and_resume() {
         assert!(op == 26 && package.len() > 100, "an MLS key package follows");
         assert!(matches!(next_event(&mut client.events).await, Event::Stats(_)));
         assert!(matches!(next_event(&mut client.events).await, Event::Ready(Codec::H264)));
+        // Nobody else is in the session: after the settle time there is nobody to wait for.
+        assert!(matches!(next_event(&mut client.events).await, Event::MediaReady));
 
         client.conn.set_speaking(true).await.unwrap();
         assert_eq!(read(&mut client.ws).await, golden("speaking"));
@@ -132,6 +134,8 @@ async fn voice_camera_over_xchacha() {
         assert_eq!(read(&mut client.ws).await, golden("video"));
         assert!(matches!(next_event(&mut client.events).await, Event::Stats(_)));
         assert!(matches!(next_event(&mut client.events).await, Event::Ready(Codec::Vp8)));
+        // Without DAVE, media may go out at once.
+        assert!(matches!(next_event(&mut client.events).await, Event::MediaReady));
 
         client.conn.set_speaking(true).await.unwrap();
         assert_eq!(read(&mut client.ws).await, json!({"op":5,"d":{"speaking":1,"delay":0,"ssrc":AUDIO}}));
@@ -176,10 +180,21 @@ async fn dave_group_encrypts_media_for_a_viewer() {
         viewer.prepare_transition(1, 1).unwrap();
         write_binary(ws, 3, 29, &[&[0, 1][..], &commit].concat()).await;
         assert_eq!(read(ws).await, json!({"op":23,"d":{"transition_id":1}}));
+        // The group is up, but its key is only switched to on op 22: media is still held.
+        while let Ok(event) = client.events.try_recv() {
+            assert!(!matches!(event, Event::MediaReady), "media released before the key was executed");
+        }
         write(ws, json!({"op":22,"d":{"transition_id":1}})).await;
         // Replies come in order, so once this one is back the execute has been applied.
         write(ws, json!({"op":21,"d":{"transition_id":2,"protocol_version":1}})).await;
         assert_eq!(read(ws).await, json!({"op":23,"d":{"transition_id":2}}));
+        loop {
+            match next_event(&mut client.events).await {
+                Event::MediaReady => break,
+                Event::Stats(_) => {}
+                other => panic!("expected MediaReady, got {other:?}"),
+            }
+        }
 
         let opus = [0x78, 1, 2, 3, 4, 5, 6, 7];
         client.conn.send_audio(opus, 960).await.unwrap();

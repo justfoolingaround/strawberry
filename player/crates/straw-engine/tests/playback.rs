@@ -151,3 +151,26 @@ async fn a_stall_shows_the_picture_and_unstalling_resumes_where_it_was() {
     cancel.cancel();
     player.join().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_player_sends_nothing_and_starts_at_the_beginning_once_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let (video, _) = clip(dir.path(), 2.0);
+    let sent = Arc::new(Mutex::new(Sent::default()));
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let player = spawn(output(), Box::new(Collect(Arc::clone(&sent))), events_tx, cancel.clone());
+    player.commands.send(Command::Hold(true)).await.unwrap();
+    let spec = TrackSpec { id: "d".into(), url: video, ..TrackSpec::default() };
+    player.commands.send(Command::Play(spec)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(sent.lock().unwrap().video.is_empty(), "nothing goes out while held");
+    let held = player.state.borrow().clone();
+    assert!(!held.paused && !held.started, "a hold is not a pause: {held:?}");
+    player.commands.send(Command::Hold(false)).await.unwrap();
+    assert_eq!(next_event(&mut events).await, Event::Start("d".into()));
+    cancel.cancel();
+    player.join().await;
+    let first = sent.lock().unwrap().video[0].0.pts.unwrap().seconds();
+    assert!(first < 0.05, "the track starts at its beginning, not {first}");
+}

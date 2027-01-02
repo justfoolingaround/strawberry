@@ -43,6 +43,11 @@ const RESUME_DELAY: Duration = Duration::from_secs(1);
 const UNCONFIRMED_RESUMES: u8 = 3;
 /// The close code sent when a heartbeat goes unacknowledged.
 const MISSED_ACK: u16 = 4000;
+/// DAVE_WAIT_SECONDS: how long media waits for the DAVE group before going out transport-only.
+const DAVE_WAIT: Duration = Duration::from_secs(60);
+/// How long after the session description the members are taken as known: with nobody else
+/// in the session there is nobody to encrypt for, and media is not held (`wait_dave_ready`).
+const DAVE_SETTLE: Duration = Duration::from_secs(1);
 
 /// VOICE_TERMINAL_CLOSE_CODES: the session cannot be resumed after these.
 const fn terminal(code: u16) -> bool {
@@ -114,6 +119,8 @@ struct State<'a> {
     unconfirmed: u8,
     wanted: bool,
     latency: Option<Duration>,
+    /// When the session description arrived, until [`Event::MediaReady`] was sent.
+    described: Option<Instant>,
 }
 
 /// Run one connection until it is lost or `stop` is cancelled.
@@ -149,6 +156,7 @@ pub async fn run(
         unconfirmed: 0,
         wanted: false,
         latency: None,
+        described: None,
     };
     tokio::select! {
         () = media::transmit(rx) => {}
@@ -292,6 +300,7 @@ impl State<'_> {
         let mut beat = Heartbeat::default();
         let mut buf = vec![0; 65536];
         loop {
+            let check = self.media_check();
             tokio::select! {
                 () = sleep_until(deadline), if self.media.is_none() => {
                     error!("voice handshake timed out: no session description received");
@@ -305,6 +314,9 @@ impl State<'_> {
                 }
                 Some(item) = self.frames.recv() => self.frame(item).await,
                 () = Self::feedback(self.media.as_mut(), self.socket.as_ref(), &mut buf, self.events) => {}
+                () = sleep_until(check.unwrap_or(deadline)), if check.is_some() => {
+                    self.check_media_ready();
+                }
                 Some((req, reply)) = self.requests.recv() => {
                     let result = self.request(ws, req).await;
                     let lost = matches!(result, Err(Error::Unavailable)) && self.media.is_some();
@@ -314,7 +326,9 @@ impl State<'_> {
                     }
                 }
                 msg = ws.next() => {
-                    if let Some(exit) = self.message(ws, msg, &mut beat).await {
+                    let exit = self.message(ws, msg, &mut beat).await;
+                    self.check_media_ready();
+                    if let Some(exit) = exit {
                         return exit;
                     }
                 }
@@ -408,6 +422,31 @@ impl State<'_> {
         Some(out)
     }
 
+    /// When to look again at whether media may go out (`wait_dave_ready`'s timeouts).
+    fn media_check(&self) -> Option<Instant> {
+        let since = self.described?;
+        let settled = since + DAVE_SETTLE;
+        Some(if Instant::now() < settled { settled } else { since + DAVE_WAIT })
+    }
+
+    /// Send [`Event::MediaReady`] once the DAVE group is up (or DAVE is off, or nobody else is
+    /// in the session, or the wait ran out), as Python holds media in `wait_dave_ready`.
+    fn check_media_ready(&mut self) {
+        let Some(since) = self.described else { return };
+        let waited = since.elapsed();
+        if self.dave.media_ready() {
+            info!(waited_ms = waited.as_millis(), "media may go out: the DAVE group is up, or DAVE is off");
+        } else if waited >= DAVE_SETTLE && !self.dave.others() {
+            info!("media may go out: nobody else is in the session to encrypt for");
+        } else if waited >= DAVE_WAIT {
+            warn!("no DAVE group after {}s, sending transport-only", DAVE_WAIT.as_secs());
+        } else {
+            return;
+        }
+        self.described = None;
+        let _ = self.events.send(Event::MediaReady);
+    }
+
     fn ack(&mut self, beat: &mut Heartbeat) {
         if let Some(start) = beat.sent.take() {
             let sample = start.elapsed();
@@ -470,6 +509,7 @@ impl State<'_> {
         out.extend(self.dave.session_description(desc.dave_protocol_version));
         let _ = self.events.send(Event::Ready(m.codec));
         self.media = Some(m);
+        self.described = Some(Instant::now());
         Some(out)
     }
 

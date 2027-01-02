@@ -30,7 +30,42 @@ const DEFAULT_PLAN: Plan = Plan { width: 1280, height: 720, fps: 30, bitrate: 4_
 #[derive(Default)]
 struct Health {
     connected: AtomicBool,
+    /// Media may go out on it: its DAVE group is up (straw-voice's `MediaReady`).
+    media_ready: AtomicBool,
     ping: AtomicI64,
+}
+
+/// Holds the engine's clock while a connection that carries media cannot send it yet, as the
+/// Python client waits for the DAVE group before it starts playback (`wait_dave_ready`).
+struct Gate {
+    commands: mpsc::Sender<Command>,
+    state: tokio::sync::Mutex<GateState>,
+}
+
+#[derive(Default)]
+struct GateState {
+    /// The connections media goes to now.
+    carriers: Vec<Arc<Health>>,
+    held: bool,
+}
+
+impl Gate {
+    /// Carry media on `carriers` from now on.
+    async fn carry(&self, carriers: Vec<Arc<Health>>) {
+        self.state.lock().await.carriers = carriers;
+        self.refresh().await;
+    }
+
+    /// Hold or release the clock as the carriers' readiness says.
+    async fn refresh(&self) {
+        let mut state = self.state.lock().await;
+        let held = state.carriers.iter().any(|h| !h.media_ready.load(Ordering::Relaxed));
+        if held != state.held {
+            state.held = held;
+            tracing::info!(held, "media {}", if held { "held until the connection can send it" } else { "released" });
+            drop(self.commands.send(Command::Hold(held)).await);
+        }
+    }
 }
 
 struct Link {
@@ -74,6 +109,7 @@ pub struct HostPlayer {
     tracks: Arc<Mutex<HashMap<String, TrackRequest>>>,
     voice: tokio::sync::Mutex<Option<Link>>,
     stream: tokio::sync::Mutex<Option<Link>>,
+    gate: Arc<Gate>,
     preview: AtomicBool,
     cancel: CancellationToken,
 }
@@ -134,6 +170,7 @@ impl HostPlayer {
         let output = Self::output_for(&routes, None, None);
         let engine = straw_engine::spawn(output, Box::new(sink), engine_events, cancel.child_token());
         let state = engine.state.clone();
+        let gate = Arc::new(Gate { commands: engine.commands.clone(), state: tokio::sync::Mutex::default() });
         let tracks = Arc::new(Mutex::new(HashMap::new()));
         tokio::spawn(relay_engine_events(engine_rx, events.clone(), Arc::clone(&tracks), state.clone()));
         Self {
@@ -149,6 +186,7 @@ impl HostPlayer {
             tracks,
             voice: tokio::sync::Mutex::new(None),
             stream: tokio::sync::Mutex::new(None),
+            gate,
             preview: AtomicBool::new(false),
             cancel,
         }
@@ -186,21 +224,24 @@ impl HostPlayer {
     fn connect(&self, info: ConnectInfo, connection: Connection) -> Link {
         let cancel = self.cancel.child_token();
         let (handle, events) = VoiceConnection::connect(info, cancel.clone());
-        let health = Arc::new(Health { connected: AtomicBool::new(false), ping: AtomicI64::new(-1) });
+        let health = Arc::new(Health { ping: AtomicI64::new(-1), ..Health::default() });
         let connection_handle = Arc::new(handle);
-        tokio::spawn(relay_voice_events(
-            events,
+        let relay = VoiceRelay {
             connection,
-            Arc::clone(&health),
-            Arc::downgrade(&connection_handle),
-            Arc::clone(&self.view),
-            self.events.clone(),
-            cancel.clone(),
-        ));
+            health: Arc::clone(&health),
+            handle: Arc::downgrade(&connection_handle),
+            view: Arc::clone(&self.view),
+            sink: self.events.clone(),
+            gate: Arc::clone(&self.gate),
+            cancel: cancel.clone(),
+        };
+        tokio::spawn(relay.run(events));
         Link { connection: connection_handle, health, cancel }
     }
 
-    fn retarget(&self, voice: Option<&Link>, stream: Option<&Link>, codec: Option<VideoCodec>) {
+    async fn retarget(&self, voice: Option<&Link>, stream: Option<&Link>, codec: Option<VideoCodec>) {
+        let carrier = if codec.is_some() { stream } else { voice };
+        self.gate.carry(carrier.map(|l| Arc::clone(&l.health)).into_iter().collect()).await;
         let targets = match (stream, codec) {
             // Go Live carries the stream's own audio with its video.
             (Some(stream), Some(codec)) => Targets {
@@ -273,8 +314,10 @@ impl HostPlayer {
             };
             let output = Self::output_for(&self.routes, server.as_ref(), plan.as_ref());
             lock(&self.view).route = output.video.then(|| format!("{} > {}", output.decoder, output.encoder));
-            self.retarget(voice.as_ref(), stream.as_ref(), server.as_ref().map(|s| s.codec));
-            if let (Some(link), Some(_)) = (stream.as_ref(), server.as_ref()) {
+            self.retarget(voice.as_ref(), stream.as_ref(), server.as_ref().map(|s| s.codec)).await;
+            if let (Some(link), Some(_)) = (stream.as_ref(), server.as_ref())
+                && link.health.media_ready.load(Ordering::Relaxed)
+            {
                 let plan = plan.unwrap_or(DEFAULT_PLAN);
                 drop(link.connection.update_video(Some(attributes(plan))).await);
             }
@@ -338,6 +381,8 @@ impl HostPlayer {
             token: server.token.clone(),
             video_codec: None,
             camera: false,
+            rtx: true,
+            video_extension: true,
         }
     }
 
@@ -353,6 +398,8 @@ impl HostPlayer {
             token: server.token.clone(),
             video_codec: Some(voice_codec(server.codec)),
             camera: false,
+            rtx: server.rtx,
+            video_extension: server.video_extension,
         })
     }
 }
@@ -361,12 +408,15 @@ impl HostPlayer {
 static VOICE_SESSIONS: std::sync::LazyLock<Mutex<HashMap<String, (String, String)>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// The ceiling announced in op 12 whatever the encoder's bitrate (ANNOUNCED_MAX_BITRATE).
+const ANNOUNCED_MAX_BITRATE: u32 = 10_000_000;
+
 fn attributes(plan: Plan) -> VideoAttributes {
     VideoAttributes {
         width: u16::try_from(plan.width).unwrap_or(u16::MAX),
         height: u16::try_from(plan.height).unwrap_or(u16::MAX),
         fps: plan.fps,
-        bitrate: plan.bitrate,
+        bitrate: ANNOUNCED_MAX_BITRATE,
     }
 }
 
@@ -511,50 +561,63 @@ async fn relay_engine_events(
     }
 }
 
-async fn relay_voice_events(
-    mut rx: mpsc::UnboundedReceiver<straw_voice::Event>,
+/// What a connection's events act on.
+struct VoiceRelay {
     connection: Connection,
     health: Arc<Health>,
     handle: std::sync::Weak<VoiceConnection>,
     view: Arc<Mutex<View>>,
     sink: EventSink,
+    gate: Arc<Gate>,
     cancel: CancellationToken,
-) {
-    while let Some(event) = rx.recv().await {
-        match event {
-            straw_voice::Event::Ready(_) | straw_voice::Event::Resumed => {
-                health.connected.store(true, Ordering::Relaxed);
-                if let Some(handle) = handle.upgrade() {
-                    // Audio goes out on Go Live when streaming, on voice otherwise;
-                    // speaking on both is what the Python client does.
-                    drop(handle.set_speaking(true).await);
-                    let plan = lock(&view).plan;
-                    if connection == Connection::Stream {
-                        drop(handle.update_video(Some(attributes(plan.unwrap_or(DEFAULT_PLAN)))).await);
+}
+
+impl VoiceRelay {
+    async fn run(self, mut rx: mpsc::UnboundedReceiver<straw_voice::Event>) {
+        let Self { connection, health, handle, view, sink, gate, cancel } = self;
+        while let Some(event) = rx.recv().await {
+            match event {
+                straw_voice::Event::Ready(_) => health.connected.store(true, Ordering::Relaxed),
+                straw_voice::Event::MediaReady | straw_voice::Event::Resumed => {
+                    health.connected.store(true, Ordering::Relaxed);
+                    if matches!(event, straw_voice::Event::MediaReady) {
+                        health.media_ready.store(true, Ordering::Relaxed);
+                    } else if !health.media_ready.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    if let Some(handle) = handle.upgrade() {
+                        // Audio goes out on Go Live when streaming, on voice otherwise;
+                        // speaking on both is what the Python client does.
+                        drop(handle.set_speaking(true).await);
+                        let plan = lock(&view).plan;
+                        if connection == Connection::Stream {
+                            drop(handle.update_video(Some(attributes(plan.unwrap_or(DEFAULT_PLAN)))).await);
+                        }
+                    }
+                    gate.refresh().await;
+                }
+                straw_voice::Event::Stats(rtt) => {
+                    health.ping.store(i64::try_from(rtt.as_millis()).unwrap_or(i64::MAX), Ordering::Relaxed);
+                }
+                straw_voice::Event::KeyframeRequested => sink.emit(Event::KeyframeRequested(KeyframeRequested {})),
+                straw_voice::Event::Disconnected { code, will_resume } => {
+                    health.connected.store(false, Ordering::Relaxed);
+                    if !will_resume {
+                        sink.emit(Event::WebSocketClosed(WebSocketClosed {
+                            code: code.unwrap_or(1006),
+                            reason: String::new(),
+                            by_remote: code.is_some(),
+                            connection,
+                        }));
                     }
                 }
-            }
-            straw_voice::Event::Stats(rtt) => {
-                health.ping.store(i64::try_from(rtt.as_millis()).unwrap_or(i64::MAX), Ordering::Relaxed);
-            }
-            straw_voice::Event::KeyframeRequested => sink.emit(Event::KeyframeRequested(KeyframeRequested {})),
-            straw_voice::Event::Disconnected { code, will_resume } => {
-                health.connected.store(false, Ordering::Relaxed);
-                if !will_resume {
-                    sink.emit(Event::WebSocketClosed(WebSocketClosed {
-                        code: code.unwrap_or(1006),
-                        reason: String::new(),
-                        by_remote: code.is_some(),
-                        connection,
-                    }));
+                straw_voice::Event::Closed => {
+                    health.connected.store(false, Ordering::Relaxed);
+                    if !cancel.is_cancelled() {
+                        sink.emit(Event::ConnectionLost(ConnectionLost { connection }));
+                    }
+                    break;
                 }
-            }
-            straw_voice::Event::Closed => {
-                health.connected.store(false, Ordering::Relaxed);
-                if !cancel.is_cancelled() {
-                    sink.emit(Event::ConnectionLost(ConnectionLost { connection }));
-                }
-                break;
             }
         }
     }

@@ -182,7 +182,7 @@ class RemotePlayback:
         self._audio = audio
         self._images = images if images is not None else SlateImages()
         self._current: Source | SlateSource = playable(source)
-        self._state = _fresh_state(self._current, 0.0)
+        self._state = _fresh_state(self._current, _pending_start(self._current))
         self._received = time.monotonic()
         self._track_id: str | None = None
         self._stall_slate: SlateSource | None = None
@@ -201,7 +201,7 @@ class RemotePlayback:
         """Connect the player (`connect`: voice, stream, plan) and play the source."""
         self._unsubscribe = self.link.subscribe(self.guild_id, self._on_message)
         self._unready = self.link.on_ready(self._on_ready)
-        request = await self._request_for(self._current, 0.0)
+        request = await self._request_for(self._current, _pending_start(self._current))
         self._track_id = request.id
         player = await self.link.update_player(
             self.guild_id, connect.model_copy(update={"track": request})
@@ -631,6 +631,11 @@ class RemotePlayback:
         told, self._on_finished = self._on_finished, []
         for callback in told:
             callback()
+
+
+def _pending_start(item: Source | SlateSource) -> float:
+    """Where a source was sought to before it plays (`Source.seek`)."""
+    return item.start_at if isinstance(item, Source) else 0.0
 
 
 def _fresh_state(item: Source | SlateSource, start: float) -> PlayerState:

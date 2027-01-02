@@ -42,6 +42,8 @@ pub struct Dave {
     last: Option<u16>,
     recovering: bool,
     downgraded: bool,
+    /// Whether the session's group has had a transition executed, so frames can be encrypted.
+    keyed: bool,
 }
 
 fn number(v: &Value) -> Option<u16> {
@@ -74,7 +76,18 @@ impl Dave {
         self.reinit()
     }
 
+    /// Whether media can go out as the session intends: DAVE is off, or its group is up with a key.
+    pub fn media_ready(&mut self) -> bool {
+        self.version == 0 || (self.keyed && self.active().is_some())
+    }
+
+    /// Whether another member is in the media session, to encrypt for.
+    pub fn others(&self) -> bool {
+        self.users.iter().any(|u| *u != self.user)
+    }
+
     fn reinit(&mut self) -> Option<Message> {
+        self.keyed = false;
         let Some(version) = NonZeroU16::new(self.version) else {
             if let Some(s) = &mut self.session {
                 if let Err(e) = s.reset() {
@@ -163,10 +176,12 @@ impl Dave {
 
     /// davey 0.4: stage the keys for `id` (transition 0 applies them at once).
     fn prepare_keys(&mut self, id: u16, version: u16) {
-        if let Some(s) = &mut self.session
-            && let Err(e) = s.prepare_transition(id, version)
-        {
-            warn!(transition = id, "DAVE could not prepare the transition: {e}");
+        if let Some(s) = &mut self.session {
+            match s.prepare_transition(id, version) {
+                Ok(()) if id == 0 => self.keyed = true,
+                Ok(()) => {}
+                Err(e) => warn!(transition = id, "DAVE could not prepare the transition: {e}"),
+            }
         }
     }
 
@@ -177,9 +192,11 @@ impl Dave {
         };
         if id != 0
             && let Some(s) = &mut self.session
-            && let Err(e) = s.execute_transition(id)
         {
-            warn!(transition = id, "DAVE could not execute the transition: {e}");
+            match s.execute_transition(id) {
+                Ok(executed) => self.keyed |= executed,
+                Err(e) => warn!(transition = id, "DAVE could not execute the transition: {e}"),
+            }
         }
         let old = std::mem::replace(&mut self.version, version);
         if old != version && version == 0 {

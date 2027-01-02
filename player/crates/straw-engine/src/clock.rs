@@ -12,7 +12,10 @@ pub const SLIP: Duration = Duration::from_millis(250);
 pub struct Clock {
     /// Wall time at which media time `at` is due, once anchored.
     origin: Option<(Instant, f64)>,
-    paused: Option<Instant>,
+    /// Since when the clock has stood still, for a pause or a hold.
+    stopped: Option<Instant>,
+    paused: bool,
+    held: bool,
     /// How many times media came late and the clock waited for it.
     pub slips: u64,
 }
@@ -27,7 +30,7 @@ impl Clock {
     /// An unanchored clock: the first media item anchors it.
     #[must_use]
     pub fn new() -> Self {
-        Self { origin: None, paused: None, slips: 0 }
+        Self { origin: None, stopped: None, paused: false, held: false, slips: 0 }
     }
 
     /// When media time `at` is due; anchoring on the first item.
@@ -56,33 +59,59 @@ impl Clock {
     #[must_use]
     pub fn position(&self, now: Instant) -> Option<f64> {
         let (wall, media) = self.origin?;
-        let now = self.paused.unwrap_or(now);
+        let now = self.stopped.unwrap_or(now);
         Some(media + now.saturating_duration_since(wall).as_secs_f64())
     }
 
     /// Stop the clock.
     pub fn pause(&mut self, now: Instant) {
-        self.paused.get_or_insert(now);
+        self.paused = true;
+        self.stopped.get_or_insert(now);
     }
 
-    /// Start it again where it stopped.
+    /// Start it again where it stopped (unless it is also held).
     pub fn resume(&mut self, now: Instant) {
-        if let (Some(stopped), Some((wall, media))) = (self.paused.take(), self.origin) {
+        self.paused = false;
+        self.restart(now);
+    }
+
+    /// Hold the clock (`true`) while the media has nowhere to go yet, or let it
+    /// run again. A hold is not a pause: it is not the listener's to see.
+    pub fn hold(&mut self, held: bool, now: Instant) {
+        self.held = held;
+        if held {
+            self.stopped.get_or_insert(now);
+        } else {
+            self.restart(now);
+        }
+    }
+
+    fn restart(&mut self, now: Instant) {
+        if self.paused || self.held {
+            return;
+        }
+        if let (Some(stopped), Some((wall, media))) = (self.stopped.take(), self.origin) {
             self.origin = Some((wall + now.saturating_duration_since(stopped), media));
         }
     }
 
-    /// Whether it is stopped.
+    /// Whether it is paused.
     #[must_use]
     pub fn paused(&self) -> bool {
-        self.paused.is_some()
+        self.paused
     }
 
-    /// Forget the anchor (after a seek or a new track); keeps pause.
+    /// Whether it runs: neither paused nor held.
+    #[must_use]
+    pub fn running(&self) -> bool {
+        self.stopped.is_none()
+    }
+
+    /// Forget the anchor (after a seek or a new track); keeps pause and hold.
     pub fn reset(&mut self) {
         self.origin = None;
-        if self.paused.is_some() {
-            self.paused = Some(Instant::now());
+        if self.stopped.is_some() {
+            self.stopped = Some(Instant::now());
         }
     }
 }
@@ -122,5 +151,20 @@ mod tests {
         assert_eq!(clock.due(0.04, late), late);
         assert_eq!(clock.slips, 1);
         assert!(!clock.catch_up(0.0, due, due + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn a_hold_stops_the_clock_without_pausing_it_and_outlasts_a_resume() {
+        let mut clock = Clock::new();
+        let t0 = Instant::now();
+        clock.due(0.0, t0);
+        clock.hold(true, t0 + Duration::from_secs(1));
+        assert!(!clock.paused() && !clock.running());
+        clock.pause(t0 + Duration::from_secs(2));
+        clock.resume(t0 + Duration::from_secs(3));
+        assert!(!clock.running(), "still held");
+        clock.hold(false, t0 + Duration::from_secs(4));
+        assert!(clock.running());
+        assert_eq!(clock.due(2.0, t0), t0 + Duration::from_secs(5));
     }
 }

@@ -8,6 +8,9 @@ use tokio_tungstenite::tungstenite::Message;
 
 pub const AES: &str = "aead_aes256_gcm_rtpsize";
 pub const XCHACHA: &str = "aead_xchacha20_poly1305_rtpsize";
+/// The stream type in the video header extension: "video" for a camera and for Go Live alike,
+/// which is what the Python client sends and Discord accepts (IDENTIFY still says "screen").
+pub const EXTENSION_STREAM_TYPE: &str = "video";
 /// SUPPORTED_MODES, most preferred first.
 const MODES: [&str; 2] = [AES, XCHACHA];
 
@@ -185,6 +188,8 @@ mod tests {
             token: "dummy".into(),
             video_codec: None,
             camera: false,
+            rtx: true,
+            video_extension: true,
         }
     }
 

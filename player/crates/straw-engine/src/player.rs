@@ -96,6 +96,9 @@ pub enum Command {
     Seek(f64),
     /// Stop (`true`) or start the clock.
     Pause(bool),
+    /// Release nothing (`true`) until the media has somewhere to go, then
+    /// start from where the track stands. Not reported as a pause.
+    Hold(bool),
     /// Show this picture instead until `Stall(None)`, keeping the position.
     Stall(Option<TrackSpec>),
     /// Encode differently from now on.
@@ -247,7 +250,7 @@ impl Player {
     fn next_wake(&mut self) -> Option<tokio::time::Instant> {
         let video = self.output.video;
         let current = self.current.as_ref()?;
-        if self.clock.paused() || !current.ready(video) {
+        if !self.clock.running() || !current.ready(video) {
             return None;
         }
         let Some(at) = current.head() else {
@@ -399,6 +402,7 @@ impl Player {
             }
             Command::Pause(true) => self.clock.pause(Instant::now()),
             Command::Pause(false) => self.clock.resume(Instant::now()),
+            Command::Hold(held) => self.clock.hold(held, Instant::now()),
             Command::Stall(Some(picture)) => self.stall(picture),
             Command::Stall(None) => self.unstall(),
             Command::Output(output) => {
@@ -442,7 +446,7 @@ impl Player {
     }
 
     fn check_stuck(&mut self) {
-        if self.clock.paused() {
+        if !self.clock.running() {
             return;
         }
         let Some(current) = self.current.as_mut() else { return };

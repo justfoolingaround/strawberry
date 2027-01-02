@@ -130,13 +130,18 @@ impl MediaSession {
         let codec = wire::negotiated(d.video_codec.as_deref(), info.video_codec);
         let pt = wire::payload_type(codec);
         let mut video = Sender::new(codec, pt, stream.ssrc);
+        if !info.video_extension {
+            video.extension = None;
+        }
         if let Some(ext) = &mut video.extension {
-            ext.stream_type = info.stream_type().into();
+            // "video" on Go Live too, as the Python client sends it (see NOTES.md).
+            ext.stream_type = wire::EXTENSION_STREAM_TYPE.into();
             if let Some(rid) = stream.rid.as_ref().filter(|s| !s.is_empty()) {
                 ext.rid.clone_from(rid);
             }
         }
-        video.configure_rtx(pt + 1, stream.rtx_ssrc, RTX_HISTORY).ok()?;
+        let history = if info.rtx { RTX_HISTORY } else { 0 };
+        video.configure_rtx(pt + 1, stream.rtx_ssrc, history).ok()?;
         Some(Self {
             audio_id: r.ssrc,
             audio: Sender::new(Codec::Opus, OPUS_PT, r.ssrc),
