@@ -1,27 +1,39 @@
-"""`Playback`: one player's media, followed and commanded.
-State: the last `playerUpdate`, moved along. Commands answer now, then go by REST."""
+"""`Playback`: one session with the player, followed, commanded and kept alive.
+State: the last `sessionUpdate`, moved along. Commands answer now, then go by REST."""
 
 import asyncio
 import contextlib
 import time
 from collections.abc import Awaitable, Callable
-from typing import final
+from http import HTTPStatus
+from typing import Literal, Protocol, final
 
-from strawberry_cord.client import PlayerClient, PlayerError
-from strawberry_cord.constants import PREVIEW_POLL_SECONDS, SLATE_REFRESH_SECONDS
+from strawberry_cord.client import (
+    NotConnected,
+    PlayerClient,
+    PlayerError,
+    new_session_id,
+)
+from strawberry_cord.constants import (
+    PLAY_RETRY_SECONDS,
+    PREVIEW_POLL_SECONDS,
+    RECOVERY_BACKOFF,
+    SLATE_REFRESH_SECONDS,
+)
 from strawberry_cord.logs import get_logger
 from strawberry_cord.models import (
     CodecName,
     ConnectionLostEvent,
-    GuildMessage,
     KeyframeRequestedEvent,
     PlanPatch,
-    Player,
-    PlayerPatch,
-    PlayerState,
-    PlayerUpdate,
     Ready,
     ResourceReleasedEvent,
+    Session,
+    SessionMessage,
+    SessionPatch,
+    SessionState,
+    SessionUpdate,
+    StreamServerInfo,
     StreamStats,
     SubtitlesFailedEvent,
     TrackEndEvent,
@@ -29,6 +41,7 @@ from strawberry_cord.models import (
     TrackRequest,
     TrackStartEvent,
     TrackStuckEvent,
+    VoiceServerInfo,
     WebSocketClosedEvent,
 )
 from strawberry_cord.tracks import (
@@ -46,6 +59,27 @@ logger = get_logger("cord.playback")
 
 type Command = Callable[[], Awaitable[None]]
 type Listener = Callable[[bytes], None]
+
+
+class Line(Protocol):
+    """A playback's way to Discord: where the player is to connect."""
+
+    @property
+    def voice(self) -> VoiceServerInfo: ...
+
+    @property
+    def stream(self) -> StreamServerInfo | None: ...
+
+    async def renew(self) -> None:
+        """Ask Discord for it anew: what it was does not work any more."""
+        ...
+
+
+def connect_patch(line: Line) -> SessionPatch:
+    """What tells the player where to connect."""
+    if line.stream is None:
+        return SessionPatch(voice=line.voice)
+    return SessionPatch(voice=line.voice, stream=line.stream)
 
 
 @final
@@ -129,30 +163,35 @@ class Preview:
 
 @final
 class Playback:
-    """What one Straw Player player plays, and the commands to change it."""
+    """What a session with the player plays, and the commands to change it. If the
+    player loses the session, it is made again and goes on where it was."""
 
     def __init__(
         self,
         link: PlayerClient,
-        guild_id: str,
+        line: Line,
         source: Playable,
         *,
         codec: CodecName,
         video: bool,
         repeat: bool = True,
         audio: bool | None = None,
+        plan: PlanPatch | None = None,
         images: SlateImages | None = None,
     ) -> None:
         self.link: PlayerClient = link
-        self.guild_id: str = guild_id
+        self.session_id: str = new_session_id()
+        """The session's id with the player; another one once it was made again."""
         self.controls: Controls = Controls()
         self.lost: asyncio.Event = asyncio.Event()
         """Set when a Discord connection, or the player itself, is gone for good."""
         self.preview: Preview | None = (
-            Preview(lambda: link.preview(guild_id), self._want_previews)
+            Preview(lambda: link.preview(self.session_id), self._want_previews)
             if video
             else None
         )
+        self._line = line
+        self._plan = plan
         self._codec: CodecName = codec
         self._video = video
         self._repeat = repeat
@@ -176,32 +215,42 @@ class Playback:
         self._commands: asyncio.Queue[Command] = asyncio.Queue()
         self._busy = 0
         self._tasks: list[asyncio.Task[None]] = []
-        self._unsubscribe: Callable[[], None] | None = None
-        self._unready: Callable[[], None] | None = None
+        self._unsubscribe: Callable[[], None] = lambda: None
+        self._undo: list[Callable[[], None]] = []
+        self._closed = False
+        self._creating: asyncio.Future[Session] | None = None
+        self._making = False
+        """The session is to be made again."""
+        self._recovering = False
+        """It was made again, and is not connected to Discord yet."""
+        self._renewal: Literal["untried", "underway", "done"] = "untried"
+        """Whether that took joining Discord anew, which is tried once."""
+        self._turn = 0
+        """Counts the items asked for; `_sent` is the last the player has."""
+        self._sent = 0
 
     # -- lifecycle ---------------------------------------------------------
 
-    async def open(self, connect: PlayerPatch) -> None:
-        """Connect the player (`connect`: voice, stream, plan) and play the source."""
-        self._unsubscribe = self.link.subscribe(self.guild_id, self._on_message)
-        self._unready = self.link.on_ready(self._on_ready)
-        request = await self._request_for(self._current, _pending_start(self._current))
-        self._track_id = request.id
-        player = await self.link.update_player(
-            self.guild_id, connect.model_copy(update={"track": request})
-        )
-        self._apply(player.state)
+    async def open(self, *, paused: bool = False) -> None:
+        """Have the player connect, and play the source."""
+        self.controls.paused = paused
+        self._undo = [
+            self.link.on_ready(self._on_ready),
+            self.link.on_gone(self._connection_lost),
+        ]
+        self._apply(await self._create(_pending_start(self._current)))
         loop = asyncio.get_running_loop()
         self._tasks = [
             loop.create_task(self._work(), name="cord-commands"),
             loop.create_task(self._refresh_slates(), name="cord-slates"),
         ]
-        logger.info(
-            "the player plays {} for guild {}", describe(self._current), self.guild_id
-        )
+        logger.info("the player plays {}", describe(self._current))
 
     async def close(self) -> None:
-        """Stop following the player (the caller deletes it)."""
+        """End the session with the player. Once is enough."""
+        if self._closed:
+            return
+        self._closed = True
         if self.preview is not None:
             self.preview.close()
         for task in self._tasks:
@@ -210,10 +259,117 @@ class Playback:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         self._tasks = []
-        for undo in (self._unsubscribe, self._unready):
-            if undo is not None:
-                undo()
+        for undo in (*self._undo, self._unsubscribe):
+            undo()
+        if self._creating is not None:
+            _ = await asyncio.wait({self._creating})
+        with contextlib.suppress(PlayerError):
+            await self.link.end(self.session_id)
         self._images.close()
+
+    async def _create(self, start: float) -> Session:
+        """Make a session that does all that is wanted of this playback, from
+        `start` into the item."""
+        turn = self._turn
+        self._unsubscribe()
+        self.session_id = new_session_id()
+        self._unsubscribe = self.link.subscribe(self.session_id, self._on_message)
+        wanted = connect_patch(self._line)
+        if self._plan is not None:
+            wanted = wanted.model_copy(update={"plan": self._plan})
+        if self.controls.paused:
+            wanted = wanted.model_copy(update={"paused": True})
+        if self.preview is not None and self.preview.wanted:
+            wanted = wanted.model_copy(update={"preview": True})
+        if not self._finished:
+            request = await self._request_for(self._current, start)
+            self._track_id = request.id
+            wanted = wanted.model_copy(update={"track": request})
+        self._replacing, self._sent = False, turn
+        self._creating = asyncio.ensure_future(
+            self.link.create(self.session_id, wanted)
+        )
+        # Whoever is cancelled here: the player finishes what it was asked for.
+        return await asyncio.shield(self._creating)
+
+    # -- recovery ------------------------------------------------------------
+
+    def _on_ready(self, ready: Ready) -> None:
+        """The connection to the player is back: with our session, or without."""
+        session = next((s for s in ready.sessions if s.id == self.session_id), None)
+        if session is None:
+            self._recover()
+        elif not ready.resumed:
+            self._catch_up(session)
+
+    def _catch_up(self, session: Session) -> None:
+        """Take from its state what the session's missed events would have said."""
+        if self._replacing or self._busy:
+            return  # a command is on its way, and its reply says more
+        self._apply(session.state)
+        track = session.track
+        ended = session.state.finished or track is None or track.id != self._track_id
+        if isinstance(self._current, Media) and ended:
+            self._finish()
+
+    def _recover(self) -> None:
+        """The player lost the session (it was restarted): make it again."""
+        if self._making:
+            return
+        logger.warning("the player lost the session; making it again")
+        self._making = self._recovering = True
+        self._renewal = "untried"
+        item, start = self._current, self._state.position
+        if not self._state.seeking:
+            # Nothing was played after the connection broke.
+            start = max(start, self.position - (time.monotonic() - self.link.lost_at))
+        if not isinstance(item, Media) or item.live:
+            start = 0.0
+        self._held, self._stall_slate = None, None
+        waiting = {"position": start, "started": False, "connected": False}
+        self._set(self._state.model_copy(update=waiting))
+        self._queue(self._make_again)
+
+    async def _make_again(self) -> None:
+        try:
+            self._apply(await self._created_again())
+        except NotConnected:
+            return  # the next ready starts this again
+        except PlayerError as exc:
+            self._connection_lost(f"the player did not go on: {exc.reason}")
+        else:
+            logger.info("the player goes on from {:.1f} s", self._state.position)
+        finally:
+            self._making = False
+
+    async def _created_again(self) -> Session:
+        for wait in RECOVERY_BACKOFF[:-1]:
+            try:
+                return await self._create(self._state.position)
+            except NotConnected:
+                raise
+            except PlayerError as exc:
+                logger.warning("the player did not take the session: {}", exc)
+            with contextlib.suppress(PlayerError):
+                # Only its reply may have been lost: it must not play on unseen.
+                await self.link.end(self.session_id)
+            await asyncio.sleep(wait)
+        return await self._create(self._state.position)
+
+    async def _renew(self) -> None:
+        """Discord does not take the old connection details: get new ones."""
+        logger.info("joining Discord anew")
+        try:
+            await self._line.renew()
+            patch = connect_patch(self._line)
+            self._apply(await self.link.update(self.session_id, patch))
+            self._renewal = "done"
+        except (ConnectionError, PlayerError) as exc:
+            self._connection_lost(f"could not connect to Discord again: {exc}")
+
+    async def reconnect(self, moved: SessionPatch) -> None:
+        """Tell the player that its `line` leads elsewhere now."""
+        _ = await self.link.update(self.session_id, moved)
 
     # -- state -------------------------------------------------------------
 
@@ -282,7 +438,7 @@ class Playback:
         return self._codec if reported is None else reported
 
     @property
-    def state(self) -> PlayerState:
+    def state(self) -> SessionState:
         """The player's last word on its state (not moved along)."""
         return self._state
 
@@ -312,22 +468,22 @@ class Playback:
         return stop
 
     def stats(self) -> StreamStats | None:
-        """What the player last counted for this guild's stream, if it has said."""
+        """What the player last counted for this session, if it has said."""
         stats = self.link.stats
         streams = stats.streams if stats else ()
-        return next((s for s in streams if s.guild_id == self.guild_id), None)
+        return next((s for s in streams if s.session_id == self.session_id), None)
 
     # -- commands ----------------------------------------------------------
 
     def pause(self) -> None:
         self.controls.paused = True
         self._freeze()
-        self._send(PlayerPatch(paused=True))
+        self._send(SessionPatch(paused=True))
 
     def resume(self) -> None:
         self.controls.paused = False
         self._received = time.monotonic()
-        self._send(PlayerPatch(paused=False))
+        self._send(SessionPatch(paused=False))
 
     def play(self, item: Playable, *, start: float | None = None) -> None:
         """Replace what is playing, keeping the stream open."""
@@ -345,22 +501,33 @@ class Playback:
         )
         self._track_id = None
         self._replacing = True
+        self._turn += 1
+        turn = self._turn
 
         async def play() -> None:
+            if self._sent == turn:
+                return  # a session made again meanwhile began with it
             request = await self._request_for(item, start)
-            if self._current is not item:
+            if self._turn != turn:
                 return  # replaced before it was sent
-            self._track_id = request.id
+            self._track_id, self._sent = request.id, turn
             patch = (
-                PlayerPatch(track=request, stall=None)
+                SessionPatch(track=request, stall=None)
                 if was_stalled
-                else PlayerPatch(track=request)
+                else SessionPatch(track=request)
             )
-            try:
-                self._apply(await self.link.update_player(self.guild_id, patch))
-            except PlayerError as exc:
-                if self._current is item:
-                    self._fail(f"the player would not play it: {exc}")
+            while self._turn == turn:
+                try:
+                    self._apply(await self.link.update(self.session_id, patch))
+                except PlayerError as exc:
+                    if exc.status is None and not self.lost.is_set():
+                        await asyncio.sleep(PLAY_RETRY_SECONDS)
+                        continue  # it was not heard; the item is still wanted
+                    if exc.status == HTTPStatus.NOT_FOUND:
+                        raise
+                    if self._turn == turn:
+                        self._fail(f"the player would not play it: {exc.reason}")
+                return
 
         self._queue(play)
 
@@ -378,8 +545,8 @@ class Playback:
                 return
             self._asked_subtitles = subtitles
             request = await asyncio.to_thread(subtitle_request, subtitles)
-            patch = PlayerPatch(subtitles=request)
-            self._apply(await self.link.update_player(self.guild_id, patch))
+            patch = SessionPatch(subtitles=request)
+            self._apply(await self.link.update(self.session_id, patch))
 
         self._queue(show)
 
@@ -397,7 +564,7 @@ class Playback:
         target = self._clamp(seconds)
         self._end_stall_locally()
         self._set(self._state.model_copy(update={"position": target, "seeking": True}))
-        self._send(PlayerPatch(position=target))
+        self._send(SessionPatch(position=target))
         return target
 
     def skip(self, seconds: float) -> float:
@@ -409,7 +576,7 @@ class Playback:
         self._set(self._state.model_copy(update={"position": target, "seeking": True}))
 
         async def skip() -> None:
-            landed = await self.link.skip(self.guild_id, seconds)
+            landed = await self.link.skip(self.session_id, seconds)
             self._set(self._state.model_copy(update={"position": landed}))
 
         self._queue(skip)
@@ -423,7 +590,7 @@ class Playback:
         self._end_stall_locally()
 
         async def refresh() -> None:
-            landed = await self.link.refresh(self.guild_id)
+            landed = await self.link.refresh(self.session_id)
             if landed is not None:
                 self._set(self._state.model_copy(update={"position": landed}))
 
@@ -441,9 +608,7 @@ class Playback:
             request = await self._slate_request(slate)
             if self._stall_slate is slate:
                 self._apply(
-                    await self.link.update_player(
-                        self.guild_id, PlayerPatch(stall=request)
-                    )
+                    await self.link.update(self.session_id, SessionPatch(stall=request))
                 )
 
         self._queue(stall)
@@ -464,12 +629,13 @@ class Playback:
         """Change the stream's size, rate or bitrate; done once the player took it."""
         if not self._video:
             raise ValueError("an audio playback has no picture to retune")
-        patch = PlayerPatch(plan=plan)
+        self._plan = plan
+        patch = SessionPatch(plan=plan)
         done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
         async def retune() -> None:
             try:
-                self._apply(await self.link.update_player(self.guild_id, patch))
+                self._apply(await self.link.update(self.session_id, patch))
             finally:
                 if not done.done():
                     done.set_result(None)
@@ -484,7 +650,7 @@ class Playback:
             self._state.model_copy(update={"position": self._held, "stalled": False})
         )
         self._held, self._stall_slate = None, None
-        self._send(PlayerPatch(stall=None))
+        self._send(SessionPatch(stall=None))
 
     def _clamp(self, seconds: float) -> float:
         duration = self.duration
@@ -497,11 +663,11 @@ class Playback:
         self._set(self._state.model_copy(update={"position": self.position}))
 
     def _want_previews(self, on: bool) -> None:
-        self._send(PlayerPatch(preview=on))
+        self._send(SessionPatch(preview=on))
 
-    def _send(self, patch: PlayerPatch) -> None:
+    def _send(self, patch: SessionPatch) -> None:
         async def send() -> None:
-            self._apply(await self.link.update_player(self.guild_id, patch))
+            self._apply(await self.link.update(self.session_id, patch))
 
         self._queue(send)
 
@@ -515,7 +681,10 @@ class Playback:
             try:
                 await command()
             except PlayerError as exc:
-                logger.warning("a command to the player failed: {}", exc)
+                if exc.status == HTTPStatus.NOT_FOUND:
+                    self._recover()
+                else:
+                    logger.warning("a command to the player failed: {}", exc)
             except Exception:
                 logger.exception("a command to the player failed")
             finally:
@@ -559,33 +728,35 @@ class Playback:
         if not fresh:
             return
         if slate is self._stall_slate:
-            patch = PlayerPatch(stall=request)
+            patch = SessionPatch(stall=request)
         else:
             self._track_id = request.id
-            patch = PlayerPatch(track=request)
-        self._apply(await self.link.update_player(self.guild_id, patch))
+            patch = SessionPatch(track=request)
+        self._apply(await self.link.update(self.session_id, patch))
 
-    def _apply(self, reply: Player | PlayerState | None) -> None:
+    def _apply(self, reply: Session | SessionState | None) -> None:
         """Take the player's word for the state (a command's reply, or an update).
         That a track ended is not taken from it: only its event says which one did."""
         if reply is None or self._replacing:
             return
-        state = reply.state if isinstance(reply, Player) else reply
+        state = reply.state if isinstance(reply, Session) else reply
+        if state.connected:
+            self._recovering = False
         if not state.started and state.duration is None:
             # not opened by the player yet: what the caller said still holds
             state = state.model_copy(update=_known(self._current))
         self._set(state)
 
-    def _set(self, state: PlayerState) -> None:
+    def _set(self, state: SessionState) -> None:
         was = (self.started, self.seeking)
         self._state, self._received = state, time.monotonic()
         if (self.started, self.seeking) != was:
             for callback in list(self._watchers):
                 callback()
 
-    def _on_message(self, message: GuildMessage) -> None:
+    def _on_message(self, message: SessionMessage) -> None:
         match message:
-            case PlayerUpdate(state=state):
+            case SessionUpdate(state=state):
                 if self._busy == 0:
                     self._apply(state)
             case TrackStartEvent(track=track) if track.id == self._track_id:
@@ -609,6 +780,11 @@ class Playback:
                 self._no_subtitles(reason)
             case TrackStuckEvent(threshold_ms=threshold):
                 logger.warning("the player has had no media for {} ms", threshold)
+            case ConnectionLostEvent() if self._recovering and self._renewal != "done":
+                # The voice and the stream connection each say so.
+                if self._renewal == "untried":
+                    self._renewal = "underway"
+                    self._queue(self._renew)
             case ConnectionLostEvent(connection=connection):
                 self._connection_lost(f"the {connection} connection is gone for good")
             case WebSocketClosedEvent(
@@ -638,10 +814,6 @@ class Playback:
         self._subtitles = self._asked_subtitles = None
         for callback in list(self._subtitle_watchers):
             callback(why)
-
-    def _on_ready(self, ready: Ready) -> None:
-        if not ready.resumed:
-            self._connection_lost("the player lost its session (it restarted?)")
 
     def _connection_lost(self, why: str) -> None:
         logger.error("{}", why)
@@ -677,9 +849,9 @@ def _known(item: Playable) -> dict[str, float | bool | None]:
     return {"duration": None, "seekable": False}
 
 
-def _fresh_state(item: Playable, start: float) -> PlayerState:
+def _fresh_state(item: Playable, start: float) -> SessionState:
     """What is known of an item before the player reports on it."""
-    return PlayerState.model_validate(
+    return SessionState.model_validate(
         {
             "position": start,
             "buffer_complete": not isinstance(item, Media),

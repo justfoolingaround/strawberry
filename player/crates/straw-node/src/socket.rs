@@ -1,159 +1,151 @@
-//! `GET /v1/websocket`: one client connection, its session, and the periodic messages.
+//! `GET /v2/events`: a client's one connection, on which it is told what happens.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Weak};
+use std::time::Duration;
 
-use axum::extract::State;
+use axum::Extension;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::http::HeaderMap;
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Query, State};
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
-use rand::Rng;
-use rand::distr::Alphanumeric;
-use straw_protocol::{ServerMessage, SessionId};
-use tokio::time::{Instant, MissedTickBehavior, interval_at};
+use serde::Deserialize;
+use straw_protocol::{Draining, Ready, ServerMessage, VERSION};
+use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 
 use crate::AppState;
+use crate::client::Client;
 use crate::error::ApiError;
-use crate::session::{Conn, Detached, Session};
+use crate::mailbox::Conn;
 
-fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers.get(name).and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty())
+/// How long a client's sessions outlive its connection if it does not say, in seconds.
+const DEFAULT_HOLD: f64 = 60.0;
+/// The longest it may ask for: nobody is in control meanwhile.
+const MAX_HOLD: f64 = 300.0;
+/// The client sends nothing but control frames.
+const MAX_MESSAGE: usize = 1024;
+/// Silent for this many pings in a row, a client does not read any more.
+const PINGS_UNANSWERED: u32 = 3;
+
+/// Close code: another connection of the same client took this one's place.
+const REPLACED: u16 = 4000;
+/// Close code: the node is stopping, or the client fell too far behind.
+const GOING_AWAY: u16 = 1001;
+
+#[derive(Deserialize)]
+pub(crate) struct Ask {
+    /// Seconds the client's sessions go on for without it.
+    #[serde(default = "default_hold")]
+    hold: f64,
 }
 
-fn new_session_id() -> SessionId {
-    SessionId(rand::rng().sample_iter(&Alphanumeric).take(16).map(char::from).collect())
+fn default_hold() -> f64 {
+    DEFAULT_HOLD
 }
 
-/// Upgrades to the client's WebSocket. Needs `User-Id`; `Session-Id` asks to resume.
 pub(crate) async fn upgrade(
     State(app): State<Arc<AppState>>,
-    headers: HeaderMap,
+    Extension(client): Extension<Arc<Client>>,
+    Query(ask): Query<Ask>,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, ApiError> {
-    let ws = ws.map_err(|rejection| ApiError::new(rejection.status(), rejection.body_text()))?;
-    let user = header(&headers, "User-Id").ok_or_else(|| ApiError::bad_request("Missing User-Id header"))?.to_owned();
-    let client = header(&headers, "Client-Name").unwrap_or("unknown").to_owned();
-    let resume = header(&headers, "Session-Id").map(SessionId::from);
-    Ok(ws.on_upgrade(move |socket| run(app, socket, Client { user, name: client, resume })))
+    let ws = ws.map_err(|rejection| ApiError::bad_request(rejection.body_text()))?;
+    if !(0.0..=MAX_HOLD).contains(&ask.hold) {
+        return Err(ApiError::bad_request(format!("hold must be within 0..={MAX_HOLD} seconds")));
+    }
+    let hold = Duration::from_secs_f64(ask.hold);
+    Ok(ws.max_message_size(MAX_MESSAGE).on_upgrade(async move |socket| {
+        let sockets = app.sockets.clone();
+        sockets.track_future(run(app, client, socket, hold)).await;
+    }))
 }
 
-struct Client {
-    user: String,
-    name: String,
-    resume: Option<SessionId>,
+fn text(message: &ServerMessage) -> Message {
+    Message::Text(serde_json::to_string(message).unwrap_or_default().into())
 }
 
-/// Attaches the connection to its (resumed or new) session.
-fn open_session(app: &Arc<AppState>, conn: Conn, user: &str, resume: Option<&SessionId>) -> (Arc<Session>, bool) {
-    let conn = match resume {
-        Some(id) => match app.registry.resume(id, conn) {
-            Ok(session) => {
-                session.send_player_updates();
-                return (session, true);
-            }
-            Err(conn) => conn,
-        },
-        None => conn,
-    };
-    let session = Session::new(new_session_id(), user.to_owned(), app.config.replay_capacity);
-    session.attach(conn, false);
-    app.registry.insert(session.clone());
-    tokio::spawn(ticker(app.clone(), Arc::downgrade(&session)));
-    (session, false)
-}
-
-async fn run(app: Arc<AppState>, socket: WebSocket, client: Client) {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let close = app.cancel.child_token();
-    let conn_id = app.next_conn.fetch_add(1, Ordering::Relaxed);
-    let conn = Conn { id: conn_id, tx, close: close.clone() };
-    let (session, resumed) = open_session(&app, conn, &client.user, client.resume.as_ref());
-    tracing::info!(session = %crate::session::tag(session.id.as_str()), user = %client.user, client = %client.name, resumed, "client connected");
-
+async fn run(app: Arc<AppState>, client: Arc<Client>, mut socket: WebSocket, hold: Duration) {
+    let close = app.stop.now.child_token();
+    let id = app.next_conn.fetch_add(1, Ordering::Relaxed);
+    let resumed = client.attach(Conn { id, close: close.clone() });
+    let name = &client.spec.name;
+    tracing::info!(client = %name, resumed, "client connected");
+    let ready = ServerMessage::Ready(Ready {
+        version: VERSION.to_owned(),
+        node: app.id.clone(),
+        resumed,
+        sessions: client.snapshots(),
+    });
+    let patience = app.config.ping_interval * PINGS_UNANSWERED;
+    let mut pings = interval_at(Instant::now() + app.config.ping_interval, app.config.ping_interval);
+    pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut heard = Instant::now();
+    let mut open = matches!(timeout(patience, socket.send(text(&ready))).await, Ok(Ok(())));
+    if let Some(left) = app.time_left() {
+        let draining = ServerMessage::Draining(Draining { left_ms: left.as_millis() as u64 });
+        open = open && matches!(timeout(patience, socket.send(text(&draining))).await, Ok(Ok(())));
+    }
     let (mut sink, mut stream) = socket.split();
-    let writer = async {
-        loop {
-            tokio::select! {
-                biased;
-                () = close.cancelled() => {
-                    let _ = sink.send(Message::Close(None)).await;
+    while open {
+        let message = tokio::select! {
+            biased;
+            () = close.cancelled() => break,
+            said = stream.next() => match said {
+                Some(Ok(Message::Pong(mark))) => {
+                    heard = Instant::now();
+                    if let Ok(mark) = <[u8; 8]>::try_from(mark.as_ref()) {
+                        client.mailbox.read(id, u64::from_be_bytes(mark));
+                    }
+                    continue;
+                }
+                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                Some(Ok(_)) => {
+                    heard = Instant::now();
+                    continue;
+                }
+            },
+            _ = pings.tick() => {
+                if heard.elapsed() >= patience {
+                    tracing::warn!(client = %name, "the client reads nothing any more; letting it go");
                     break;
                 }
-                message = rx.recv() => {
-                    let Some(message) = message else { break };
-                    let Ok(text) = serde_json::to_string(&message) else { continue };
-                    if sink.send(Message::Text(text.into())).await.is_err() {
-                        break;
-                    }
-                }
+                Message::Ping(client.mailbox.mark().to_be_bytes().to_vec().into())
             }
-        }
-    };
-    // The client sends nothing but control frames; read only to notice the close.
-    let reader = async {
-        while let Some(Ok(message)) = stream.next().await {
-            if matches!(message, Message::Close(_)) {
-                break;
-            }
-        }
-    };
-    tokio::select! {
-        () = writer => {}
-        () = reader => {}
+            message = client.mailbox.next(id) => text(&message),
+        };
+        // A peer that reads nothing blocks this once the buffers between are full.
+        open = matches!(timeout(patience, sink.send(message)).await, Ok(Ok(())));
     }
-    left(&app, &session, conn_id).await;
+    let (code, reason) = if client.mailbox.attached(id) {
+        (GOING_AWAY, "")
+    } else {
+        (REPLACED, "another connection with this token took over")
+    };
+    let farewell = Message::Close(Some(CloseFrame { code, reason: reason.into() }));
+    drop(timeout(Duration::from_secs(1), sink.send(farewell)).await);
+    left(&app, client, id, hold);
 }
 
-/// The connection is gone: hold the session for a resume, or end it.
-async fn left(app: &Arc<AppState>, session: &Arc<Session>, conn_id: u64) {
-    match session.detach(conn_id) {
-        Detached::Superseded => {
-            tracing::debug!(session = %crate::session::tag(session.id.as_str()), "replaced connection closed");
-        }
-        Detached::Drop => {
-            tracing::info!(session = %crate::session::tag(session.id.as_str()), "client disconnected; resuming is off");
-            if app.registry.remove(session) {
-                session.end().await;
-            }
-        }
-        Detached::Hold { generation, timeout } => {
-            tracing::info!(session = %crate::session::tag(session.id.as_str()), timeout_s = timeout.as_secs_f64(), "client disconnected; holding");
-            let (app, session) = (app.clone(), session.clone());
-            tokio::spawn(async move {
-                tokio::select! {
-                    () = tokio::time::sleep(timeout) => {}
-                    () = app.cancel.cancelled() => return,
-                }
-                if app.registry.expire(&session, generation) {
-                    tracing::info!(session = %crate::session::tag(session.id.as_str()), "session expired unresumed");
-                    session.end().await;
-                }
-            });
-        }
-    }
-}
-
-/// Sends each player's `playerUpdate` and the node `stats` periodically, until the session ends.
-async fn ticker(app: Arc<AppState>, session: Weak<Session>) {
-    let Some(ended) = session.upgrade().map(|s| s.ended.clone()) else { return };
-    let (update_every, stats_every) = (app.config.player_update_interval, app.config.stats_interval);
-    let mut updates = interval_at(Instant::now() + update_every, update_every);
-    let mut stats = interval_at(Instant::now() + stats_every, stats_every);
-    updates.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    stats.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    loop {
+/// Connection `id` is gone: the client has `hold` to come back before its sessions end.
+fn left(app: &Arc<AppState>, client: Arc<Client>, id: u64, hold: Duration) {
+    let Some(generation) = client.mailbox.detach(id) else {
+        tracing::info!(client = %client.spec.name, "the client has a newer connection");
+        return;
+    };
+    tracing::info!(client = %client.spec.name, hold_s = hold.as_secs_f64(), "client disconnected");
+    let app = app.clone();
+    tokio::spawn(async move {
         tokio::select! {
-            () = ended.cancelled() => break,
-            _ = updates.tick() => {
-                let Some(session) = session.upgrade() else { break };
-                session.send_player_updates();
-            }
-            _ = stats.tick() => {
-                let Some(session) = session.upgrade() else { break };
-                session.send_live(ServerMessage::Stats(app.stats()));
-            }
+            () = tokio::time::sleep(hold) => {}
+            () = app.stop.now.cancelled() => return,
         }
-    }
+        let sessions = client.expire(generation);
+        if !sessions.is_empty() {
+            tracing::warn!(client = %client.spec.name, sessions = sessions.len(), "the client did not come back; ending its sessions");
+        }
+        for (session, slot) in sessions {
+            app.end(&client, &session, &slot).await;
+        }
+    });
 }

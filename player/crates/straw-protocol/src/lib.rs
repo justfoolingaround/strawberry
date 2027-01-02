@@ -1,4 +1,4 @@
-//! Straw Player protocol, version 1: every message, request and response exchanged between the
+//! Straw Player protocol, version 2: every message, request and response exchanged between the
 //! Rust media node and its clients, with their exact JSON names.
 //!
 //! Pure data: serde for the wire, schemars for the JSON Schema the Python side generates its
@@ -12,23 +12,23 @@ mod rest;
 mod state;
 mod track;
 
-pub use ids::{GuildId, SessionId};
+pub use ids::SessionId;
 pub use message::{
     ConnectionLost, Exception, KeyframeRequested, ResourceReleased, Severity, SubtitlesFailed, TrackEnd,
     TrackEndReason, TrackException, TrackStart, TrackStuck, WebSocketClosed,
 };
-pub use message::{Event, EventMessage, PlayerUpdateMessage, Ready, ServerMessage};
+pub use message::{Draining, Event, EventMessage, Ready, ServerMessage, SessionUpdateMessage};
 pub use redact::redact_url;
 pub use rest::{
-    AudioInfo, Codecs, Cpu, Device, ErrorBody, Info, MediaInfo, Memory, Plan, PlayerUpdate, PlayerUpdateQuery,
-    ProbeRequest, RefreshResponse, SessionInfo, SessionUpdate, SkipRequest, SkipResponse, Stats, StillRequest,
-    StreamMode, StreamServer, StreamStats, SubtitleInfo, VideoInfo, VoiceServer,
+    AudioInfo, ClientInfo, Codecs, Cpu, Device, ErrorBody, ErrorCode, MediaInfo, Memory, NodeInfo, Plan, ProbeRequest,
+    RefreshResponse, SessionUpdate, SkipRequest, SkipResponse, Stats, StillRequest, StreamMode, StreamServer,
+    StreamStats, SubtitleInfo, VideoInfo, VoiceServer,
 };
-pub use state::{Connection, Player, PlayerState, PlayerStream, PlayerVoice, VideoCodec};
+pub use state::{Connection, Session, SessionState, StreamStatus, VideoCodec, VoiceStatus};
 pub use track::{Latency, SubtitleFormat, Subtitles, TrackInfo, TrackKind, TrackRequest};
 
-/// The protocol version this crate implements, as sent in `ready` and `GET /v1/info`.
-pub const VERSION: &str = "1";
+/// The protocol version this crate implements, as sent in `ready` and `GET /v2/node`.
+pub const VERSION: &str = "2";
 
 /// The JSON Schema (draft 2020-12) of every public protocol type, under `$defs`.
 #[must_use]
@@ -46,19 +46,17 @@ pub fn schema() -> serde_json::Value {
         SubtitleInfo,
         ServerMessage,
         Ready,
-        PlayerUpdateMessage,
+        SessionUpdateMessage,
         EventMessage,
         Event,
         Stats,
-        Info,
-        Player,
-        PlayerState,
-        PlayerUpdate,
-        PlayerUpdateQuery,
+        Draining,
+        NodeInfo,
+        Session,
+        SessionState,
+        SessionUpdate,
         TrackRequest,
         TrackInfo,
-        SessionUpdate,
-        SessionInfo,
         SkipRequest,
         SkipResponse,
         RefreshResponse,

@@ -1,4 +1,4 @@
-"""The Straw Player process: started with a fresh password, watched, restarted."""
+"""The Straw Player process: started with a fresh token, watched, restarted."""
 
 import asyncio
 import contextlib
@@ -7,7 +7,7 @@ import secrets
 import shutil
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import cast, final
@@ -20,11 +20,12 @@ from strawberry_cord.constants import (
     AUTHORIZATION,
     BINARY_ENV,
     BINARY_NAME,
+    EVERY_FOLDER,
     HOST,
     INFO_POLL_SECONDS,
     INFO_WAIT_SECONDS,
-    PASSWORD_BYTES,
-    PASSWORD_ENV,
+    PLAYER_TOKEN_BYTES,
+    PLAYER_TOKEN_ENV,
     RESTART_BACKOFF,
     STABLE_RUN_SECONDS,
     STOP_GRACE_SECONDS,
@@ -32,7 +33,7 @@ from strawberry_cord.constants import (
     TOKEN_ENVS,
 )
 from strawberry_cord.logs import get_logger
-from strawberry_cord.models import Info
+from strawberry_cord.models import NodeInfo
 
 logger = get_logger("cord.process")
 
@@ -75,15 +76,17 @@ class PlayerProcess:
         *,
         port: int | None = None,
         survey: Path | None = None,
+        media_roots: Sequence[Path] = (EVERY_FOLDER,),
         backoff: tuple[float, ...] = RESTART_BACKOFF,
         info_wait: float = INFO_WAIT_SECONDS,
     ) -> None:
         self.binary: Path = find_binary(binary)
         self.port: int = port if port is not None else free_port()
-        self.password: SecretStr = SecretStr(secrets.token_urlsafe(PASSWORD_BYTES))
-        self.info: Info | None = None
+        self.token: SecretStr = SecretStr(secrets.token_urlsafe(PLAYER_TOKEN_BYTES))
+        self.info: NodeInfo | None = None
         self.restarts: int = 0
         self._survey = survey
+        self._media_roots = tuple(media_roots)
         self._backoff = backoff
         self._info_wait = info_wait
         self._process: asyncio.subprocess.Process | None = None
@@ -104,16 +107,16 @@ class PlayerProcess:
         """Call `callback` after the player was restarted and answers again."""
         self._restarted.append(callback)
 
-    async def start(self) -> Info:
-        """Start the player and wait until `/v1/info` answers."""
+    async def start(self) -> NodeInfo:
+        """Start the player and wait until `/v2/node` answers."""
         self._stopping = False
         info = await self._launch()
         self._watcher = asyncio.create_task(self._watch(), name="straw-player")
         return info
 
-    async def restart(self) -> Info:
-        """Stop the player and start it again on the same port and password, so it
-        reads its survey anew. What it was playing ends."""
+    async def restart(self) -> NodeInfo:
+        """Stop the player and start it again on the same port and token, so it
+        reads its survey anew. Its sessions are gone; `Playback` makes them again."""
         await self.stop()
         return await self.start()
 
@@ -139,14 +142,14 @@ class PlayerProcess:
     ) -> None:
         await self.stop()
 
-    async def _launch(self) -> Info:
+    async def _launch(self) -> NodeInfo:
         environment = dict(os.environ)
         environment["NO_COLOR"] = "1"  # its lines go into our log
         for name in TOKEN_ENVS:  # the player never needs the user's token
             _ = environment.pop(name, None)
         if self._survey is not None and self._survey.is_file():
             environment[SURVEY_ENV] = str(self._survey)
-        environment[PASSWORD_ENV] = self.password.get_secret_value()
+        environment[PLAYER_TOKEN_ENV] = self.token.get_secret_value()
         logger.info("starting {} on port {}", self.binary.name, self.port)
         try:
             process = await asyncio.create_subprocess_exec(
@@ -155,6 +158,9 @@ class PlayerProcess:
                 "--port",
                 str(self.port),
                 "--until-stdin-closes",  # so it never outlives us, however we end
+                "--drain-seconds",  # we stop it once we are done with it
+                "0",
+                *(f"--media-root={root}" for root in self._media_roots),
                 env=environment,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
@@ -191,9 +197,9 @@ class PlayerProcess:
         self._forwarders.add(task)
         task.add_done_callback(self._forwarders.discard)
 
-    async def _wait_for_info(self, process: asyncio.subprocess.Process) -> Info:
-        url = f"{self.base_url}{API_PREFIX}/info"
-        headers = {AUTHORIZATION: self.password.get_secret_value()}
+    async def _wait_for_info(self, process: asyncio.subprocess.Process) -> NodeInfo:
+        url = f"{self.base_url}{API_PREFIX}/node"
+        headers = {AUTHORIZATION: f"Bearer {self.token.get_secret_value()}"}
         deadline = time.monotonic() + self._info_wait
         async with aiohttp.ClientSession() as http:
             while time.monotonic() < deadline:
@@ -205,9 +211,10 @@ class PlayerProcess:
                 with contextlib.suppress(aiohttp.ClientError, OSError):
                     async with http.get(url, headers=headers) as reply:
                         if reply.ok:
-                            return Info.model_validate(await reply.json())
+                            return NodeInfo.model_validate(await reply.json())
                         raise PlayerUnavailable(
-                            f"{self.binary.name} answered /v1/info with {reply.status}"
+                            f"{self.binary.name} answered with {reply.status}:"
+                            + " is it of another version?"
                         )
                 await asyncio.sleep(INFO_POLL_SECONDS)
         raise PlayerUnavailable(

@@ -11,9 +11,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use straw_protocol::{
-    Codecs, Cpu, Device, Event, Exception, GuildId, MediaInfo, Plan, Player, PlayerState, PlayerStream, PlayerUpdate,
-    PlayerVoice, ProbeRequest, ResourceReleased, Severity, StillRequest, TrackEnd, TrackEndReason, TrackException,
-    TrackInfo, TrackKind, TrackRequest, TrackStart, VideoCodec,
+    Codecs, Cpu, Device, Event, Exception, MediaInfo, Plan, ProbeRequest, ResourceReleased, Session, SessionId,
+    SessionState, SessionUpdate, Severity, StillRequest, StreamStats, StreamStatus, TrackEnd, TrackEndReason,
+    TrackException, TrackInfo, TrackKind, TrackRequest, TrackStart, VideoCodec, VoiceStatus,
 };
 use tokio::time::Instant;
 
@@ -63,8 +63,19 @@ impl Engine for FakeEngine {
     fn still(&self, _: StillRequest) -> BoxFuture<'_, Result<Bytes, ApiError>> {
         Box::pin(async { Ok(Bytes::from_static(FAKE_JPEG)) })
     }
-    fn create(&self, guild: GuildId, _user: &str, events: EventSink) -> Box<dyn EnginePlayer> {
-        Box::new(FakePlayer(Arc::new(Shared { guild, sink: events, state: Mutex::new(State::default()) })))
+    fn create(&self, id: SessionId, events: EventSink) -> Box<dyn EnginePlayer> {
+        Box::new(FakePlayer(Arc::new(Shared { id, sink: events, state: Mutex::new(State::default()) })))
+    }
+
+    fn schemes(&self) -> &[&str] {
+        &["fake", "https"]
+    }
+
+    /// A machine that carries one 1080p60 stream of H.264, and was not measured for others.
+    fn cost(&self, codec: VideoCodec, plan: Option<Plan>) -> Option<f64> {
+        let plan = plan.unwrap_or(Plan { width: 1280, height: 720, fps: 30, bitrate: 1 });
+        let pixels = |w: u32, h: u32, fps: u32| f64::from(w) * f64::from(h) * f64::from(fps);
+        (codec == VideoCodec::H264).then(|| pixels(plan.width, plan.height, plan.fps) / pixels(1920, 1080, 60))
     }
 
     fn info(&self) -> EngineInfo {
@@ -200,7 +211,7 @@ impl State {
     }
 
     /// Rejects an update that could not be applied whole.
-    fn check(&self, update: &PlayerUpdate) -> Result<(), ApiError> {
+    fn check(&self, update: &SessionUpdate) -> Result<(), ApiError> {
         if update.stream.is_some() && !self.voice && update.voice.is_none() {
             return Err(ApiError::bad_request("A stream needs the voice connection: send voice first"));
         }
@@ -220,7 +231,7 @@ impl State {
         Ok(())
     }
 
-    fn apply(&mut self, update: PlayerUpdate, events: &mut Vec<Event>) -> Result<bool, ApiError> {
+    fn apply(&mut self, update: SessionUpdate, events: &mut Vec<Event>) -> Result<bool, ApiError> {
         self.check(&update)?;
         if update.voice.is_some() {
             self.voice = true;
@@ -254,10 +265,10 @@ impl State {
         Ok(seeked)
     }
 
-    fn snapshot(&self, guild: &GuildId) -> Player {
+    fn snapshot(&self, id: &SessionId) -> Session {
         let track = self.track.as_ref();
         let ping = if self.voice { FAKE_PING } else { -1 };
-        let state = PlayerState {
+        let state = SessionState {
             position: track.map_or(0.0, Current::position),
             duration: track.and_then(|t| t.info.duration),
             paused: self.paused,
@@ -270,21 +281,21 @@ impl State {
             ping,
             codec: self.stream,
             route: self.stream.map(|_| "fake".to_owned()),
-            ..PlayerState::idle(now_ms())
+            ..SessionState::idle(now_ms())
         };
-        Player {
-            guild_id: guild.clone(),
+        Session {
+            id: id.clone(),
             track: track.map(|t| t.info.clone()),
             state,
-            voice: PlayerVoice { connected: self.voice, ping },
-            stream: self.stream.map(|_| PlayerStream { connected: true }),
+            voice: VoiceStatus { connected: self.voice, ping },
+            stream: self.stream.map(|_| StreamStatus { connected: true }),
             plan: self.plan,
         }
     }
 }
 
 struct Shared {
-    guild: GuildId,
+    id: SessionId,
     sink: EventSink,
     state: Mutex<State>,
 }
@@ -300,8 +311,8 @@ impl Shared {
         }
     }
 
-    fn snapshot(&self) -> Player {
-        self.lock().snapshot(&self.guild)
+    fn snapshot(&self) -> Session {
+        self.lock().snapshot(&self.id)
     }
 
     /// Arms the finish timer for the current epoch, if a timed track is running.
@@ -343,7 +354,7 @@ impl Shared {
             state.epoch += 1;
         }
         self.emit_all(events);
-        self.sink.player_update(self.snapshot().state);
+        self.sink.update(self.snapshot().state);
         self.arm();
     }
 
@@ -357,7 +368,7 @@ impl Shared {
                 std::mem::replace(&mut state.seeking, false) && !state.destroyed
             };
             if cleared {
-                shared.sink.player_update(shared.snapshot().state);
+                shared.sink.update(shared.snapshot().state);
             }
         });
     }
@@ -367,7 +378,7 @@ impl Shared {
 struct FakePlayer(Arc<Shared>);
 
 impl EnginePlayer for FakePlayer {
-    fn update(&self, update: PlayerUpdate) -> BoxFuture<'_, Result<(), ApiError>> {
+    fn update(&self, update: SessionUpdate) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async move {
             let mut events = Vec::new();
             let seeked = self.0.lock().apply(update, &mut events);
@@ -407,8 +418,25 @@ impl EnginePlayer for FakePlayer {
         })
     }
 
-    fn snapshot(&self) -> Player {
+    fn snapshot(&self) -> Session {
         self.0.snapshot()
+    }
+
+    fn stats(&self) -> StreamStats {
+        StreamStats {
+            session_id: self.0.id.clone(),
+            frames_sent: 0,
+            frames_dropped: 0,
+            audio_sent: 0,
+            bitrate: 0,
+            fps: 0.0,
+            nacks: 0,
+            rtx: 0,
+            plis: 0,
+            lag_ms: 0.0,
+            slips: 0,
+            route: None,
+        }
     }
 
     fn preview(&self) -> Option<Bytes> {

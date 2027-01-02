@@ -4,8 +4,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use straw_protocol::{
-    ErrorBody, Event, GuildId, Info, Latency, Player, PlayerUpdate, PlayerUpdateQuery, RefreshResponse, ServerMessage,
-    SessionInfo, SessionUpdate, SkipRequest, SkipResponse, Stats, TrackEndReason, TrackKind, TrackRequest, VideoCodec,
+    ErrorBody, ErrorCode, Event, Latency, NodeInfo, RefreshResponse, ServerMessage, Session, SessionId, SessionUpdate,
+    SkipRequest, SkipResponse, Stats, TrackEndReason, TrackKind, TrackRequest, VideoCodec,
 };
 
 /// Parses `literal`, checks it serializes back to the same JSON, and returns the value.
@@ -31,23 +31,35 @@ fn track_info_json() -> Value {
     json!({"id": "t1", "title": "A title", "live": false, "duration": 180.0})
 }
 
-#[test]
-fn ready() {
-    let m: ServerMessage = roundtrip(&json!({"op": "ready", "resumed": false, "sessionId": "abc", "version": "1"}));
-    assert!(matches!(m, ServerMessage::Ready(r) if r.session_id.as_str() == "abc" && !r.resumed));
+fn session_json() -> Value {
+    json!({
+        "id": "42", "track": track_info_json(), "state": state_json(),
+        "voice": {"connected": true, "ping": 42}, "stream": {"connected": false},
+        "plan": {"width": 1920, "height": 1080, "fps": 60, "bitrate": 8_000_000}
+    })
 }
 
 #[test]
-fn player_update_message() {
-    let m: ServerMessage = roundtrip(&json!({"op": "playerUpdate", "guildId": "42", "state": state_json()}));
-    let ServerMessage::PlayerUpdate(u) = m else { panic!("wrong op") };
+fn ready_and_draining() {
+    let m: ServerMessage = roundtrip(
+        &json!({"op": "ready", "version": "2", "node": "n1", "resumed": false, "sessions": [session_json()]}),
+    );
+    assert!(matches!(m, ServerMessage::Ready(r) if r.sessions[0].id.as_str() == "42" && !r.resumed));
+    let m: ServerMessage = roundtrip(&json!({"op": "draining", "leftMs": 30_000}));
+    assert!(matches!(m, ServerMessage::Draining(d) if d.left_ms == 30_000));
+}
+
+#[test]
+fn session_update_message() {
+    let m: ServerMessage = roundtrip(&json!({"op": "sessionUpdate", "sessionId": "42", "state": state_json()}));
+    let ServerMessage::SessionUpdate(u) = m else { panic!("wrong op") };
     assert_eq!(u.state.codec, Some(VideoCodec::H264));
     assert_eq!(u.state.buffer_bytes, Some((1_048_576, 17.5)));
 }
 
 #[test]
-fn player_state_nulls_are_explicit() {
-    let idle = straw_protocol::PlayerState::idle(5);
+fn session_state_nulls_are_explicit() {
+    let idle = straw_protocol::SessionState::idle(5);
     let v = serde_json::to_value(&idle).unwrap();
     for key in ["duration", "bufferedUntil", "bufferBytes", "codec", "route"] {
         assert_eq!(v[key], Value::Null, "{key} must be present as null");
@@ -57,10 +69,10 @@ fn player_state_nulls_are_explicit() {
 
 fn stats_json() -> Value {
     json!({
-        "players": 2, "playingPlayers": 1, "uptimeMs": 123_456,
+        "sessions": 2, "playing": 1, "uptimeMs": 123_456,
         "cpu": {"cores": 4, "processLoad": 0.25, "perCore": [0.5, 0.125, 0.0, 1.0]},
         "memory": {"rssBytes": 104_857_600},
-        "streams": [{"guildId": "42", "framesSent": 1800, "framesDropped": 3, "audioSent": 1500,
+        "streams": [{"sessionId": "42", "framesSent": 1800, "framesDropped": 3, "audioSent": 1500,
                      "bitrate": 4_000_000, "fps": 30.0, "nacks": 7, "rtx": 6, "plis": 1,
                      "lagMs": 12.5, "slips": 0, "route": null}]
     })
@@ -71,18 +83,18 @@ fn stats_message_and_body() {
     let mut msg = stats_json();
     msg["op"] = json!("stats");
     let m: ServerMessage = roundtrip(&msg);
-    assert!(matches!(m, ServerMessage::Stats(s) if s.playing_players == 1));
+    assert!(matches!(m, ServerMessage::Stats(s) if s.playing == 1));
     let s: Stats = roundtrip(&stats_json());
-    assert_eq!(s.streams[0].guild_id, GuildId::from("42"));
+    assert_eq!(s.streams[0].session_id, SessionId::from("42"));
 }
 
 fn event(fields: &Value) -> Event {
-    let mut msg = json!({"op": "event", "guildId": "42"});
+    let mut msg = json!({"op": "event", "sessionId": "42"});
     for (k, v) in fields.as_object().unwrap() {
         msg[k] = v.clone();
     }
     let ServerMessage::Event(e) = roundtrip::<ServerMessage>(&msg) else { panic!("wrong op") };
-    assert_eq!(e.guild_id.as_str(), "42");
+    assert_eq!(e.session_id.as_str(), "42");
     e.event
 }
 
@@ -187,14 +199,15 @@ fn track_request_debug_redacts_secrets() {
 
 #[test]
 fn rejects_unknown_request_fields() {
-    let bad = serde_json::from_value::<PlayerUpdate>(json!({"pause": true}));
+    let bad = serde_json::from_value::<SessionUpdate>(json!({"pause": true}));
     assert!(bad.is_err());
 }
 
 #[test]
-fn player_update_full() {
+fn session_update_full() {
     let body = json!({
-        "voice": {"token": "tok", "endpoint": "voice.example.com", "sessionId": "vs", "channelId": "7"},
+        "voice": {"userId": "1", "serverId": "42", "token": "tok", "endpoint": "voice.example.com",
+                  "sessionId": "DISCORD-SESSION", "channelId": "7"},
         "stream": {"streamKey": "guild:42:7:1", "rtcServerId": "9", "token": "tok", "endpoint": "rtc.example.com",
                    "codec": "H265", "videoExtension": true, "rtx": true, "mode": "go_live"},
         "plan": {"width": 1280, "height": 720, "fps": 30, "bitrate": 4_000_000},
@@ -205,62 +218,44 @@ fn player_update_full() {
                   "loop": true, "audio": false, "subtitles": null, "resourceId": null},
         "preview": true
     });
-    let u: PlayerUpdate = roundtrip(&body);
+    let u: SessionUpdate = roundtrip(&body);
     assert!(matches!(u.track, Some(Some(_))));
     let shown = format!("{u:?}");
-    assert!(!shown.contains("tok\""), "tokens must be redacted: {shown}");
+    assert!(!shown.contains("tok\"") && !shown.contains("DISCORD-SESSION"), "secrets must be redacted: {shown}");
 }
 
 #[test]
-fn player_update_null_is_not_absent() {
-    let stop: PlayerUpdate = roundtrip(&json!({"track": null, "stall": null}));
+fn session_update_null_is_not_absent() {
+    let stop: SessionUpdate = roundtrip(&json!({"track": null, "stall": null}));
     assert_eq!(stop.track, Some(None));
     assert_eq!(stop.stall, Some(None));
-    let nothing: PlayerUpdate = roundtrip(&json!({}));
-    assert_eq!(nothing, PlayerUpdate::default());
-    let seek: PlayerUpdate = roundtrip(&json!({"position": 1.5}));
+    let nothing: SessionUpdate = roundtrip(&json!({}));
+    assert_eq!(nothing, SessionUpdate::default());
+    let seek: SessionUpdate = roundtrip(&json!({"position": 1.5}));
     assert_eq!(seek.track, None);
 }
 
 #[test]
-fn player_update_query() {
-    let q: PlayerUpdateQuery = roundtrip(&json!({"noReplace": true}));
-    assert!(q.no_replace);
-    assert!(!serde_json::from_value::<PlayerUpdateQuery>(json!({})).unwrap().no_replace);
-}
-
-#[test]
-fn player_body() {
-    let p: Player = roundtrip(&json!({
-        "guildId": "42", "track": track_info_json(), "state": state_json(),
-        "voice": {"connected": true, "ping": 42}, "stream": {"connected": false},
-        "plan": {"width": 1920, "height": 1080, "fps": 60, "bitrate": 8_000_000}
-    }));
-    assert_eq!(p.plan.unwrap().fps, 60);
-    let bare: Player = roundtrip(&json!({
-        "guildId": "42", "track": null, "state": state_json(), "voice": {"connected": false, "ping": -1},
+fn session_body() {
+    let s: Session = roundtrip(&session_json());
+    assert_eq!(s.plan.unwrap().fps, 60);
+    let bare: Session = roundtrip(&json!({
+        "id": "42", "track": null, "state": state_json(), "voice": {"connected": false, "ping": -1},
         "stream": null, "plan": null
     }));
     assert!(bare.track.is_none());
 }
 
 #[test]
-fn info_body() {
-    let i: Info = roundtrip(&json!({
-        "version": "1", "build": "0.1.0", "ffmpeg": "7.1",
+fn node_body() {
+    let n: NodeInfo = roundtrip(&json!({
+        "version": "2", "id": "n1", "build": "0.1.0", "ffmpeg": "7.1",
         "codecs": {"encode": ["H264"], "decode": ["H264", "VP9"]},
-        "device": {"model": "Raspberry Pi 4 Model B", "route": null}
+        "device": {"model": "Raspberry Pi 4 Model B", "route": null},
+        "sessions": 2, "load": 0.5, "capacity": null, "draining": false, "uptimeMs": 5,
+        "client": {"name": "default", "sessions": null, "streams": 2, "localFiles": true, "operator": false}
     }));
-    assert_eq!(i.codecs.decode.len(), 2);
-}
-
-#[test]
-fn session_bodies() {
-    let u: SessionUpdate = roundtrip(&json!({"resuming": true, "timeout": 60.0}));
-    assert_eq!(u.timeout, Some(60.0));
-    let from_int: SessionUpdate = serde_json::from_value(json!({"resuming": true, "timeout": 60})).unwrap();
-    assert_eq!(from_int.timeout, Some(60.0), "an integer timeout is accepted");
-    let _: SessionInfo = roundtrip(&json!({"resuming": false, "timeout": 60.0}));
+    assert_eq!((n.codecs.decode.len(), n.client.streams), (2, Some(2)));
 }
 
 #[test]
@@ -269,8 +264,11 @@ fn skip_refresh_error_bodies() {
     let _: SkipResponse = roundtrip(&json!({"position": 20.0}));
     let r: RefreshResponse = roundtrip(&json!({"position": null}));
     assert!(r.position.is_none());
-    let _: ErrorBody = roundtrip(&json!({"timestamp": 1, "status": 400, "error": "Bad Request",
-        "message": "bad", "path": "/v1/sessions/s/players/42"}));
+    let _: ErrorBody = roundtrip(&json!({"timestamp": 1, "status": 400, "code": "bad_request",
+        "message": "bad", "path": "/v2/sessions/s"}));
+    for (code, wire) in [(ErrorCode::NoCapacity, "no_capacity"), (ErrorCode::LimitReached, "limit_reached")] {
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(wire));
+    }
 }
 
 #[test]

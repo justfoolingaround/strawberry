@@ -1,47 +1,46 @@
-//! Password check on every route.
+//! Who is asking: the client whose token a request carries.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use secrecy::{ExposeSecret, SecretString};
-use subtle::ConstantTimeEq;
 
+use crate::client::Client;
+use crate::clients::hash;
 use crate::error::ApiError;
 
-/// Whether `given` equals `expected`, in time that depends only on `expected`'s length.
-pub(crate) fn password_matches(expected: &[u8], given: &[u8]) -> bool {
-    let same_length = (expected.len() as u64).ct_eq(&(given.len() as u64));
-    let padded: Vec<u8> = (0..expected.len()).map(|i| given.get(i).copied().unwrap_or(0)).collect();
-    (same_length & expected.ct_eq(&padded)).into()
+const SCHEME: &str = "bearer ";
+
+/// The node's clients by the hash of their tokens. Found by hash, a wrong token tells nothing
+/// by how long it took to refuse.
+#[derive(Clone)]
+pub(crate) struct Clients(Arc<HashMap<String, Arc<Client>>>);
+
+impl Clients {
+    pub(crate) fn new(clients: impl Iterator<Item = Arc<Client>>) -> Self {
+        Self(Arc::new(clients.map(|c| (c.spec.token_sha256.clone(), c)).collect()))
+    }
+
+    pub(crate) fn all(&self) -> impl Iterator<Item = &Arc<Client>> {
+        self.0.values()
+    }
+
+    fn of(&self, request: &Request) -> Option<&Arc<Client>> {
+        let value = request.headers().get(AUTHORIZATION)?.as_bytes();
+        let (scheme, token) = value.split_at_checked(SCHEME.len())?;
+        scheme.eq_ignore_ascii_case(SCHEME.as_bytes()).then(|| self.0.get(&hash(token)))?
+    }
 }
 
-/// Middleware: 401 unless `Authorization` carries the password. Never logs either value.
-pub(crate) async fn require_password(
-    State(password): State<Arc<SecretString>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let given = request.headers().get(AUTHORIZATION).map_or(&b""[..], |v| v.as_bytes());
-    if !password_matches(password.expose_secret().as_bytes(), given) {
+/// Middleware: 401 unless `Authorization: Bearer` carries a client's token; handlers get the
+/// client as an extension. Never logs what was given.
+pub(crate) async fn require_client(State(clients): State<Clients>, mut request: Request, next: Next) -> Response {
+    let Some(client) = clients.of(&request).cloned() else {
         return ApiError::unauthorized().into_response();
-    }
+    };
+    request.extensions_mut().insert(client);
     next.run(request).await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::password_matches;
-
-    #[test]
-    fn compares_whole_password() {
-        assert!(password_matches(b"s3cret", b"s3cret"));
-        assert!(!password_matches(b"s3cret", b"s3cre"));
-        assert!(!password_matches(b"s3cret", b"s3cret!"));
-        assert!(!password_matches(b"s3cret", b"S3cret"));
-        assert!(!password_matches(b"s3cret", b""));
-        assert!(!password_matches(b"s3cret\0", b"s3cret"), "padding must not match a short input");
-    }
 }

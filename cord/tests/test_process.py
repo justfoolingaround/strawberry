@@ -23,25 +23,25 @@ def launches(binary: Path) -> list[str]:
     return record.read_text().splitlines() if record.exists() else []
 
 
-async def test_it_starts_with_a_fresh_password_and_waits_for_info(binary):
+async def test_it_starts_with_a_fresh_token_and_waits_for_its_answer(binary):
     with capture_logs() as logs:
         async with PlayerProcess(binary) as process:
             assert process.running
             assert process.info is not None and process.info.build == "fake-0"
-            secret = process.password.get_secret_value()
+            secret = process.token.get_secret_value()
             assert launches(binary) == [secret]
             assert len(secret) >= 32
-            assert secret not in repr(process.password)
+            assert secret not in repr(process.token)
         assert not process.running
     assert secret not in logs.text
     assert "fake player listening" in logs.text
 
 
-async def test_two_processes_have_different_passwords(binary):
-    assert PlayerProcess(binary).password != PlayerProcess(binary).password
+async def test_two_processes_have_different_tokens(binary):
+    assert PlayerProcess(binary).token != PlayerProcess(binary).token
 
 
-async def test_a_player_that_exits_is_restarted_with_the_same_password(
+async def test_a_player_that_exits_is_restarted_with_the_same_token(
     binary, monkeypatch
 ):
     monkeypatch.setenv("FAKE_PLAYER_EXIT_FIRST", "0.3")
@@ -55,7 +55,7 @@ async def test_a_player_that_exits_is_restarted_with_the_same_password(
         assert restarted and process.restarts == 1
         assert process.info is not None and process.info.build == "fake-1"
         first, second = launches(binary)
-        assert first == second == process.password.get_secret_value()
+        assert first == second == process.token.get_secret_value()
 
 
 async def test_a_player_that_dies_at_once_is_reported(binary, monkeypatch):
@@ -104,7 +104,7 @@ def test_the_player_starts_on_the_web_ui_s_event_loop_and_ignores_our_ctrl_c(bin
     assert uvloop.run(started()), "a terminal's Ctrl-C would stop the player under us"
 
 
-async def test_restarting_keeps_the_port_and_password(binary):
+async def test_restarting_keeps_the_port_and_token(binary):
     async with PlayerProcess(binary) as process:
         port = process.port
         info = await process.restart()

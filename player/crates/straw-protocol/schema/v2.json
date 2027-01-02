@@ -34,6 +34,43 @@
       ],
       "type": "object"
     },
+    "ClientInfo": {
+      "description": "A named client and its limits, in [`NodeInfo`].",
+      "properties": {
+        "localFiles": {
+          "description": "Whether it may play files of the node's media folders.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Its name in the node's list of clients.",
+          "type": "string"
+        },
+        "operator": {
+          "description": "Whether it may drain the node.",
+          "type": "boolean"
+        },
+        "sessions": {
+          "description": "Sessions it may have at once; null for any number.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "streams": {
+          "description": "Sessions with a picture it may have at once; null for any number.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "sessions",
+        "streams",
+        "localFiles",
+        "operator"
+      ],
+      "type": "object"
+    },
     "Codecs": {
       "description": "Codec names, as FFmpeg-independent strings (e.g. `\"H264\"`).",
       "properties": {
@@ -59,7 +96,7 @@
       "type": "object"
     },
     "Connection": {
-      "description": "Which of a player's two Discord connections an event is about.",
+      "description": "Which of a session's two Discord connections an event is about.",
       "oneOf": [
         {
           "const": "voice",
@@ -134,15 +171,30 @@
       ],
       "type": "object"
     },
+    "Draining": {
+      "description": "`op: draining`: the node is stopping. It takes no new sessions, and ends those left when\nthe time is up.",
+      "properties": {
+        "leftMs": {
+          "description": "How long the sessions may still play, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "leftMs"
+      ],
+      "type": "object"
+    },
     "ErrorBody": {
       "description": "The body of every error response.",
       "properties": {
-        "error": {
-          "description": "HTTP reason phrase.",
-          "type": "string"
+        "code": {
+          "$ref": "#/$defs/ErrorCode",
+          "description": "What went wrong, for programs."
         },
         "message": {
-          "description": "What went wrong.",
+          "description": "What went wrong, for people.",
           "type": "string"
         },
         "path": {
@@ -166,14 +218,69 @@
       "required": [
         "timestamp",
         "status",
-        "error",
+        "code",
         "message",
         "path"
       ],
       "type": "object"
     },
+    "ErrorCode": {
+      "description": "What went wrong, as [`ErrorBody`] says it.",
+      "oneOf": [
+        {
+          "const": "bad_request",
+          "description": "The request makes no sense, or not now.",
+          "type": "string"
+        },
+        {
+          "const": "unauthorized",
+          "description": "No known client's token.",
+          "type": "string"
+        },
+        {
+          "const": "forbidden",
+          "description": "This client may not do that.",
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "No such address, session or picture (or it is another client's).",
+          "type": "string"
+        },
+        {
+          "const": "conflict",
+          "description": "It exists already, or needs something that is not there yet.",
+          "type": "string"
+        },
+        {
+          "const": "limit_reached",
+          "description": "The client has as many sessions or streams as it may have.",
+          "type": "string"
+        },
+        {
+          "const": "no_capacity",
+          "description": "The machine cannot carry another stream like this one beside the others.",
+          "type": "string"
+        },
+        {
+          "const": "draining",
+          "description": "The node is stopping.",
+          "type": "string"
+        },
+        {
+          "const": "unprocessable",
+          "description": "The source could not be read.",
+          "type": "string"
+        },
+        {
+          "const": "internal",
+          "description": "The node failed.",
+          "type": "string"
+        }
+      ]
+    },
     "Event": {
-      "description": "A player event, discriminated by `type`.",
+      "description": "A session event, discriminated by `type`.",
       "oneOf": [
         {
           "$ref": "#/$defs/TrackStart",
@@ -304,7 +411,7 @@
       ]
     },
     "EventMessage": {
-      "description": "`op: event`: the guild plus the event's own fields, discriminated by `type`.",
+      "description": "`op: event`: the session plus the event's own fields, discriminated by `type`.",
       "oneOf": [
         {
           "$ref": "#/$defs/TrackStart",
@@ -434,13 +541,13 @@
         }
       ],
       "properties": {
-        "guildId": {
-          "$ref": "#/$defs/GuildId",
-          "description": "The player's guild."
+        "sessionId": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session."
         }
       },
       "required": [
-        "guildId"
+        "sessionId"
       ],
       "type": "object"
     },
@@ -464,43 +571,6 @@
         "message",
         "severity",
         "cause"
-      ],
-      "type": "object"
-    },
-    "GuildId": {
-      "description": "A Discord guild id (snowflake, as a string): one player per guild per session.",
-      "type": "string"
-    },
-    "Info": {
-      "description": "`GET /v1/info`.",
-      "properties": {
-        "build": {
-          "description": "The node's build identifier.",
-          "type": "string"
-        },
-        "codecs": {
-          "$ref": "#/$defs/Codecs",
-          "description": "Codecs the node can encode and decode."
-        },
-        "device": {
-          "$ref": "#/$defs/Device",
-          "description": "The device the node runs on."
-        },
-        "ffmpeg": {
-          "description": "The FFmpeg version the node links.",
-          "type": "string"
-        },
-        "version": {
-          "description": "Protocol version, `\"1\"`.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "version",
-        "build",
-        "ffmpeg",
-        "codecs",
-        "device"
       ],
       "type": "object"
     },
@@ -587,6 +657,80 @@
       ],
       "type": "object"
     },
+    "NodeInfo": {
+      "description": "`GET /v2/node`: what the node is and how busy it is, for the client that asks.",
+      "properties": {
+        "build": {
+          "description": "The node's build identifier.",
+          "type": "string"
+        },
+        "capacity": {
+          "description": "The `load` up to which streams are let in beside others; null if the node never refuses.",
+          "format": "double",
+          "type": "number"
+        },
+        "client": {
+          "$ref": "#/$defs/ClientInfo",
+          "description": "The client that asks, and what it may do."
+        },
+        "codecs": {
+          "$ref": "#/$defs/Codecs",
+          "description": "Codecs the node can encode and decode."
+        },
+        "device": {
+          "$ref": "#/$defs/Device",
+          "description": "The device the node runs on."
+        },
+        "draining": {
+          "description": "Whether it is stopping: no new sessions.",
+          "type": "boolean"
+        },
+        "ffmpeg": {
+          "description": "The FFmpeg version the node links.",
+          "type": "string"
+        },
+        "id": {
+          "description": "This run of the node: another id means it was restarted, and its sessions are gone.",
+          "type": "string"
+        },
+        "load": {
+          "description": "The share of the machine its streams are reckoned to need: 1 is all of it. Only what\nthe device survey measured counts.",
+          "format": "double",
+          "type": "number"
+        },
+        "sessions": {
+          "description": "Sessions of every client.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uptimeMs": {
+          "description": "Milliseconds since the node started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "description": "Protocol version, `\"2\"`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "id",
+        "build",
+        "ffmpeg",
+        "codecs",
+        "device",
+        "sessions",
+        "load",
+        "capacity",
+        "draining",
+        "uptimeMs",
+        "client"
+      ],
+      "type": "object"
+    },
     "Plan": {
       "additionalProperties": false,
       "description": "An encode plan: retune the stream when it changes.",
@@ -624,12 +768,177 @@
       ],
       "type": "object"
     },
-    "Player": {
-      "description": "A player, as the REST API returns it.",
+    "ProbeRequest": {
+      "additionalProperties": false,
+      "description": "Source to inspect.",
       "properties": {
-        "guildId": {
-          "$ref": "#/$defs/GuildId",
-          "description": "The guild this player serves."
+        "headers": {
+          "default": [],
+          "description": "HTTP request headers.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "url": {
+          "description": "Source URL or local path.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
+    "Ready": {
+      "description": "`op: ready`.",
+      "properties": {
+        "node": {
+          "description": "This run of the node (see `NodeInfo`).",
+          "type": "string"
+        },
+        "resumed": {
+          "description": "Whether nothing was missed since the client's last connection: what happened meanwhile\nfollows. If not, `sessions` is all there is to go by.",
+          "type": "boolean"
+        },
+        "sessions": {
+          "description": "The client's sessions, as they are now.",
+          "items": {
+            "$ref": "#/$defs/Session"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "Protocol version, `\"2\"`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "node",
+        "resumed",
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "RefreshResponse": {
+      "description": "`POST .../refresh` response.",
+      "properties": {
+        "position": {
+          "description": "The position the track re-opened at, `None` if nothing was playing.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "position"
+      ],
+      "type": "object"
+    },
+    "ResourceReleased": {
+      "description": "`ResourceReleasedEvent`.",
+      "properties": {
+        "resourceId": {
+          "description": "The track request's `resourceId`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "resourceId"
+      ],
+      "type": "object"
+    },
+    "ServerMessage": {
+      "description": "A message on the WebSocket, discriminated by `op`.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Ready",
+          "description": "The first message on every connection.",
+          "properties": {
+            "op": {
+              "const": "ready",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SessionUpdateMessage",
+          "description": "A session's state: every second, and at once after changes.",
+          "properties": {
+            "op": {
+              "const": "sessionUpdate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Stats",
+          "description": "Node statistics, every other second.",
+          "properties": {
+            "op": {
+              "const": "stats",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/EventMessage",
+          "description": "Something happened to a session.",
+          "properties": {
+            "op": {
+              "const": "event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Draining",
+          "description": "The node is stopping.",
+          "properties": {
+            "op": {
+              "const": "draining",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Session": {
+      "description": "A session, as the REST API returns it.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "Its id."
         },
         "plan": {
           "additionalProperties": false,
@@ -669,8 +978,8 @@
           "type": "object"
         },
         "state": {
-          "$ref": "#/$defs/PlayerState",
-          "description": "The player's state."
+          "$ref": "#/$defs/SessionState",
+          "description": "Its state."
         },
         "stream": {
           "description": "The stream connection, `None` if no stream was requested.",
@@ -715,12 +1024,12 @@
           "type": "object"
         },
         "voice": {
-          "$ref": "#/$defs/PlayerVoice",
+          "$ref": "#/$defs/VoiceStatus",
           "description": "The voice connection."
         }
       },
       "required": [
-        "guildId",
+        "id",
         "track",
         "state",
         "voice",
@@ -729,8 +1038,12 @@
       ],
       "type": "object"
     },
-    "PlayerState": {
-      "description": "A player's state: sent in `playerUpdate` and inside [`Player`].",
+    "SessionId": {
+      "description": "A session's id: the client makes it up (16 to 64 letters, digits, `-` and `_`), and no\nother client ever sees it.",
+      "type": "string"
+    },
+    "SessionState": {
+      "description": "A session's state: sent in `sessionUpdate` and inside [`Session`].",
       "properties": {
         "bufferBytes": {
           "description": "`[bytes, seconds]` held in the read-ahead buffer, if known.",
@@ -862,9 +1175,9 @@
       ],
       "type": "object"
     },
-    "PlayerUpdate": {
+    "SessionUpdate": {
       "additionalProperties": false,
-      "description": "`PATCH /v1/sessions/{sid}/players/{guildId}`: every field optional.\n\n`track` and `stall` tell an absent field (`None`, leave as is) from `null` (`Some(None)`).",
+      "description": "`PUT /v2/sessions/{id}` (a new one) and `PATCH /v2/sessions/{id}`: every field optional.\n\n`track` and `stall` tell an absent field (`None`, leave as is) from `null` (`Some(None)`).",
       "properties": {
         "paused": {
           "description": "Pause or resume.",
@@ -957,240 +1270,22 @@
       },
       "type": "object"
     },
-    "PlayerUpdateMessage": {
-      "description": "`op: playerUpdate`.",
+    "SessionUpdateMessage": {
+      "description": "`op: sessionUpdate`.",
       "properties": {
-        "guildId": {
-          "$ref": "#/$defs/GuildId",
-          "description": "The player's guild."
+        "sessionId": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session."
         },
         "state": {
-          "$ref": "#/$defs/PlayerState",
+          "$ref": "#/$defs/SessionState",
           "description": "Its state."
         }
       },
       "required": [
-        "guildId",
+        "sessionId",
         "state"
       ],
-      "type": "object"
-    },
-    "PlayerUpdateQuery": {
-      "description": "Query of the player update: `?noReplace=true` ignores `track` if one is playing.",
-      "properties": {
-        "noReplace": {
-          "default": false,
-          "description": "Ignore `track` if one is playing.",
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
-    "PlayerVoice": {
-      "description": "The voice connection's summary in [`Player`].",
-      "properties": {
-        "connected": {
-          "description": "Whether the voice connection is up.",
-          "type": "boolean"
-        },
-        "ping": {
-          "description": "Voice gateway ping in milliseconds, -1 if unknown.",
-          "format": "int64",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "connected",
-        "ping"
-      ],
-      "type": "object"
-    },
-    "ProbeRequest": {
-      "additionalProperties": false,
-      "description": "Source to inspect.",
-      "properties": {
-        "headers": {
-          "default": [],
-          "description": "HTTP request headers.",
-          "items": {
-            "maxItems": 2,
-            "minItems": 2,
-            "prefixItems": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "string"
-              }
-            ],
-            "type": "array"
-          },
-          "type": "array"
-        },
-        "url": {
-          "description": "Source URL or local path.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "url"
-      ],
-      "type": "object"
-    },
-    "Ready": {
-      "description": "`op: ready`.",
-      "properties": {
-        "resumed": {
-          "description": "Whether this connection resumed a held session (its players survived).",
-          "type": "boolean"
-        },
-        "sessionId": {
-          "$ref": "#/$defs/SessionId",
-          "description": "The session's id, for REST paths and resuming."
-        },
-        "version": {
-          "description": "Protocol version, `\"1\"`.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "resumed",
-        "sessionId",
-        "version"
-      ],
-      "type": "object"
-    },
-    "RefreshResponse": {
-      "description": "`POST .../refresh` response.",
-      "properties": {
-        "position": {
-          "description": "The position the track re-opened at, `None` if nothing was playing.",
-          "format": "double",
-          "type": "number"
-        }
-      },
-      "required": [
-        "position"
-      ],
-      "type": "object"
-    },
-    "ResourceReleased": {
-      "description": "`ResourceReleasedEvent`.",
-      "properties": {
-        "resourceId": {
-          "description": "The track request's `resourceId`.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "resourceId"
-      ],
-      "type": "object"
-    },
-    "ServerMessage": {
-      "description": "A message on the WebSocket, discriminated by `op`.",
-      "oneOf": [
-        {
-          "$ref": "#/$defs/Ready",
-          "description": "The first message on every connection.",
-          "properties": {
-            "op": {
-              "const": "ready",
-              "type": "string"
-            }
-          },
-          "required": [
-            "op"
-          ],
-          "type": "object"
-        },
-        {
-          "$ref": "#/$defs/PlayerUpdateMessage",
-          "description": "A player's state: every second, and at once after changes.",
-          "properties": {
-            "op": {
-              "const": "playerUpdate",
-              "type": "string"
-            }
-          },
-          "required": [
-            "op"
-          ],
-          "type": "object"
-        },
-        {
-          "$ref": "#/$defs/Stats",
-          "description": "Node statistics, every 10 seconds.",
-          "properties": {
-            "op": {
-              "const": "stats",
-              "type": "string"
-            }
-          },
-          "required": [
-            "op"
-          ],
-          "type": "object"
-        },
-        {
-          "$ref": "#/$defs/EventMessage",
-          "description": "Something happened to a player.",
-          "properties": {
-            "op": {
-              "const": "event",
-              "type": "string"
-            }
-          },
-          "required": [
-            "op"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "SessionId": {
-      "description": "A session id the node assigns in `ready`; the client names it to resume.",
-      "type": "string"
-    },
-    "SessionInfo": {
-      "description": "The session's resume settings, as `PATCH /v1/sessions/{sid}` returns them.",
-      "properties": {
-        "resuming": {
-          "description": "Whether players survive a socket loss.",
-          "type": "boolean"
-        },
-        "timeout": {
-          "description": "How long they are held, in seconds.",
-          "format": "double",
-          "type": "number"
-        }
-      },
-      "required": [
-        "resuming",
-        "timeout"
-      ],
-      "type": "object"
-    },
-    "SessionUpdate": {
-      "additionalProperties": false,
-      "description": "`PATCH /v1/sessions/{sid}`: configure resuming.",
-      "properties": {
-        "resuming": {
-          "description": "Keep the session's players through a socket loss.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "timeout": {
-          "description": "How long to hold them, in seconds.",
-          "format": "double",
-          "type": [
-            "number",
-            "null"
-          ]
-        }
-      },
       "type": "object"
     },
     "Severity": {
@@ -1243,7 +1338,7 @@
       "type": "object"
     },
     "Stats": {
-      "description": "`op: stats` and `GET /v1/stats`.",
+      "description": "`op: stats` and `GET /v2/stats`.",
       "properties": {
         "cpu": {
           "$ref": "#/$defs/Cpu",
@@ -1253,20 +1348,20 @@
           "$ref": "#/$defs/Memory",
           "description": "Memory usage."
         },
-        "players": {
-          "description": "Players in this session.",
+        "playing": {
+          "description": "Those with a track that is not paused.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
-        "playingPlayers": {
-          "description": "Players with a track that is not paused.",
+        "sessions": {
+          "description": "The client's sessions.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "streams": {
-          "description": "One entry per active stream.",
+          "description": "One entry per session of the client.",
           "items": {
             "$ref": "#/$defs/StreamStats"
           },
@@ -1280,8 +1375,8 @@
         }
       },
       "required": [
-        "players",
-        "playingPlayers",
+        "sessions",
+        "playing",
         "uptimeMs",
         "cpu",
         "memory",
@@ -1350,7 +1445,7 @@
     },
     "StreamServer": {
       "additionalProperties": false,
-      "description": "Discord stream server details (`stream` in a player update).",
+      "description": "Discord stream server details (`stream` in a session update).",
       "properties": {
         "codec": {
           "$ref": "#/$defs/VideoCodec",
@@ -1429,10 +1524,6 @@
           "minimum": 0,
           "type": "integer"
         },
-        "guildId": {
-          "$ref": "#/$defs/GuildId",
-          "description": "The player's guild."
-        },
         "lagMs": {
           "description": "How far sending lags the media clock, milliseconds.",
           "format": "double",
@@ -1460,6 +1551,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session."
+        },
         "slips": {
           "description": "Times the pacer slipped its deadline.",
           "format": "uint64",
@@ -1468,7 +1563,7 @@
         }
       },
       "required": [
-        "guildId",
+        "sessionId",
         "framesSent",
         "framesDropped",
         "audioSent",
@@ -1663,7 +1758,7 @@
         },
         {
           "const": "cleanup",
-          "description": "The player was destroyed.",
+          "description": "The session was ended.",
           "type": "string"
         }
       ]
@@ -1732,7 +1827,7 @@
     },
     "TrackRequest": {
       "additionalProperties": false,
-      "description": "A request to play something (`track`, and `stall` slates, in a player update).",
+      "description": "A request to play something (`track`, and `stall` slates, in a session update).",
       "properties": {
         "audio": {
           "default": true,
@@ -1977,7 +2072,7 @@
     },
     "VoiceServer": {
       "additionalProperties": false,
-      "description": "Discord voice server details (`voice` in a player update).",
+      "description": "Discord voice server details (`voice` in a session update).",
       "properties": {
         "channelId": {
           "description": "The voice channel.",
@@ -1987,20 +2082,49 @@
           "description": "Voice server endpoint (host).",
           "type": "string"
         },
+        "serverId": {
+          "description": "The guild, or the channel of a private call.",
+          "type": "string"
+        },
         "sessionId": {
-          "description": "The user's voice session id.",
+          "description": "The user's voice session id, from Discord's gateway.",
           "type": "string"
         },
         "token": {
           "description": "Voice token; never logged.",
           "type": "string"
+        },
+        "userId": {
+          "description": "The Discord user who joined.",
+          "type": "string"
         }
       },
       "required": [
+        "userId",
+        "serverId",
         "token",
         "endpoint",
         "sessionId",
         "channelId"
+      ],
+      "type": "object"
+    },
+    "VoiceStatus": {
+      "description": "The voice connection's summary in [`Session`].",
+      "properties": {
+        "connected": {
+          "description": "Whether the voice connection is up.",
+          "type": "boolean"
+        },
+        "ping": {
+          "description": "Voice gateway ping in milliseconds, -1 if unknown.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "connected",
+        "ping"
       ],
       "type": "object"
     },
@@ -2038,5 +2162,5 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Straw Player protocol",
-  "version": "1"
+  "version": "2"
 }

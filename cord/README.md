@@ -57,8 +57,9 @@ async def main(token: str, channel_id: str) -> None:
 
 What `strawberry_cord` itself exports is the interface; its modules are not.
 
-- `Cord` starts a player (or uses the one at `base_url`), and also answers `probe` (what a file or link holds), `still` (one picture from it) and `survey` (what the machine's hardware can do).
+- `Cord` starts a player, or uses one on another machine (`base_url` and `token`, with `certificate` if no public authority vouches for its TLS), and also answers `probe` (what a file or link holds), `still` (one picture from it) and `survey` (what the machine's hardware can do).
 - `open_go_live`, `open_camera` and `open_audio` yield a `Playback`: `play` (switch to another item), `pause`, `resume`, `seek`, `skip`, `retune`, `stall`, `preview`, `stats`, and `lost`, an event set when a connection is gone for good.
+- If the player is restarted or dies, a playback goes on by itself where it was, joining Discord again if it must; only when that fails is it `lost`.
 - A source is a path, a link, or a `Media` with its headers, separate sound and start; a `Picture` is a screen you draw yourself.
 
 [`NOTES.md`](NOTES.md) says how it behaves in detail.

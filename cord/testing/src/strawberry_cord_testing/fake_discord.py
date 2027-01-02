@@ -330,6 +330,9 @@ class VoiceSession:
             await self._on_transition_ready(d["transition_id"])
 
     async def _on_identify(self, d: dict) -> None:
+        if d["token"] in self.fake.dead_tokens:
+            await self.ws.close(code=4006, message=b"session no longer valid")
+            return
         self.identify = d
         self.user_id = int(d["user_id"])
         server_id = str(d["server_id"])
@@ -687,6 +690,12 @@ class FakeDiscord:
         self.udp_received = 0
         self.udp_dropped = 0
 
+        self.voice_token = "fake-voice-token"
+        self.stream_token = "fake-stream-token"
+        self.dead_tokens: Annotated[
+            set[str], "connections identifying with one of these are closed (4006)"
+        ] = set()
+
         self._voice_count = 0
         self._app: web.Application | None = None
         self._runner: web.AppRunner | None = None
@@ -913,7 +922,7 @@ class FakeDiscord:
             await gw.dispatch(
                 "VOICE_SERVER_UPDATE",
                 {
-                    "token": "fake-voice-token",
+                    "token": self.voice_token,
                     "guild_id": d.get("guild_id"),
                     **({"channel_id": channel_id} if not d.get("guild_id") else {}),
                     "endpoint": self.voice_endpoint,
@@ -951,7 +960,7 @@ class FakeDiscord:
             "STREAM_SERVER_UPDATE",
             {
                 "stream_key": key,
-                "token": "fake-stream-token",
+                "token": self.stream_token,
                 "endpoint": self.voice_endpoint,
             },
         )

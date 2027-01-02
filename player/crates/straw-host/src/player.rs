@@ -1,4 +1,4 @@
-//! One guild's player: its voice connection, its stream connection, and a
+//! One session's player: its voice connection, its stream connection, and a
 //! straw-engine player feeding them.
 
 use std::collections::HashMap;
@@ -14,22 +14,23 @@ use straw_engine::{Command, EndReason, Output, PlayerHandle, TrackSpec};
 use straw_media::Codec;
 use straw_node::{ApiError, EnginePlayer, EventSink};
 use straw_protocol::{
-    Connection, ConnectionLost, Event, Exception, GuildId, KeyframeRequested, Plan, Player, PlayerState, PlayerStream,
-    PlayerVoice, ResourceReleased, Severity, StreamMode, StreamServer, SubtitleFormat, Subtitles, SubtitlesFailed,
-    TrackEnd, TrackEndReason, TrackException, TrackInfo, TrackKind, TrackRequest, TrackStart, TrackStuck, VideoCodec,
-    VoiceServer, WebSocketClosed,
+    Connection, ConnectionLost, Event, Exception, KeyframeRequested, Plan, ResourceReleased, Session, SessionId,
+    SessionState, SessionUpdate, Severity, StreamMode, StreamServer, StreamStats, StreamStatus, SubtitleFormat,
+    Subtitles, SubtitlesFailed, TrackEnd, TrackEndReason, TrackException, TrackInfo, TrackKind, TrackRequest,
+    TrackStart, TrackStuck, VideoCodec, VoiceServer, VoiceStatus, WebSocketClosed,
 };
 use straw_voice::{ConnectInfo, VideoAttributes, VoiceConnection};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::Rate;
 use crate::forward::{self, Counters, Targets};
 use crate::routes::Routes;
 
 /// The shortest time between two key frames forced for viewers.
 const KEYFRAME_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 /// The stream's shape when the client sets a stream but no plan.
-const DEFAULT_PLAN: Plan = Plan { width: 1280, height: 720, fps: 30, bitrate: 4_000_000 };
+pub(crate) const DEFAULT_PLAN: Plan = Plan { width: 1280, height: 720, fps: 30, bitrate: 4_000_000 };
 
 /// A Discord connection's health, shared with its event task.
 #[derive(Default)]
@@ -122,10 +123,9 @@ impl View {
     }
 }
 
-/// One guild's player.
+/// One session's player.
 pub struct HostPlayer {
-    guild: GuildId,
-    user: String,
+    id: SessionId,
     routes: Routes,
     events: EventSink,
     engine: Mutex<Option<PlayerHandle>>,
@@ -137,12 +137,14 @@ pub struct HostPlayer {
     tracks: Arc<Mutex<HashMap<String, TrackRequest>>>,
     voice: tokio::sync::Mutex<Option<Link>>,
     /// The voice server this player was given: its stream connection reuses the session, and a
-    /// camera turned on later joins it again. Never shared: another user of this node may be in
-    /// the same guild.
+    /// camera turned on later joins it again. Never shared: another session may be another user
+    /// in the same guild.
     voice_server: Mutex<Option<VoiceServer>>,
     stream: tokio::sync::Mutex<Option<Link>>,
     gate: Arc<Gate>,
     preview: AtomicBool,
+    /// What was sent when `stats` was last asked for.
+    rate: Mutex<Rate>,
     cancel: CancellationToken,
 }
 
@@ -150,7 +152,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn media_codec(codec: VideoCodec) -> Codec {
+pub(crate) fn media_codec(codec: VideoCodec) -> Codec {
     match codec {
         VideoCodec::H264 => Codec::H264,
         VideoCodec::H265 => Codec::H265,
@@ -215,10 +217,14 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+fn log_voice_server(server: &VoiceServer) {
+    tracing::info!(guild = %server.server_id, endpoint = %straw_protocol::redact_url(&server.endpoint), "voice server set");
+}
+
 impl HostPlayer {
-    /// A player for `guild`, owned by Discord user `user`.
+    /// A player for session `id`.
     #[must_use]
-    pub fn new(guild: GuildId, user: &str, routes: Routes, events: EventSink) -> Self {
+    pub fn new(id: SessionId, routes: Routes, events: EventSink) -> Self {
         let cancel = CancellationToken::new();
         let targets = Arc::new(RwLock::new(Targets::default()));
         let counters = Arc::new(Counters::default());
@@ -244,8 +250,7 @@ impl HostPlayer {
             Arc::clone(&counters),
         ));
         Self {
-            guild,
-            user: user.to_owned(),
+            id,
             routes,
             events,
             engine: Mutex::new(Some(engine)),
@@ -259,6 +264,7 @@ impl HostPlayer {
             stream: tokio::sync::Mutex::new(None),
             gate,
             preview: AtomicBool::new(false),
+            rate: Mutex::default(),
             cancel,
         }
     }
@@ -336,7 +342,7 @@ impl HostPlayer {
         }
     }
 
-    fn validate(&self, update: &straw_protocol::PlayerUpdate, has_voice: bool) -> Result<(), ApiError> {
+    fn validate(&self, update: &SessionUpdate, has_voice: bool) -> Result<(), ApiError> {
         if update.stream.is_some() && !(has_voice || update.voice.is_some()) {
             return Err(ApiError::bad_request("a stream needs the voice connection first"));
         }
@@ -389,7 +395,7 @@ impl HostPlayer {
                 view.stream = camera.map(|camera| (camera, Arc::clone(&link.health)));
             }
             *voice = Some(link);
-            self.log_voice_server(&server);
+            log_voice_server(&server);
             reroute = true;
         }
         if let Some(server) = pictures.filter(|s| s.mode == StreamMode::GoLive) {
@@ -408,7 +414,7 @@ impl HostPlayer {
         Ok(reroute)
     }
 
-    async fn apply(&self, update: straw_protocol::PlayerUpdate) -> Result<(), ApiError> {
+    async fn apply(&self, update: SessionUpdate) -> Result<(), ApiError> {
         let mut voice = self.voice.lock().await;
         let mut stream = self.stream.lock().await;
         self.validate(&update, voice.is_some())?;
@@ -521,18 +527,14 @@ impl HostPlayer {
         committed.await.map(drop).map_err(|_| ApiError::internal("the player has stopped"))
     }
 
-    fn log_voice_server(&self, server: &VoiceServer) {
-        tracing::info!(guild = %self.guild, endpoint = %straw_protocol::redact_url(&server.endpoint), "voice server set");
-    }
-
     fn voice_info(&self, server: &VoiceServer, camera: Option<&StreamServer>) -> ConnectInfo {
         *lock(&self.voice_server) = Some(server.clone());
         ConnectInfo {
             endpoint: server.endpoint.clone(),
-            guild_id: Some(self.guild.to_string()),
+            guild_id: Some(server.server_id.clone()),
             channel_id: server.channel_id.clone(),
             rtc_server_id: None,
-            user_id: self.user.clone(),
+            user_id: server.user_id.clone(),
             session_id: server.session_id.clone(),
             token: server.token.clone(),
             video_codec: camera.map(|c| voice_codec(c.codec)),
@@ -543,13 +545,13 @@ impl HostPlayer {
     }
 
     fn stream_info(&self, server: &StreamServer) -> Option<ConnectInfo> {
-        let VoiceServer { session_id, channel_id, .. } = lock(&self.voice_server).clone()?;
+        let VoiceServer { user_id, server_id, session_id, channel_id, .. } = lock(&self.voice_server).clone()?;
         Some(ConnectInfo {
             endpoint: server.endpoint.clone(),
-            guild_id: Some(self.guild.to_string()),
+            guild_id: Some(server_id),
             channel_id,
             rtc_server_id: Some(server.rtc_server_id.clone()),
-            user_id: self.user.clone(),
+            user_id,
             session_id,
             token: server.token.clone(),
             video_codec: Some(voice_codec(server.codec)),
@@ -573,7 +575,7 @@ fn attributes(plan: Plan) -> VideoAttributes {
 }
 
 impl EnginePlayer for HostPlayer {
-    fn update(&self, update: straw_protocol::PlayerUpdate) -> BoxFuture<'_, Result<(), ApiError>> {
+    fn update(&self, update: SessionUpdate) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(self.apply(update))
     }
 
@@ -608,19 +610,19 @@ impl EnginePlayer for HostPlayer {
         })
     }
 
-    fn snapshot(&self) -> Player {
+    fn snapshot(&self) -> Session {
         let state = self.state.borrow().clone();
         let view = lock(&self.view);
-        let voice = view.voice.as_ref().map_or(PlayerVoice { connected: false, ping: -1 }, |h| PlayerVoice {
+        let voice = view.voice.as_ref().map_or(VoiceStatus { connected: false, ping: -1 }, |h| VoiceStatus {
             connected: h.connected.load(Ordering::Relaxed),
             ping: h.ping.load(Ordering::Relaxed),
         });
-        let stream = view.stream.as_ref().map(|(_, h)| PlayerStream { connected: h.connected.load(Ordering::Relaxed) });
+        let stream = view.stream.as_ref().map(|(_, h)| StreamStatus { connected: h.connected.load(Ordering::Relaxed) });
         let track = view.track.as_ref().filter(|t| state.track.as_deref() == Some(t.id.as_str()));
-        Player {
-            guild_id: self.guild.clone(),
+        Session {
+            id: self.id.clone(),
             track: track.map(|t| t.info(state.duration)),
-            state: PlayerState {
+            state: SessionState {
                 time: now_ms(),
                 position: state.position,
                 duration: state.duration,
@@ -641,6 +643,29 @@ impl EnginePlayer for HostPlayer {
             voice,
             stream,
             plan: view.plan,
+        }
+    }
+
+    fn stats(&self) -> StreamStats {
+        let load = |counter: &std::sync::atomic::AtomicU64| counter.load(Ordering::Relaxed);
+        let frames_sent = load(&self.counters.frames_sent);
+        let (fps, bitrate) =
+            lock(&self.rate).sample(std::time::Instant::now(), frames_sent, load(&self.counters.video_bytes));
+        StreamStats {
+            session_id: self.id.clone(),
+            frames_sent,
+            // Every picture lost between the engine and the wire, stale ones included.
+            frames_dropped: load(&self.counters.frames_dropped),
+            audio_sent: load(&self.counters.audio_sent),
+            bitrate,
+            fps,
+            // Not measured yet (straw-voice answers NACKs without counting them).
+            nacks: 0,
+            rtx: 0,
+            plis: load(&self.counters.plis),
+            lag_ms: 0.0,
+            slips: self.state.borrow().slips,
+            route: lock(&self.counters.route).clone(),
         }
     }
 
@@ -862,10 +887,10 @@ mod tests {
 
     #[tokio::test]
     async fn two_users_in_one_guild_keep_their_own_voice_sessions() {
-        let guild = GuildId::from("100000000000000001");
-        let player =
-            |user: &str| HostPlayer::new(guild.clone(), user, Routes::default(), EventSink::new(guild.clone(), |_| {}));
-        let voice = |session: &str, channel: &str| VoiceServer {
+        let player = |id: &str| HostPlayer::new(id.into(), Routes::default(), EventSink::new(id.into(), |_| {}));
+        let voice = |user: &str, session: &str, channel: &str| VoiceServer {
+            user_id: user.into(),
+            server_id: "100000000000000001".into(),
             token: "voice-token".into(),
             endpoint: "voice.example".into(),
             session_id: session.into(),
@@ -881,9 +906,9 @@ mod tests {
             rtx: true,
             mode: straw_protocol::StreamMode::GoLive,
         };
-        let (first, second) = (player("1"), player("2"));
-        first.voice_info(&voice("first-session", "10"), None);
-        second.voice_info(&voice("second-session", "20"), None);
+        let (first, second) = (player("a"), player("b"));
+        first.voice_info(&voice("1", "first-session", "10"), None);
+        second.voice_info(&voice("2", "second-session", "20"), None);
         let used = |player: &HostPlayer| {
             player.stream_info(&stream).map(|info| (info.user_id, info.session_id, info.channel_id))
         };

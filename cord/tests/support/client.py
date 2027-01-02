@@ -32,7 +32,7 @@ async def link_joined(fake: FakeDiscord):
     """Start the player, connect the gateway and join the fake's voice channel."""
     async with Discord(fake.token) as discord:
         link = Cord(BINARY)
-        await link.connect(discord.user_id)
+        await link.connect()
         try:
             voice = await link.join(
                 discord, fake.channel_id, fake.guild_id, region="fake-region"

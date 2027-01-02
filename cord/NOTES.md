@@ -31,7 +31,7 @@ to the player and yield a `Playback`. `.importlinter` keeps the two halves apart
 
 It runs in a process group of its own, so a terminal's Ctrl-C reaches only Cord, which
 then leaves Discord in order. It gets our environment (`STRAW_SURVEY`, `RUST_LOG`) plus a fresh
-`STRAW_PASSWORD`, without `STRAW_DISCORD_TOKEN`. A player that exits is restarted, and its
+`STRAW_TOKEN`, without `STRAW_DISCORD_TOKEN`. A player that exits is restarted, and its
 output goes into our log.
 
 ## Protocol notes
@@ -41,9 +41,18 @@ output goes into our log.
   again.
 - A camera has no stream key or RTC server: `stream` is sent with `mode: "camera"`, both empty,
   and the voice server's token and endpoint.
-- Players are keyed by guild id; a private call uses its channel id.
+- A session's id is made up here, and its events are subscribed to before it is created.
+- Sessions the player still has of ours when we connect, and that nobody here knows, were left
+  by an earlier run: they are ended.
+- Close code 4000 means another program uses the player with our token. We do not take the
+  connection back (they would take turns for ever); what plays is `lost`.
 
-## Not done
+## When the player goes away
 
-- Subtitles: `TrackRequest.subtitles` is never sent.
-- A player lost to a restart or a dropped connection is not opened again.
+- A lost connection alone changes nothing: the player plays on for a minute, and we connect again.
+- If it comes back without our session, `Playback` makes it again under a new id, with all that is
+  wanted now: item, position (as far as it had got when the connection broke), pause, subtitles,
+  size and preview. A live item starts at its edge, a finished one is not played again.
+- The player first tries the old Discord details. If they are dead it says so, and we leave and
+  join again, and ask for the stream again; once. A connection lost after that is `lost`.
+- After two minutes without the player, what it played is `lost`.

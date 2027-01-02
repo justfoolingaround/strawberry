@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 axum = "0.8"
+axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-ring"] }
 futures-util = "0.3"
 hyper = { version = "1", features = ["http1", "client", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
@@ -20,14 +21,15 @@ m3u8-rs = "6"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 tokio-util = "0.7"
 schemars = "1"
-secrecy = "0.10"
-subtle = "2"
 rand = "0.9"
 davey = "=0.4"
 tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
 # Explicit ring provider: tokio-tungstenite enables rustls without any crypto provider.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "1"
+# Test-only: a certificate for the node's TLS.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+sha2 = "0.10"
 socket2 = "0.6"
 # Test-only: the fake voice server plays DAVE's external sender (the same versions davey uses).
 openmls = "=0.10.0"

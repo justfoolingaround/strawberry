@@ -1,6 +1,6 @@
 """A stand-in for straw-player (`serve --port <p>`), steered by FAKE_PLAYER_* variables:
 
-RECORD (file of passwords), ENVIRONMENT (file to write its variables to, as JSON),
+RECORD (file of tokens), ENVIRONMENT (file to write its variables to, as JSON),
 EXIT_FIRST (seconds), FAIL (exit 3), FULL (whole protocol)."""
 
 import asyncio
@@ -15,13 +15,13 @@ from aiohttp import web
 async def main() -> None:
     assert sys.argv[1:3] == ["serve", "--port"]
     port = int(sys.argv[3])
-    password = os.environ["STRAW_PASSWORD"]
+    token = os.environ["STRAW_TOKEN"]
     if os.environ.get("FAKE_PLAYER_FAIL"):
         sys.exit(3)
     record = Path(os.environ["FAKE_PLAYER_RECORD"])
     launches = len(record.read_text().splitlines()) if record.exists() else 0
     with record.open("a") as out:
-        out.write(password + "\n")
+        out.write(token + "\n")
     if seen := os.environ.get("FAKE_PLAYER_ENVIRONMENT"):
         Path(seen).write_text(json.dumps(dict(os.environ)))
 
@@ -29,18 +29,18 @@ async def main() -> None:
         sys.path.insert(0, str(Path(__file__).parent))
         from straw_player import FakePlayer
 
-        async with FakePlayer(port=port, password=password):
+        async with FakePlayer(port=port, token=token):
             await asyncio.Event().wait()
 
     async def info(request: web.Request) -> web.Response:
-        if request.headers.get("Authorization") != password:
+        if request.headers.get("Authorization") != f"Bearer {token}":
             return web.json_response({"status": 401}, status=401)
         return web.json_response(
-            {"version": "1", "build": f"fake-{launches}", "device": {"model": "fake"}}
+            {"version": "2", "build": f"fake-{launches}", "device": {"model": "fake"}}
         )
 
     app = web.Application()
-    app.router.add_get("/v1/info", info)
+    app.router.add_get("/v2/node", info)
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", port).start()

@@ -9,12 +9,14 @@ use crate::redact::{HeadersShown, Shown, UrlShown};
 use crate::state::VideoCodec;
 use crate::track::{Subtitles, TrackRequest};
 
-/// `GET /v1/info`.
+/// `GET /v2/node`: what the node is and how busy it is, for the client that asks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct Info {
-    /// Protocol version, `"1"`.
+pub struct NodeInfo {
+    /// Protocol version, `"2"`.
     pub version: String,
+    /// This run of the node: another id means it was restarted, and its sessions are gone.
+    pub id: String,
     /// The node's build identifier.
     pub build: String,
     /// The FFmpeg version the node links.
@@ -23,6 +25,38 @@ pub struct Info {
     pub codecs: Codecs,
     /// The device the node runs on.
     pub device: Device,
+    /// Sessions of every client.
+    pub sessions: u32,
+    /// The share of the machine its streams are reckoned to need: 1 is all of it. Only what
+    /// the device survey measured counts.
+    pub load: f64,
+    /// The `load` up to which streams are let in beside others; null if the node never refuses.
+    #[schemars(required)]
+    pub capacity: Option<f64>,
+    /// Whether it is stopping: no new sessions.
+    pub draining: bool,
+    /// Milliseconds since the node started.
+    pub uptime_ms: u64,
+    /// The client that asks, and what it may do.
+    pub client: ClientInfo,
+}
+
+/// A named client and its limits, in [`NodeInfo`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientInfo {
+    /// Its name in the node's list of clients.
+    pub name: String,
+    /// Sessions it may have at once; null for any number.
+    #[schemars(required)]
+    pub sessions: Option<u32>,
+    /// Sessions with a picture it may have at once; null for any number.
+    #[schemars(required)]
+    pub streams: Option<u32>,
+    /// Whether it may play files of the node's media folders.
+    pub local_files: bool,
+    /// Whether it may drain the node.
+    pub operator: bool,
 }
 
 /// Codec names, as FFmpeg-independent strings (e.g. `"H264"`).
@@ -46,21 +80,21 @@ pub struct Device {
     pub route: Option<String>,
 }
 
-/// `op: stats` and `GET /v1/stats`.
+/// `op: stats` and `GET /v2/stats`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Stats {
-    /// Players in this session.
-    pub players: u32,
-    /// Players with a track that is not paused.
-    pub playing_players: u32,
+    /// The client's sessions.
+    pub sessions: u32,
+    /// Those with a track that is not paused.
+    pub playing: u32,
     /// Milliseconds since the node started.
     pub uptime_ms: u64,
     /// CPU usage.
     pub cpu: Cpu,
     /// Memory usage.
     pub memory: Memory,
-    /// One entry per active stream.
+    /// One entry per session of the client.
     pub streams: Vec<StreamStats>,
 }
 
@@ -88,8 +122,8 @@ pub struct Memory {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamStats {
-    /// The player's guild.
-    pub guild_id: crate::GuildId,
+    /// The session.
+    pub session_id: crate::SessionId,
     /// Video frames sent.
     pub frames_sent: u64,
     /// Video frames dropped.
@@ -129,15 +163,19 @@ pub struct Plan {
     pub bitrate: u32,
 }
 
-/// Discord voice server details (`voice` in a player update).
+/// Discord voice server details (`voice` in a session update).
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VoiceServer {
+    /// The Discord user who joined.
+    pub user_id: String,
+    /// The guild, or the channel of a private call.
+    pub server_id: String,
     /// Voice token; never logged.
     pub token: String,
     /// Voice server endpoint (host).
     pub endpoint: String,
-    /// The user's voice session id.
+    /// The user's voice session id, from Discord's gateway.
     pub session_id: String,
     /// The voice channel.
     pub channel_id: String,
@@ -146,9 +184,11 @@ pub struct VoiceServer {
 impl fmt::Debug for VoiceServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VoiceServer")
+            .field("user_id", &self.user_id)
+            .field("server_id", &self.server_id)
             .field("token", &Shown("<redacted>"))
             .field("endpoint", &self.endpoint)
-            .field("session_id", &self.session_id)
+            .field("session_id", &Shown("<redacted>"))
             .field("channel_id", &self.channel_id)
             .finish()
     }
@@ -164,7 +204,7 @@ pub enum StreamMode {
     Camera,
 }
 
-/// Discord stream server details (`stream` in a player update).
+/// Discord stream server details (`stream` in a session update).
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StreamServer {
@@ -207,13 +247,13 @@ fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Opti
     Option::<T>::deserialize(d).map(Some)
 }
 
-/// `PATCH /v1/sessions/{sid}/players/{guildId}`: every field optional.
+/// `PUT /v2/sessions/{id}` (a new one) and `PATCH /v2/sessions/{id}`: every field optional.
 ///
 /// `track` and `stall` tell an absent field (`None`, leave as is) from `null` (`Some(None)`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[allow(clippy::option_option, reason = "absent and null mean different things on the wire")]
-pub struct PlayerUpdate {
+pub struct SessionUpdate {
     /// Open, or move, the voice connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<VoiceServer>,
@@ -244,37 +284,6 @@ pub struct PlayerUpdate {
     #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Subtitles>")]
     pub subtitles: Option<Option<Subtitles>>,
-}
-
-/// Query of the player update: `?noReplace=true` ignores `track` if one is playing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PlayerUpdateQuery {
-    /// Ignore `track` if one is playing.
-    #[serde(default)]
-    pub no_replace: bool,
-}
-
-/// `PATCH /v1/sessions/{sid}`: configure resuming.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SessionUpdate {
-    /// Keep the session's players through a socket loss.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resuming: Option<bool>,
-    /// How long to hold them, in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout: Option<f64>,
-}
-
-/// The session's resume settings, as `PATCH /v1/sessions/{sid}` returns them.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionInfo {
-    /// Whether players survive a socket loss.
-    pub resuming: bool,
-    /// How long they are held, in seconds.
-    pub timeout: f64,
 }
 
 /// `POST .../skip` body.
@@ -310,12 +319,38 @@ pub struct ErrorBody {
     pub timestamp: u64,
     /// HTTP status code.
     pub status: u16,
-    /// HTTP reason phrase.
-    pub error: String,
-    /// What went wrong.
+    /// What went wrong, for programs.
+    pub code: ErrorCode,
+    /// What went wrong, for people.
     pub message: String,
     /// The request path.
     pub path: String,
+}
+
+/// What went wrong, as [`ErrorBody`] says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// The request makes no sense, or not now.
+    BadRequest,
+    /// No known client's token.
+    Unauthorized,
+    /// This client may not do that.
+    Forbidden,
+    /// No such address, session or picture (or it is another client's).
+    NotFound,
+    /// It exists already, or needs something that is not there yet.
+    Conflict,
+    /// The client has as many sessions or streams as it may have.
+    LimitReached,
+    /// The machine cannot carry another stream like this one beside the others.
+    NoCapacity,
+    /// The node is stopping.
+    Draining,
+    /// The source could not be read.
+    Unprocessable,
+    /// The node failed.
+    Internal,
 }
 
 fn default_width() -> i32 {

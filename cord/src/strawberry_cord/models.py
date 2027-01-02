@@ -1,4 +1,4 @@
-"""The Straw Player protocol, version 1, as frozen models (camelCase on the wire).
+"""The Straw Player protocol, version 2, as frozen models (camelCase on the wire).
 
 Secrets and addresses (tokens, media URLs, headers) stay out of `repr`."""
 
@@ -35,7 +35,7 @@ class TrackInfo(Wire):
     duration: float | None = None
 
 
-class PlayerState(Wire):
+class SessionState(Wire):
     time: int = 0
     position: float = 0.0
     duration: float | None = None
@@ -65,7 +65,7 @@ class MemoryStats(Wire):
 
 
 class StreamStats(Wire):
-    guild_id: str
+    session_id: str
     frames_sent: int = 0
     frames_dropped: int = 0
     audio_sent: int = 0
@@ -80,8 +80,8 @@ class StreamStats(Wire):
 
 
 class Stats(Wire):
-    players: int = 0
-    playing_players: int = 0
+    sessions: int = 0
+    playing: int = 0
     uptime_ms: int = 0
     cpu: CpuStats = CpuStats()
     memory: MemoryStats = MemoryStats()
@@ -138,17 +138,53 @@ class MediaInfo(Wire):
     subtitles: tuple[SubtitleInfo, ...] = ()
 
 
+class VoiceStatus(Wire):
+    connected: bool = False
+    ping: int = -1
+
+
+class StreamStatus(Wire):
+    connected: bool = False
+
+
+class PlanPatch(Wire):
+    width: int
+    height: int
+    fps: int
+    bitrate: int
+
+
+class Session(Wire):
+    id: str
+    track: TrackInfo | None = None
+    state: SessionState = SessionState()
+    voice: VoiceStatus = VoiceStatus()
+    stream: StreamStatus | None = None
+    plan: PlanPatch | None = None
+
+
 class Ready(Wire):
+    """The first message of a connection: the sessions the player has for us."""
+
     op: Literal["ready"]
-    resumed: bool
-    session_id: str
     version: str
+    node: str = ""
+    resumed: bool
+    """Whether we missed nothing: what happened meanwhile follows."""
+    sessions: tuple[Session, ...] = ()
 
 
-class PlayerUpdate(Wire):
-    op: Literal["playerUpdate"]
-    guild_id: str
-    state: PlayerState
+class Draining(Wire):
+    """The player is stopping: no new sessions, and the present ones end soon."""
+
+    op: Literal["draining"]
+    left_ms: int
+
+
+class SessionUpdate(Wire):
+    op: Literal["sessionUpdate"]
+    session_id: str
+    state: SessionState
 
 
 class StatsMessage(Stats):
@@ -164,7 +200,7 @@ class TrackException(Wire):
 class TrackStartEvent(Wire):
     op: Literal["event"]
     type: Literal["TrackStartEvent"]
-    guild_id: str
+    session_id: str
     track: TrackInfo
 
 
@@ -174,7 +210,7 @@ type EndReason = Literal["finished", "loadFailed", "stopped", "replaced", "clean
 class TrackEndEvent(Wire):
     op: Literal["event"]
     type: Literal["TrackEndEvent"]
-    guild_id: str
+    session_id: str
     track: TrackInfo
     reason: EndReason
 
@@ -182,7 +218,7 @@ class TrackEndEvent(Wire):
 class TrackExceptionEvent(Wire):
     op: Literal["event"]
     type: Literal["TrackExceptionEvent"]
-    guild_id: str
+    session_id: str
     track: TrackInfo
     exception: TrackException
 
@@ -190,7 +226,7 @@ class TrackExceptionEvent(Wire):
 class TrackStuckEvent(Wire):
     op: Literal["event"]
     type: Literal["TrackStuckEvent"]
-    guild_id: str
+    session_id: str
     track: TrackInfo
     threshold_ms: int
 
@@ -198,7 +234,7 @@ class TrackStuckEvent(Wire):
 class SubtitlesFailedEvent(Wire):
     op: Literal["event"]
     type: Literal["SubtitlesFailedEvent"]
-    guild_id: str
+    session_id: str
     track: TrackInfo
     reason: str
 
@@ -206,7 +242,7 @@ class SubtitlesFailedEvent(Wire):
 class WebSocketClosedEvent(Wire):
     op: Literal["event"]
     type: Literal["WebSocketClosedEvent"]
-    guild_id: str
+    session_id: str
     code: int
     reason: str = ""
     by_remote: bool = False
@@ -216,21 +252,21 @@ class WebSocketClosedEvent(Wire):
 class ConnectionLostEvent(Wire):
     op: Literal["event"]
     type: Literal["ConnectionLostEvent"]
-    guild_id: str
+    session_id: str
     connection: ConnectionKind
 
 
 class ResourceReleasedEvent(Wire):
     op: Literal["event"]
     type: Literal["ResourceReleasedEvent"]
-    guild_id: str
+    session_id: str
     resource_id: str
 
 
 class KeyframeRequestedEvent(Wire):
     op: Literal["event"]
     type: Literal["KeyframeRequestedEvent"]
-    guild_id: str
+    session_id: str
 
 
 type Event = Annotated[
@@ -246,11 +282,11 @@ type Event = Annotated[
     Field(discriminator="type"),
 ]
 
-type GuildMessage = PlayerUpdate | Event
-"""What a player's subscriber is told: its state, and its events."""
+type SessionMessage = SessionUpdate | Event
+"""What a session's subscriber is told: its state, and its events."""
 
 type ServerMessage = Annotated[
-    Ready | PlayerUpdate | StatsMessage | Event, Field(discriminator="op")
+    Ready | SessionUpdate | StatsMessage | Event | Draining, Field(discriminator="op")
 ]
 
 SERVER_MESSAGE: TypeAdapter[ServerMessage] = TypeAdapter(ServerMessage)
@@ -266,17 +302,38 @@ class Device(Wire):
     route: str | None = None
 
 
-class Info(Wire):
+class ClientInfo(Wire):
+    """Who we are to the player, and what we may do; None: as much as we like."""
+
+    name: str = ""
+    sessions: int | None = None
+    streams: int | None = None
+    local_files: bool = False
+    operator: bool = False
+
+
+class NodeInfo(Wire):
+    """What the player is, and how busy: `load` 1 is the whole machine."""
+
     version: str
+    id: str = ""
     build: str = ""
     ffmpeg: str = ""
     codecs: Codecs = Codecs()
     device: Device = Device()
+    sessions: int = 0
+    load: float = 0.0
+    capacity: float | None = None
+    draining: bool = False
+    client: ClientInfo = ClientInfo()
 
 
 class VoiceServerInfo(Wire):
-    """Where the voice connection goes: what the gateway's voice updates said."""
+    """Where the voice connection goes: what the gateway's voice updates said.
+    `server_id` is the guild, or the channel of a private call."""
 
+    user_id: str
+    server_id: str
     token: Annotated[str, Field(repr=False)]
     endpoint: str
     session_id: Annotated[str, Field(repr=False)]
@@ -294,13 +351,6 @@ class StreamServerInfo(Wire):
     video_extension: bool = True
     rtx: bool = False
     mode: Literal["go_live", "camera"] = "go_live"
-
-
-class PlanPatch(Wire):
-    width: int
-    height: int
-    fps: int
-    bitrate: int
 
 
 class SubtitleRequest(Wire):
@@ -331,8 +381,8 @@ class TrackRequest(Wire):
     resource_id: str | None = None
 
 
-class PlayerPatch(Wire):
-    """A change to a player; only the fields given are sent (None means null)."""
+class SessionPatch(Wire):
+    """A session, or a change to one: only the fields given are sent (None: null)."""
 
     voice: VoiceServerInfo | None = None
     stream: StreamServerInfo | None = None
@@ -358,35 +408,12 @@ class PlayerPatch(Wire):
         return body
 
 
-class VoiceStatus(Wire):
-    connected: bool = False
-    ping: int = -1
-
-
-class StreamStatus(Wire):
-    connected: bool = False
-
-
-class Player(Wire):
-    guild_id: str
-    track: TrackInfo | None = None
-    state: PlayerState = PlayerState()
-    voice: VoiceStatus = VoiceStatus()
-    stream: StreamStatus | None = None
-    plan: PlanPatch | None = None
-
-
 class ErrorBody(Wire):
     timestamp: int = 0
     status: int = 0
-    error: str = ""
+    code: str = ""
     message: str = ""
     path: str = ""
-
-
-class SessionPatch(Wire):
-    resuming: bool
-    timeout: int
 
 
 class SkipRequest(Wire):
@@ -397,4 +424,4 @@ class PositionReply(Wire):
     position: float | None = None
 
 
-PLAYERS: TypeAdapter[tuple[Player, ...]] = TypeAdapter(tuple[Player, ...])
+SESSIONS: TypeAdapter[tuple[Session, ...]] = TypeAdapter(tuple[Session, ...])

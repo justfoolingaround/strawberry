@@ -3,9 +3,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{GuildId, SessionId};
+use crate::ids::SessionId;
 use crate::rest::Stats;
-use crate::state::{Connection, PlayerState};
+use crate::state::{Connection, Session, SessionState};
 use crate::track::TrackInfo;
 
 /// A message on the WebSocket, discriminated by `op`.
@@ -14,56 +14,62 @@ use crate::track::TrackInfo;
 pub enum ServerMessage {
     /// The first message on every connection.
     Ready(Ready),
-    /// A player's state: every second, and at once after changes.
-    PlayerUpdate(PlayerUpdateMessage),
-    /// Node statistics, every 10 seconds.
+    /// A session's state: every second, and at once after changes.
+    SessionUpdate(SessionUpdateMessage),
+    /// Node statistics, every other second.
     Stats(Stats),
-    /// Something happened to a player.
+    /// Something happened to a session.
     Event(EventMessage),
-}
-
-impl ServerMessage {
-    /// Whether this message is a lifecycle event a replay buffer must never drop.
-    #[must_use]
-    pub fn is_lifecycle(&self) -> bool {
-        matches!(self, Self::Ready(_) | Self::Event(_))
-    }
+    /// The node is stopping.
+    Draining(Draining),
 }
 
 /// `op: ready`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Ready {
-    /// Whether this connection resumed a held session (its players survived).
-    pub resumed: bool,
-    /// The session's id, for REST paths and resuming.
-    pub session_id: SessionId,
-    /// Protocol version, `"1"`.
+    /// Protocol version, `"2"`.
     pub version: String,
+    /// This run of the node (see `NodeInfo`).
+    pub node: String,
+    /// Whether nothing was missed since the client's last connection: what happened meanwhile
+    /// follows. If not, `sessions` is all there is to go by.
+    pub resumed: bool,
+    /// The client's sessions, as they are now.
+    pub sessions: Vec<Session>,
 }
 
-/// `op: playerUpdate`.
+/// `op: sessionUpdate`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct PlayerUpdateMessage {
-    /// The player's guild.
-    pub guild_id: GuildId,
+pub struct SessionUpdateMessage {
+    /// The session.
+    pub session_id: SessionId,
     /// Its state.
-    pub state: PlayerState,
+    pub state: SessionState,
 }
 
-/// `op: event`: the guild plus the event's own fields, discriminated by `type`.
+/// `op: draining`: the node is stopping. It takes no new sessions, and ends those left when
+/// the time is up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Draining {
+    /// How long the sessions may still play, in milliseconds.
+    pub left_ms: u64,
+}
+
+/// `op: event`: the session plus the event's own fields, discriminated by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EventMessage {
-    /// The player's guild.
-    pub guild_id: GuildId,
+    /// The session.
+    pub session_id: SessionId,
     /// The event.
     #[serde(flatten)]
     pub event: Event,
 }
 
-/// A player event, discriminated by `type`.
+/// A session event, discriminated by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
 pub enum Event {
@@ -116,7 +122,7 @@ pub enum TrackEndReason {
     Stopped,
     /// Replaced by another track.
     Replaced,
-    /// The player was destroyed.
+    /// The session was ended.
     Cleanup,
 }
 

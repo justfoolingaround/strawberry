@@ -107,7 +107,6 @@ mod tests {
     use super::*;
     use straw_node::{Node, NodeConfig};
     use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
-    use tokio_util::sync::CancellationToken;
 
     #[tokio::test]
     async fn media_timeout_releases_worker() {
@@ -151,26 +150,26 @@ mod tests {
         timeout(Duration::from_millis(150), workers.recv()).await.unwrap().unwrap();
         assert!(dropped.load(Ordering::Relaxed));
         third.abort();
-        assert_eq!(second.await.unwrap().unwrap_err().status.as_u16(), 422);
+        assert_eq!(second.await.unwrap().unwrap_err().status().as_u16(), 422);
         assert!(expired.load(Ordering::Relaxed));
         let _both = timeout(Duration::from_millis(300), media.slots.acquire_many(2)).await.unwrap().unwrap();
     }
 
     async fn stalled(disconnect: bool) {
         let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut config = NodeConfig::new("password", "test");
+        let mut config = NodeConfig::new(vec![straw_node::ClientSpec::new("test", "token")], "test");
         config.bind = "127.0.0.1:0".parse().unwrap();
-        let node = Node::new(config).bind().await.unwrap();
+        let node = Node::new(config).bind().unwrap();
         let address = node.local_addr().unwrap();
         let mut host = crate::Host::new(crate::Routes::default());
         host.media.limit = Duration::from_millis(if disconnect { 5000 } else { 500 });
         let slots = host.media.slots.clone();
-        let stop = CancellationToken::new();
+        let stop = straw_node::Stop::new();
         tokio::spawn(node.serve(Arc::new(host), stop.clone()));
         let url = format!("http://{}/clip", source.local_addr().unwrap());
         let request = reqwest::Client::new()
-            .post(format!("http://{address}/v1/probe"))
-            .header("Authorization", "password")
+            .post(format!("http://{address}/v2/probe"))
+            .bearer_auth("token")
             .json(&serde_json::json!({"url":url,"headers":[["X-Test","present"]]}));
         let task = tokio::spawn(request.send());
         let wait = Duration::from_secs(2);
@@ -195,6 +194,6 @@ mod tests {
         // Keep the socket open until the worker exits. Dropping the join handle alone won't release its permit.
         let _both = timeout(wait, slots.acquire_many(2)).await.unwrap().unwrap();
         assert_eq!(timeout(wait, socket.read(&mut [0])).await.unwrap().unwrap(), 0);
-        stop.cancel();
+        stop.now.cancel();
     }
 }

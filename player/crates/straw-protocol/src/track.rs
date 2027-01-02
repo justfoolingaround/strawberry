@@ -75,7 +75,7 @@ fn yes() -> bool {
     true
 }
 
-/// A request to play something (`track`, and `stall` slates, in a player update).
+/// A request to play something (`track`, and `stall` slates, in a session update).
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrackRequest {

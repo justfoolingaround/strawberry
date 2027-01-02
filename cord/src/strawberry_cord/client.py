@@ -2,7 +2,10 @@
 
 import asyncio
 import contextlib
-from collections.abc import Callable, Mapping
+import secrets
+import ssl
+import time
+from collections.abc import Callable
 from http import HTTPStatus
 from typing import cast, final
 
@@ -12,32 +15,33 @@ from pydantic import SecretStr, ValidationError
 from strawberry_cord.constants import (
     API_PREFIX,
     AUTHORIZATION,
-    CLIENT_NAME,
-    CLIENT_NAME_HEADER,
+    HOLD_SECONDS,
     MEDIA_TIMEOUT_SECONDS,
+    PROTOCOL_VERSION,
     READY_WAIT_SECONDS,
     RECONNECT_BACKOFF,
+    REPLACED_CLOSE_CODE,
     REQUEST_TIMEOUT_SECONDS,
-    RESUME_TIMEOUT_SECONDS,
-    SESSION_ID,
+    SESSION_ID_BYTES,
     STILL_WIDTH,
-    USER_ID,
+    UNREACHABLE_SECONDS,
 )
 from strawberry_cord.logs import get_logger
 from strawberry_cord.models import (
-    PLAYERS,
     SERVER_MESSAGE,
+    SESSIONS,
+    Draining,
     ErrorBody,
-    GuildMessage,
-    Info,
     MediaInfo,
-    Player,
-    PlayerPatch,
-    PlayerUpdate,
+    NodeInfo,
     PositionReply,
     ProbeRequest,
     Ready,
+    ServerMessage,
+    Session,
+    SessionMessage,
     SessionPatch,
+    SessionUpdate,
     SkipRequest,
     Stats,
     StatsMessage,
@@ -48,75 +52,92 @@ from strawberry_cord.tracks import Media, locate
 
 logger = get_logger("cord.client")
 
-type Subscriber = Callable[[GuildMessage], None]
+type Subscriber = Callable[[SessionMessage], None]
 type ReadyListener = Callable[[Ready], None]
+type GoneListener = Callable[[str], None]
 
 
 class PlayerError(RuntimeError):
     """The player refused a request, or could not be reached."""
 
     def __init__(
-        self, message: str, status: int | None = None, reason: str = ""
+        self,
+        message: str,
+        status: int | None = None,
+        reason: str = "",
+        code: str = "",
     ) -> None:
         super().__init__(message)
         self.status: int | None = status
         self.reason: str = reason or message
         """What to tell a person: the player's own words, where it gave some."""
+        self.code: str = code
+        """What the player calls it (`no_capacity`, `limit_reached`, ...)."""
 
 
 class NotConnected(PlayerError):
-    """No session with the player is open (yet, or any more)."""
+    """There is no connection to the player (yet, or just now)."""
 
 
 @final
 class PlayerClient:
-    """Connects, resumes after a lost socket, dispatches, and calls the REST API."""
+    """Our one connection to a player and the REST API beside it. A lost connection
+    is made again; `on_ready` tells what the player still had."""
 
     def __init__(
         self,
         http: aiohttp.ClientSession,
         base_url: str,
-        password: SecretStr,
+        token: SecretStr,
         *,
-        resume_timeout: int = RESUME_TIMEOUT_SECONDS,
+        tls: ssl.SSLContext | None = None,
+        hold: int = HOLD_SECONDS,
         backoff: tuple[float, ...] = RECONNECT_BACKOFF,
+        patience: float = UNREACHABLE_SECONDS,
     ) -> None:
+        """`hold`: how long the player plays on without us. After `patience` seconds
+        without it, `on_gone` listeners hear of it (we go on trying)."""
         self.base_url: str = base_url.rstrip("/")
-        self.user_id: str | None = None
-        """Whose session is open (or was, until `close`); None before the first."""
-        self.session_id: str | None = None
         self.stats: Stats | None = None
         self.resumes: int = 0
+        self.lost_at: float = time.monotonic()
+        """When the connection was last lost (monotonic)."""
         self._http = http
-        self._password = password
-        self._resume_timeout = resume_timeout
+        self._token = token
+        self._tls: ssl.SSLContext | bool = True if tls is None else tls
+        self._hold = hold
         self._backoff = backoff
-        self._subscribers: dict[str, list[Subscriber]] = {}
+        self._patience = patience
+        self._subscribers: dict[str, Subscriber] = {}
         self._ready_listeners: list[ReadyListener] = []
+        self._gone_listeners: list[GoneListener] = []
         self._connected = asyncio.Event()
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._reader: asyncio.Task[None] | None = None
+        self._tidying: set[asyncio.Task[None]] = set()
         self._closing = False
 
     @property
     def connected(self) -> bool:
         return self._connected.is_set()
 
-    def _headers(self) -> dict[str, str]:
-        return {AUTHORIZATION: self._password.get_secret_value()}
+    @property
+    def open(self) -> bool:
+        """Whether `connect` has been called (and `close` not since)."""
+        return self._reader is not None and not self._reader.done()
 
-    async def connect(self, user_id: str) -> Ready:
-        """Open a session as Discord user `user_id`, wait for `ready` and keep the
-        session resumable."""
+    def _headers(self) -> dict[str, str]:
+        return {AUTHORIZATION: f"Bearer {self._token.get_secret_value()}"}
+
+    async def connect(self) -> Ready:
+        """Connect, and stay connected until `close`."""
         self._closing = False
-        if user_id != self.user_id:
-            self.user_id, self.session_id = user_id, None
         ready = await self._open_socket()
         self._reader = asyncio.create_task(self._read_forever(), name="cord")
         return ready
 
     async def close(self) -> None:
-        """Close the socket; the player drops the session after its timeout."""
+        """Close the socket; what still plays ends when its hold is over."""
         self._closing = True
         self._connected.clear()
         reader, self._reader = self._reader, None
@@ -128,42 +149,34 @@ class PlayerClient:
         if ws is not None:
             _ = await ws.close()
 
-    def subscribe(self, guild_id: str, subscriber: Subscriber) -> Callable[[], None]:
-        """Send `guild_id`'s updates and events to `subscriber`; returns the undo."""
-        self._subscribers.setdefault(guild_id, []).append(subscriber)
+    def subscribe(self, session_id: str, subscriber: Subscriber) -> Callable[[], None]:
+        """Send a session's updates and events to `subscriber`; returns the undo."""
+        self._subscribers[session_id] = subscriber
 
         def unsubscribe() -> None:
-            listeners = self._subscribers.get(guild_id, [])
-            if subscriber in listeners:
-                listeners.remove(subscriber)
+            _ = self._subscribers.pop(session_id, None)
 
         return unsubscribe
 
     def on_ready(self, listener: ReadyListener) -> Callable[[], None]:
-        """Tell `listener` of every `ready` after the first (resumed or not)."""
-        self._ready_listeners.append(listener)
+        """Tell `listener` of every `ready` after the first."""
+        return _added(self._ready_listeners, listener)
 
-        def remove() -> None:
-            if listener in self._ready_listeners:
-                self._ready_listeners.remove(listener)
-
-        return remove
+    def on_gone(self, listener: GoneListener) -> Callable[[], None]:
+        """Tell `listener` why, if the player stays away or is another's now."""
+        return _added(self._gone_listeners, listener)
 
     async def _open_socket(self) -> Ready:
-        headers = self._headers() | {
-            USER_ID: self.user_id or "",
-            CLIENT_NAME_HEADER: CLIENT_NAME,
-        }
-        if self.session_id is not None:
-            headers[SESSION_ID] = self.session_id
         try:
             ws = await self._http.ws_connect(
-                f"{self.base_url}{API_PREFIX}/websocket",
-                headers=headers,
+                f"{self.base_url}{API_PREFIX}/events",
+                headers=self._headers(),
+                params={"hold": str(self._hold)},
+                ssl=self._tls,
             )
         except aiohttp.WSServerHandshakeError as exc:
             raise PlayerError(
-                f"the player refused the socket ({exc.status})", exc.status
+                f"the player refused the connection ({exc.status})", exc.status
             ) from exc
         except (aiohttp.ClientError, OSError) as exc:
             raise PlayerError(f"could not reach the player: {exc}") from exc
@@ -175,11 +188,28 @@ class PlayerClient:
         self._ws = ws
         if ready.resumed:
             self.resumes += 1
-        logger.info("player session {}", "resumed" if ready.resumed else "opened")
-        self.session_id = ready.session_id
-        await self._configure_resuming()
+        logger.info(
+            "connected to the player ({} sessions of ours, nothing missed: {})",
+            len(ready.sessions),
+            ready.resumed,
+        )
         self._connected.set()
+        self._end_strays(ready)
         return ready
+
+    def _end_strays(self, ready: Ready) -> None:
+        """End sessions nobody here knows: an earlier run of this program left them."""
+        for session in ready.sessions:
+            if session.id in self._subscribers:
+                continue
+            logger.info("ending a session left from before")
+            task = asyncio.create_task(self._end_quietly(session.id))
+            self._tidying.add(task)
+            task.add_done_callback(self._tidying.discard)
+
+    async def _end_quietly(self, session_id: str) -> None:
+        with contextlib.suppress(PlayerError):
+            await self.end(session_id)
 
     async def _first_ready(self, ws: aiohttp.ClientWebSocketResponse) -> Ready:
         message = await ws.receive()
@@ -190,34 +220,45 @@ class PlayerClient:
         parsed = SERVER_MESSAGE.validate_json(cast("str", message.data))
         if not isinstance(parsed, Ready):
             raise PlayerError(f"the player spoke before ready: {parsed.op}")
+        if parsed.version != PROTOCOL_VERSION:
+            raise PlayerError(
+                f"the player speaks protocol {parsed.version}, not {PROTOCOL_VERSION}"
+            )
         return parsed
 
-    async def _configure_resuming(self) -> None:
-        body = SessionPatch(resuming=True, timeout=self._resume_timeout)
-        _ = await self._request("PATCH", f"/sessions/{self.session_id}", body)
-
     async def _read_forever(self) -> None:
-        failures = 0
+        failures, told = 0, False
         while not self._closing:
             ws = self._ws
             if ws is not None:
                 await self._read(ws)
                 self._connected.clear()
+                self._ws, self.lost_at = None, time.monotonic()
                 if self._closing:
                     return
-                logger.warning("the player socket closed; reconnecting")
-            delay = self._backoff[min(failures, len(self._backoff) - 1)]
-            await asyncio.sleep(delay)
+                if ws.close_code == REPLACED_CLOSE_CODE:
+                    logger.error("another program uses the player with our token")
+                    self._gone("another program took over the player")
+                    return
+                logger.warning("the connection to the player closed; reconnecting")
+            await asyncio.sleep(self._backoff[min(failures, len(self._backoff) - 1)])
             try:
                 ready = await self._open_socket()
             except PlayerError as exc:
                 failures += 1
-                self._ws = None
                 logger.warning("reconnecting to the player failed: {}", exc)
+                away = time.monotonic() - self.lost_at
+                if away >= self._patience and not told:
+                    told = True
+                    self._gone("the player does not answer any more")
                 continue
-            failures = 0
+            failures, told = 0, False
             for listener in list(self._ready_listeners):
                 listener(ready)
+
+    def _gone(self, why: str) -> None:
+        for listener in list(self._gone_listeners):
+            listener(why)
 
     async def _read(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         async for message in ws:
@@ -233,30 +274,37 @@ class PlayerClient:
                 continue
             self._dispatch(parsed)
 
-    def _dispatch(self, message: Ready | StatsMessage | GuildMessage) -> None:
-        if isinstance(message, Ready):
-            logger.warning("an unexpected ready on an open socket; ignored")
-            return
-        if isinstance(message, StatsMessage):
-            self.stats = message
-            return
-        if not isinstance(message, PlayerUpdate):
-            logger.debug("player event {} for guild {}", message.type, message.guild_id)
-        for subscriber in list(self._subscribers.get(message.guild_id, [])):
-            try:
-                subscriber(message)
-            except Exception:
-                logger.exception("a subscriber of guild {} failed", message.guild_id)
+    def _dispatch(self, message: ServerMessage) -> None:
+        match message:
+            case Ready():
+                logger.warning("an unexpected ready on an open connection; ignored")
+            case StatsMessage():
+                self.stats = message
+            case Draining(left_ms=left):
+                logger.warning("the player stops in {:.0f} s", left / 1000)
+            case SessionUpdate():
+                self._tell(message)
+            case _:
+                logger.debug("player event {}", message.type)
+                self._tell(message)
 
-    async def _session(self) -> str:
-        """The open session's id, waiting a moment for a reconnect."""
-        if not self._connected.is_set():
-            try:
-                _ = await asyncio.wait_for(self._connected.wait(), READY_WAIT_SECONDS)
-            except TimeoutError:
-                raise NotConnected("no session with the player is open") from None
-        assert self.session_id is not None
-        return self.session_id
+    def _tell(self, message: SessionMessage) -> None:
+        subscriber = self._subscribers.get(message.session_id)
+        if subscriber is None:
+            return
+        try:
+            subscriber(message)
+        except Exception:
+            logger.exception("a session's subscriber failed")
+
+    async def _ready(self) -> None:
+        """Wait a moment for a reconnect, if the connection is down."""
+        if self._connected.is_set():
+            return
+        try:
+            _ = await asyncio.wait_for(self._connected.wait(), READY_WAIT_SECONDS)
+        except TimeoutError:
+            raise NotConnected("the player cannot be reached now") from None
 
     async def _request(
         self,
@@ -264,7 +312,6 @@ class PlayerClient:
         path: str,
         body: Wire | None = None,
         *,
-        params: Mapping[str, str] | None = None,
         patience: float = REQUEST_TIMEOUT_SECONDS,
     ) -> bytes | None:
         """One REST call; the reply's body, or None for 404 on a GET."""
@@ -275,7 +322,7 @@ class PlayerClient:
                 url,
                 headers=self._headers(),
                 json=None if body is None else body.wire(),
-                params=params,
+                ssl=self._tls,
                 timeout=aiohttp.ClientTimeout(total=patience),
             ) as reply:
                 data = await reply.read()
@@ -285,19 +332,19 @@ class PlayerClient:
                     raise _refusal(method, path, reply.status, data)
                 return data
         except (aiohttp.ClientError, OSError, TimeoutError) as exc:
-            raise PlayerError(f"{method} {path.split('/')[-1]} failed: {exc}") from exc
+            raise PlayerError(f"{method} {path.split('/')[1]} failed: {exc}") from exc
 
-    async def info(self) -> Info:
-        data = await self._request("GET", "/info")
+    async def node(self) -> NodeInfo:
+        data = await self._request("GET", "/node")
         if data is None:
-            raise PlayerError("the player has no /v1/info", HTTPStatus.NOT_FOUND)
-        return Info.model_validate_json(data)
+            raise PlayerError(
+                "no player of this version is there", HTTPStatus.NOT_FOUND
+            )
+        return NodeInfo.model_validate_json(data)
 
     async def fetch_stats(self) -> Stats:
         data = await self._request("GET", "/stats")
-        if data is None:
-            raise PlayerError("the player has no /v1/stats", HTTPStatus.NOT_FOUND)
-        return Stats.model_validate_json(data)
+        return Stats() if data is None else Stats.model_validate_json(data)
 
     async def probe(self, item: Media) -> MediaInfo:
         """What is in `item`'s file or address. Needs no session."""
@@ -323,64 +370,67 @@ class PlayerClient:
                 return None
             raise
 
-    async def players(self) -> tuple[Player, ...]:
-        data = await self._request("GET", f"/sessions/{await self._session()}/players")
-        return () if data is None else PLAYERS.validate_json(data)
+    async def sessions(self) -> tuple[Session, ...]:
+        data = await self._request("GET", "/sessions")
+        return () if data is None else SESSIONS.validate_json(data)
 
-    async def player(self, guild_id: str) -> Player | None:
-        sid = await self._session()
-        data = await self._request("GET", f"/sessions/{sid}/players/{guild_id}")
-        return None if data is None else Player.model_validate_json(data)
+    async def session(self, session_id: str) -> Session | None:
+        data = await self._request("GET", f"/sessions/{session_id}")
+        return None if data is None else Session.model_validate_json(data)
 
-    async def update_player(
-        self, guild_id: str, patch: PlayerPatch, *, no_replace: bool = False
-    ) -> Player:
-        sid = await self._session()
-        data = await self._request(
-            "PATCH",
-            f"/sessions/{sid}/players/{guild_id}",
-            patch,
-            params={"noReplace": "true" if no_replace else "false"},
-        )
-        return Player.model_validate_json(data or b"{}")
+    async def create(self, session_id: str, patch: SessionPatch) -> Session:
+        """Start a session under an id of our making (see `new_session_id`)."""
+        await self._ready()
+        data = await self._request("PUT", f"/sessions/{session_id}", patch)
+        return Session.model_validate_json(data or b"{}")
 
-    async def destroy_player(self, guild_id: str) -> None:
-        sid = await self._session()
-        try:
-            _ = await self._request("DELETE", f"/sessions/{sid}/players/{guild_id}")
-        except PlayerError as exc:
-            if exc.status != HTTPStatus.NOT_FOUND:
-                raise
+    async def update(self, session_id: str, patch: SessionPatch) -> Session:
+        await self._ready()
+        data = await self._request("PATCH", f"/sessions/{session_id}", patch)
+        return Session.model_validate_json(data or b"{}")
 
-    async def skip(self, guild_id: str, seconds: float) -> float:
-        sid = await self._session()
-        data = await self._request(
-            "POST",
-            f"/sessions/{sid}/players/{guild_id}/skip",
-            SkipRequest(seconds=seconds),
-        )
+    async def end(self, session_id: str) -> None:
+        """End a session; one that is gone already is fine."""
+        _ = await self._request("DELETE", f"/sessions/{session_id}")
+
+    async def skip(self, session_id: str, seconds: float) -> float:
+        await self._ready()
+        path = f"/sessions/{session_id}/skip"
+        data = await self._request("POST", path, SkipRequest(seconds=seconds))
         reply = PositionReply.model_validate_json(data or b"{}")
         return reply.position or 0.0
 
-    async def refresh(self, guild_id: str) -> float | None:
-        sid = await self._session()
-        data = await self._request(
-            "POST", f"/sessions/{sid}/players/{guild_id}/refresh"
-        )
+    async def refresh(self, session_id: str) -> float | None:
+        await self._ready()
+        data = await self._request("POST", f"/sessions/{session_id}/refresh")
         return PositionReply.model_validate_json(data or b"{}").position
 
-    async def preview(self, guild_id: str) -> bytes | None:
+    async def preview(self, session_id: str) -> bytes | None:
         """The last picture sent, as JPEG; None until there is one."""
-        sid = await self._session()
-        return await self._request("GET", f"/sessions/{sid}/players/{guild_id}/preview")
+        return await self._request("GET", f"/sessions/{session_id}/preview")
+
+
+def new_session_id() -> str:
+    return secrets.token_hex(SESSION_ID_BYTES)
+
+
+def _added[T](listeners: list[T], listener: T) -> Callable[[], None]:
+    """Append `listener`; returns how to take it out again."""
+    listeners.append(listener)
+
+    def remove() -> None:
+        if listener in listeners:
+            listeners.remove(listener)
+
+    return remove
 
 
 def _refusal(method: str, path: str, status: int, data: bytes) -> PlayerError:
     try:
         body = ErrorBody.model_validate_json(data)
-        reason = body.message or body.error
+        reason, code = body.message or body.code, body.code
     except ValidationError:
-        reason = ""
-    where = path.split("/")[-1]
+        reason = code = ""
+    where = path.split("/")[1]
     told = f"{method} {where}: {status} {reason}".rstrip()
-    return PlayerError(told, status, reason)
+    return PlayerError(told, status, reason, code)

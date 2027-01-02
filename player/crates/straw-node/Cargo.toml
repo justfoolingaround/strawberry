@@ -11,20 +11,23 @@ workspace = true
 
 [dependencies]
 axum = { workspace = true, features = ["ws"] }
+axum-server.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 rand.workspace = true
-secrecy.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 straw-protocol.workspace = true
-subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
 reqwest = { workspace = true, features = ["json"] }
+tempfile.workspace = true
 tokio-tungstenite.workspace = true
 tracing-subscriber.workspace = true

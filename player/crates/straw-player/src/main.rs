@@ -33,45 +33,112 @@ enum Command {
     /// Measure this device.
     #[command(subcommand)]
     Diag(Diag),
-    /// Serve clients: the protocol on loopback, media to Discord. The
-    /// password comes from `STRAW_PASSWORD`.
-    Serve {
-        /// Where to listen.
-        #[arg(long, default_value = "127.0.0.1:2339", conflicts_with = "port")]
-        bind: std::net::SocketAddr,
-        /// Listen on this loopback port instead (how a client starts its own player).
-        #[arg(long)]
-        port: Option<u16>,
-        /// Answer other hosts too (plaintext: the password crosses the network).
-        #[arg(long)]
-        allow_remote: bool,
-        /// A device survey whose recommended H.264 encoder to use; unset: `$STRAW_SURVEY`.
-        #[arg(long)]
-        survey: Option<PathBuf>,
-        /// Use this H.264 encoder instead (`software`, `h264_v4l2m2m`, `h264_nvenc`, ...).
-        #[arg(long)]
-        h264_encoder: Option<String>,
-        /// Stop when standard input closes: whoever holds its other end is gone.
-        #[arg(long)]
-        until_stdin_closes: bool,
-    },
+    /// Serve clients: they say what to play, and it goes to Discord.
+    Serve(Serve),
+    /// Let another client use a node: adds it to the node's list and prints its token, which
+    /// is kept nowhere else. The node reads the list when it starts.
+    AddClient(AddClient),
+}
+
+#[derive(clap::Args)]
+struct Serve {
+    /// Where to listen. Beyond this machine, give a certificate too.
+    #[arg(long, default_value = "127.0.0.1:2339", conflicts_with = "port")]
+    bind: std::net::SocketAddr,
+    /// Listen on this port of this machine instead (how a client starts its own player).
+    #[arg(long)]
+    port: Option<u16>,
+    /// The clients that may use the node (see `add-client`). `$STRAW_TOKEN` is one more
+    /// client's token, with every right and no limits.
+    #[arg(long)]
+    clients: Option<PathBuf>,
+    /// The certificate to serve TLS with (PEM, followed by those that vouch for it).
+    #[arg(long, requires = "tls_key")]
+    tls_cert: Option<PathBuf>,
+    /// The certificate's private key (PEM).
+    #[arg(long, requires = "tls_cert")]
+    tls_key: Option<PathBuf>,
+    /// Listen beyond this machine without TLS: a proxy or VPN in front protects the
+    /// connection. Without one, tokens and Discord credentials cross in plain text.
+    #[arg(long)]
+    behind_proxy: bool,
+    /// A folder whose files may be played (repeatable). Without any, only addresses are.
+    #[arg(long = "media-root")]
+    media_roots: Vec<PathBuf>,
+    /// Streams let in together, as a share of what the survey measured this machine to carry;
+    /// 0 never refuses one.
+    #[arg(long, default_value_t = 1.0)]
+    capacity: f64,
+    /// Seconds sessions may go on for when the node is asked to stop. A second signal stops
+    /// it at once.
+    #[arg(long, default_value_t = 30.0)]
+    drain_seconds: f64,
+    /// A device survey: its H.264 encoder is used, and its measurements say how many streams
+    /// fit; unset: `$STRAW_SURVEY`.
+    #[arg(long)]
+    survey: Option<PathBuf>,
+    /// Use this H.264 encoder instead (`software`, `h264_v4l2m2m`, `h264_nvenc`, ...).
+    #[arg(long)]
+    h264_encoder: Option<String>,
+    /// Stop when standard input closes: whoever holds its other end is gone.
+    #[arg(long)]
+    until_stdin_closes: bool,
+}
+
+#[derive(clap::Args)]
+struct AddClient {
+    /// The client's name, for the logs.
+    name: String,
+    /// The node's list of clients; made if there is none.
+    #[arg(long)]
+    clients: PathBuf,
+    /// Sessions it may have at once; unset: any number.
+    #[arg(long)]
+    sessions: Option<u32>,
+    /// Sessions with a picture it may have at once; unset: any number.
+    #[arg(long)]
+    streams: Option<u32>,
+    /// It may play files of the node's media folders.
+    #[arg(long)]
+    local_files: bool,
+    /// It may drain the node.
+    #[arg(long)]
+    operator: bool,
 }
 
 /// Libraries that log raw request headers (the password) at TRACE: capped at
 /// INFO whatever `RUST_LOG` asks for.
 const HEADER_LOGGERS: &str = "hyper=info,hyper_util=info,h2=info,tungstenite=info,tokio_tungstenite=info,axum=info";
 
-fn serve(
-    bind: std::net::SocketAddr,
-    allow_remote: bool,
-    survey: Option<&std::path::Path>,
-    h264_encoder: Option<&str>,
-    until_stdin_closes: bool,
-) -> Result<()> {
-    let password = std::env::var("STRAW_PASSWORD").context("set STRAW_PASSWORD")?;
+/// The environment's own client: whoever started the node.
+const OWNER: &str = "owner";
+
+fn clients(list: Option<&Path>) -> Result<Vec<straw_node::ClientSpec>> {
+    let mut clients = list.map_or_else(|| Ok(Vec::new()), straw_node::read_clients)?;
+    if let Some(token) = std::env::var("STRAW_TOKEN").ok().filter(|t| !t.is_empty()) {
+        clients.push(straw_node::ClientSpec::new(OWNER, &token).trusted());
+    }
+    anyhow::ensure!(!clients.is_empty(), "nobody could use the node: give --clients or set STRAW_TOKEN");
+    Ok(clients)
+}
+
+fn seconds(number: f64, name: &str) -> Result<Duration> {
+    Duration::try_from_secs_f64(number).map_err(|_| anyhow::anyhow!("{name} cannot be {number}"))
+}
+
+fn serve(asked: Serve) -> Result<()> {
+    anyhow::ensure!(asked.capacity >= 0.0 && asked.capacity.is_finite(), "--capacity cannot be {}", asked.capacity);
+    let mut config = straw_node::NodeConfig::new(clients(asked.clients.as_deref())?, env!("CARGO_PKG_VERSION"));
+    config.bind = asked.port.map_or(asked.bind, |port| (std::net::Ipv4Addr::LOCALHOST, port).into());
+    config.tls = asked.tls_cert.zip(asked.tls_key).map(|(certificate, key)| straw_node::Tls { certificate, key });
+    config.behind_proxy = asked.behind_proxy;
+    config.media_roots = asked.media_roots;
+    config.capacity = (asked.capacity > 0.0).then_some(asked.capacity);
+    config.drain_time = seconds(asked.drain_seconds, "--drain-seconds")?;
     straw_av::quiet_logs();
-    let mut routes = straw_host::Routes::from_survey(survey);
-    if let Some(encoder) = h264_encoder {
+    let survey = asked.survey.or_else(|| std::env::var_os("STRAW_SURVEY").map(PathBuf::from));
+    let mut routes = straw_host::Routes::from_survey(survey.as_deref());
+    if let Some(encoder) = &asked.h264_encoder {
         anyhow::ensure!(
             encoder == straw_av::SOFTWARE || straw_av::codec::has_encoder(encoder),
             "this FFmpeg has no encoder {encoder}"
@@ -79,30 +146,47 @@ fn serve(
         routes = routes.with_h264(encoder);
     }
     tracing::info!(h264 = %routes.encoder(straw_media::Codec::H264), decoder = routes.decoder(), "routes");
-    let mut config = straw_node::NodeConfig::new(password, env!("CARGO_PKG_VERSION"));
-    config.bind = bind;
-    config.allow_remote = allow_remote;
     let runtime = tokio::runtime::Runtime::new().context("start the runtime")?;
     runtime.block_on(async move {
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let stop = cancel.clone();
-        tokio::spawn(async move {
-            let interrupt = tokio::signal::ctrl_c();
-            let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-            tokio::select! {
-                _ = interrupt => {}
-                () = async { match terminate.as_mut() { Some(t) => { t.recv().await; } None => std::future::pending().await } } => {}
-            }
-            tracing::info!("stopping");
-            stop.cancel();
-        });
-        if until_stdin_closes {
-            let stop = cancel.clone();
-            when_stdin_closes(move || stop.cancel());
+        let stop = straw_node::Stop::new();
+        tokio::spawn(stop_on_signals(stop.clone()));
+        if asked.until_stdin_closes {
+            let now = stop.now.clone();
+            when_stdin_closes(move || now.cancel());
         }
         let engine = std::sync::Arc::new(straw_host::Host::new(routes));
-        straw_node::Node::new(config).serve(engine, cancel).await.context("serve")
+        straw_node::Node::new(config).serve(engine, stop).await.context("serve")
     })
+}
+
+/// The first signal drains the node, the second stops it.
+async fn stop_on_signals(stop: straw_node::Stop) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (Ok(mut interrupt), Ok(mut terminate)) = (signal(SignalKind::interrupt()), signal(SignalKind::terminate()))
+    else {
+        tracing::error!("signals cannot be heard");
+        return;
+    };
+    for step in [&stop.drain, &stop.now] {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        tracing::info!("asked to stop");
+        step.cancel();
+    }
+}
+
+fn add_client(asked: AddClient) -> Result<()> {
+    let token = straw_node::new_token();
+    let mut client = straw_node::ClientSpec::new(asked.name, &token);
+    client.sessions = asked.sessions;
+    client.streams = asked.streams;
+    client.local_files = asked.local_files;
+    client.operator = asked.operator;
+    straw_node::add_client(&asked.clients, client)?;
+    println!("{token}");
+    Ok(())
 }
 
 /// Run `stop` once whoever holds the other end of standard input closes it, or dies.
@@ -390,9 +474,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let bar = match cli.command {
         Command::Diag(Diag::Survey { .. }) => progress_bar(),
-        Command::Diag(Diag::Probe { .. } | Diag::Bench { .. } | Diag::Load { .. }) | Command::Serve { .. } => {
-            ProgressBar::hidden()
-        }
+        Command::Diag(_) | Command::Serve(_) | Command::AddClient(_) => ProgressBar::hidden(),
     };
     let wanted = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt()
@@ -400,11 +482,8 @@ fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::new(format!("{wanted},{HEADER_LOGGERS}")))
         .init();
     match cli.command {
-        Command::Serve { bind, port, allow_remote, survey, h264_encoder, until_stdin_closes } => {
-            let bind = port.map_or(bind, |port| std::net::SocketAddr::from(([127, 0, 0, 1], port)));
-            let survey = survey.or_else(|| std::env::var_os("STRAW_SURVEY").map(PathBuf::from));
-            serve(bind, allow_remote, survey.as_deref(), h264_encoder.as_deref(), until_stdin_closes)
-        }
+        Command::Serve(asked) => serve(asked),
+        Command::AddClient(asked) => add_client(asked),
         Command::Diag(Diag::Survey { out, bitrates, timeout, until_stdin_closes }) => {
             run_survey(&bar, out.as_deref(), bitrates.as_deref(), Duration::from_secs(timeout), until_stdin_closes)
         }

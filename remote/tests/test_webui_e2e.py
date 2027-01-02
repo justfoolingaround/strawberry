@@ -96,3 +96,28 @@ async def test_a_file_plays_pauses_seeks_and_skips_from_the_web_ui(fake, shelf):
     pictures = decode_video("H264", session.video_frames())
     assert len(pictures) >= 0.95 * len(session.video_frames()), "viewer lost frames"
     assert decode_opus(session.audio_frames()), "no sound could be decoded"
+
+
+async def test_a_player_that_dies_mid_song_is_back_without_anyone_doing_a_thing(
+    fake, shelf
+):
+    async with remote(fake, shelf) as (http, controller):
+        await post(http, "/api/queue", file="long.mp4")
+        await until(lambda: controller.state().position > 2.0, "a while of playing")
+        before = len(fake.voice_sessions)
+        player = controller._cord.process
+        assert player is not None and player._process is not None
+        player._process.kill()
+
+        def watched_again() -> bool:
+            later = [s for s in fake.voice_sessions[before:] if s.kind == "stream"]
+            return bool(later) and len(later[-1].video_frames()) >= 20
+
+        await until(watched_again, "the picture to come back", 30.0)
+        await until(lambda: controller.state().status == "playing", "playing")
+        state = controller.state()
+        assert state.current is not None and state.current.title == "long"
+        assert 2.0 < state.position < 15.0
+        assert not state.queue
+        kinds = [kind for kind, _ in fake.stream_events]
+        assert kinds.count("create") == 1, "the stream was opened anew"

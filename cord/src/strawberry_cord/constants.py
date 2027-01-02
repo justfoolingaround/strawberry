@@ -1,13 +1,13 @@
 """Magic values of Cord: the protocol's names, and how patient to be."""
 
+from pathlib import Path
 from typing import Final, Literal
 
-PROTOCOL_VERSION: Final = "1"
-CLIENT_NAME: Final = "strawberry-cord/0.1.0"
+PROTOCOL_VERSION: Final = "2"
 
 HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 2339
-API_PREFIX: Final = "/v1"
+API_PREFIX: Final = "/v2"
 
 BINARY_NAME: Final = "straw-player"
 BINARY_ENV: Final = "STRAW_PLAYER"
@@ -15,15 +15,23 @@ TOKEN_ENV: Final = "STRAW_DISCORD_TOKEN"
 TOKEN_ENVS: Final = (TOKEN_ENV, "STRAWBERRY_TOKEN")
 """Where a user's token may be (the web UI has its own): kept from the player."""
 SURVEY_ENV: Final = "STRAW_SURVEY"
-PASSWORD_ENV: Final = "STRAW_PASSWORD"
-PASSWORD_BYTES: Final = 32
+PLAYER_TOKEN_ENV: Final = "STRAW_TOKEN"
+"""The player's token for whoever starts it (not Discord's)."""
+PLAYER_TOKEN_BYTES: Final = 32
+EVERY_FOLDER: Final = Path("/")
 
 AUTHORIZATION: Final = "Authorization"
-USER_ID: Final = "User-Id"
-CLIENT_NAME_HEADER: Final = "Client-Name"
-SESSION_ID: Final = "Session-Id"
+REPLACED_CLOSE_CODE: Final = 4000
+"""Another connection with our token took ours over."""
 
-RESUME_TIMEOUT_SECONDS: Final = 60
+SESSION_ID_BYTES: Final = 16
+HOLD_SECONDS: Final = 60
+"""How long the player plays on without us."""
+UNREACHABLE_SECONDS: Final = 120.0
+"""After so long without the player, what it played is given up."""
+RECOVERY_BACKOFF: Final = (1.0, 2.0, 5.0, 10.0)
+"""Waits between attempts to play on after the player lost a session."""
+PLAY_RETRY_SECONDS: Final = 1.0
 REQUEST_TIMEOUT_SECONDS: Final = 15.0
 MEDIA_TIMEOUT_SECONDS: Final = 60.0
 """For reading media (the player gives up at 20 s, and may have others to do first)."""

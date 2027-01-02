@@ -1,4 +1,4 @@
-//! Identifiers: Discord snowflakes and session ids travel as strings.
+//! Identifiers travel as strings.
 
 use std::fmt;
 
@@ -47,10 +47,7 @@ macro_rules! string_id {
 }
 
 string_id!(
-    /// A Discord guild id (snowflake, as a string): one player per guild per session.
-    GuildId
-);
-string_id!(
-    /// A session id the node assigns in `ready`; the client names it to resume.
+    /// A session's id: the client makes it up (16 to 64 letters, digits, `-` and `_`), and no
+    /// other client ever sees it.
     SessionId
 );

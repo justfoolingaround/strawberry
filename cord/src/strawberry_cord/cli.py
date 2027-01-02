@@ -33,12 +33,7 @@ from strawberry_cord.logs import (
     level_for_verbosity,
     loggable,
 )
-from strawberry_cord.models import (
-    GuildMessage,
-    PlanPatch,
-    TrackEndEvent,
-    TrackStartEvent,
-)
+from strawberry_cord.models import PlanPatch
 from strawberry_cord.playback import Playback
 from strawberry_cord.process import PlayerProcess, PlayerUnavailable
 from strawberry_cord.tracks import Media, is_url, locate, media
@@ -87,16 +82,6 @@ def check_sources(
     return sources
 
 
-def _log_event(message: GuildMessage) -> None:
-    match message:
-        case TrackStartEvent(track=track):
-            logger.info("playing {}", track.title or track.id)
-        case TrackEndEvent(track=track, reason=reason):
-            logger.info("{} ended: {}", track.title or track.id, reason)
-        case _:
-            pass
-
-
 async def _until_done(playback: Playback, discord: Discord) -> str | None:
     """Wait for the item to end; why the whole run must stop, if it must."""
     finished = asyncio.Event()
@@ -131,6 +116,7 @@ async def _play_all(voice: VoiceSession, options: PlayOptions) -> int:
     failed = failed_in_a_row = 0
     async with opener as playback:
         while True:
+            logger.info("playing {}", item.title)
             stop = await _until_done(playback, voice.discord)
             if stop is not None:
                 logger.error("stopping: {}", stop)
@@ -138,6 +124,7 @@ async def _play_all(voice: VoiceSession, options: PlayOptions) -> int:
             failure = playback.controls.failure
             if failure is None:
                 failed_in_a_row = 0
+                logger.info("{} ended: finished", item.title)
             else:
                 logger.warning("could not play {}: {}", item.title, failure)
                 failed += 1
@@ -156,21 +143,19 @@ async def _play_all(voice: VoiceSession, options: PlayOptions) -> int:
 
 async def play_sources(options: PlayOptions) -> int:
     """Start the player, join the channel, play every source in order, and leave."""
-    user_id = user_id_of(options.token.get_secret_value())
+    _ = user_id_of(options.token.get_secret_value())  # refuses what is no token
     async with Cord(options.player) as link:
-        await link.connect(user_id)
+        await link.connect()
         async with Discord(options.token) as discord:
             voice = await link.join(discord, options.channel, options.guild)
-            unsubscribe = link.client.subscribe(voice.player_id, _log_event)
             try:
                 return await _play_all(voice, options)
             finally:
-                unsubscribe()
                 await voice.leave()
 
 
 async def show_info(player: Path | None) -> str:
-    """Start the player and return what `/v1/info` says, as JSON."""
+    """Start the player and return what it says of itself, as JSON."""
     process = PlayerProcess(player)
     try:
         info = await process.start()

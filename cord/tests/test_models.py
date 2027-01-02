@@ -6,11 +6,12 @@ from pydantic import ValidationError
 from strawberry_cord.models import (
     SERVER_MESSAGE,
     ConnectionLostEvent,
+    Draining,
     KeyframeRequestedEvent,
-    PlayerPatch,
-    PlayerUpdate,
     Ready,
     ResourceReleasedEvent,
+    SessionPatch,
+    SessionUpdate,
     StatsMessage,
     StreamServerInfo,
     SubtitlesFailedEvent,
@@ -30,24 +31,30 @@ TRACK = {"id": "t1", "title": "A", "live": False, "duration": 12.5}
 @pytest.mark.parametrize(
     ("raw", "kind"),
     [
-        ({"op": "ready", "resumed": False, "sessionId": "s", "version": "1"}, Ready),
-        ({"op": "playerUpdate", "guildId": "1", "state": state()}, PlayerUpdate),
+        ({"op": "ready", "resumed": False, "version": "2", "sessions": []}, Ready),
+        ({"op": "draining", "leftMs": 30000}, Draining),
+        ({"op": "sessionUpdate", "sessionId": "1", "state": state()}, SessionUpdate),
         (
             {
                 "op": "stats",
-                "players": 1,
-                "streams": [{"guildId": "1", "framesSent": 3}],
+                "sessions": 1,
+                "streams": [{"sessionId": "1", "framesSent": 3}],
             },
             StatsMessage,
         ),
         (
-            {"op": "event", "guildId": "1", "type": "TrackStartEvent", "track": TRACK},
+            {
+                "op": "event",
+                "sessionId": "1",
+                "type": "TrackStartEvent",
+                "track": TRACK,
+            },
             TrackStartEvent,
         ),
         (
             {
                 "op": "event",
-                "guildId": "1",
+                "sessionId": "1",
                 "type": "TrackEndEvent",
                 "track": TRACK,
                 "reason": "finished",
@@ -57,7 +64,7 @@ TRACK = {"id": "t1", "title": "A", "live": False, "duration": 12.5}
         (
             {
                 "op": "event",
-                "guildId": "1",
+                "sessionId": "1",
                 "type": "TrackExceptionEvent",
                 "track": TRACK,
                 "exception": {"message": "m", "severity": "fault", "cause": "c"},
@@ -67,7 +74,7 @@ TRACK = {"id": "t1", "title": "A", "live": False, "duration": 12.5}
         (
             {
                 "op": "event",
-                "guildId": "1",
+                "sessionId": "1",
                 "type": "TrackStuckEvent",
                 "track": TRACK,
                 "thresholdMs": 5000,
@@ -77,7 +84,7 @@ TRACK = {"id": "t1", "title": "A", "live": False, "duration": 12.5}
         (
             {
                 "op": "event",
-                "guildId": "1",
+                "sessionId": "1",
                 "type": "SubtitlesFailedEvent",
                 "track": TRACK,
                 "reason": "r",
@@ -87,7 +94,7 @@ TRACK = {"id": "t1", "title": "A", "live": False, "duration": 12.5}
         (
             {
                 "op": "event",
-                "guildId": "1",
+                "sessionId": "1",
                 "type": "WebSocketClosedEvent",
                 "code": 4006,
                 "reason": "r",
@@ -99,7 +106,7 @@ TRACK = {"id": "t1", "title": "A", "live": False, "duration": 12.5}
         (
             {
                 "op": "event",
-                "guildId": "1",
+                "sessionId": "1",
                 "type": "ConnectionLostEvent",
                 "connection": "voice",
             },
@@ -108,14 +115,14 @@ TRACK = {"id": "t1", "title": "A", "live": False, "duration": 12.5}
         (
             {
                 "op": "event",
-                "guildId": "1",
+                "sessionId": "1",
                 "type": "ResourceReleasedEvent",
                 "resourceId": "slate-1",
             },
             ResourceReleasedEvent,
         ),
         (
-            {"op": "event", "guildId": "1", "type": "KeyframeRequestedEvent"},
+            {"op": "event", "sessionId": "1", "type": "KeyframeRequestedEvent"},
             KeyframeRequestedEvent,
         ),
     ],
@@ -127,13 +134,13 @@ def test_every_server_message_parses_to_its_model(raw, kind):
 def test_state_fields_arrive_in_snake_case():
     update = SERVER_MESSAGE.validate_python(
         {
-            "op": "playerUpdate",
-            "guildId": "9",
+            "op": "sessionUpdate",
+            "sessionId": "9",
             "state": state(bufferedUntil=4.5, bufferBytes=[100, 2.5], codec="VP9"),
         }
     )
-    assert isinstance(update, PlayerUpdate)
-    assert update.guild_id == "9"
+    assert isinstance(update, SessionUpdate)
+    assert update.session_id == "9"
     assert update.state.buffered_until == 4.5
     assert update.state.buffer_bytes == (100, 2.5)
     assert update.state.codec == "VP9"
@@ -143,13 +150,15 @@ def test_unknown_ops_and_event_types_are_refused():
     with pytest.raises(ValidationError):
         SERVER_MESSAGE.validate_python({"op": "nope"})
     with pytest.raises(ValidationError):
-        SERVER_MESSAGE.validate_python({"op": "event", "guildId": "1", "type": "Nope"})
+        SERVER_MESSAGE.validate_python(
+            {"op": "event", "sessionId": "1", "type": "Nope"}
+        )
 
 
 def test_a_patch_sends_only_what_was_given_and_null_means_stop():
-    assert PlayerPatch(position=3.0).wire() == {"position": 3.0}
-    assert PlayerPatch(track=None).wire() == {"track": None}
-    assert PlayerPatch(stall=None, paused=False).wire() == {
+    assert SessionPatch(position=3.0).wire() == {"position": 3.0}
+    assert SessionPatch(track=None).wire() == {"track": None}
+    assert SessionPatch(stall=None, paused=False).wire() == {
         "stall": None,
         "paused": False,
     }
@@ -183,7 +192,12 @@ def test_secrets_and_addresses_stay_out_of_repr():
         audio_url="https://media.test/b",
     )
     voice = VoiceServerInfo(
-        token="voice-secret", endpoint="e", session_id="sess-secret", channel_id="c"
+        user_id="u",
+        server_id="g",
+        token="voice-secret",
+        endpoint="e",
+        session_id="sess-secret",
+        channel_id="c",
     )
     stream = StreamServerInfo(
         stream_key="k", rtc_server_id="r", token="stream-secret", endpoint="e"
@@ -198,7 +212,7 @@ def test_a_patch_sends_servers_and_plan_whole_but_tracks_sparse():
         stream_key="k", rtc_server_id="5", token="t", endpoint="e"
     )
     track = TrackRequest(kind="media", id="t", url="u", live=True)
-    body = PlayerPatch(stream=stream, track=track).wire()
+    body = SessionPatch(stream=stream, track=track).wire()
     assert body["stream"] == {
         "streamKey": "k",
         "rtcServerId": "5",

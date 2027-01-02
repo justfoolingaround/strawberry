@@ -95,7 +95,7 @@ class StatsCollector:
         )
         if playback is None:
             return base
-        counted = playback.stats() or StreamStats(guild_id="")
+        counted = playback.stats() or StreamStats(session_id="")
         stream = (
             StreamOut(
                 width=plan.width,

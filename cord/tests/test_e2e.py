@@ -39,7 +39,7 @@ from strawberry_cord_testing.sync import (
     starts_a_picture,
 )
 
-from .support.client import link_go_live, link_voice_audio
+from .support.client import LinkJoined, link_go_live, link_voice_audio
 
 pytestmark = NEEDS_PLAYER
 
@@ -431,6 +431,45 @@ async def test_a_server_choosing_a_different_supported_mode_is_followed(
         assert session.mode == XCHACHA
         assert session.undecryptable == 0
         assert len(decode_video("H264", session.video_frames())) >= 6
+
+
+# -- the player dies ---------------------------------------------------------
+
+
+async def killed(joined: LinkJoined) -> None:
+    """Kill the player as an out-of-memory killer would: no clean-up, no goodbye."""
+    process = joined.link.process
+    assert process is not None and process._process is not None
+    process._process.kill()
+
+
+@pytest.mark.parametrize("dead", [False, True], ids=["same-details", "details-dead"])
+async def test_a_player_killed_mid_song_plays_on_by_itself(fake, tmp_path, dead):
+    clip = make_clip(tmp_path / "long.mp4", seconds=30)
+    async with link_go_live(fake, clip, repeat=False) as (joined, playback, first):
+        await fake.wait_for(lambda: len(first.video_frames()) >= 60, what="video")
+        stopped_at = playback.position
+        session = playback.session_id
+        if dead:  # as Discord may have it: whoever comes back must join anew
+            fake.dead_tokens = {"fake-voice-token", "fake-stream-token"}
+            fake.voice_token, fake.stream_token = "voice-2", "stream-2"
+        before = len(fake.voice_sessions)
+        await killed(joined)
+
+        def back() -> bool:
+            later = [s for s in fake.voice_sessions[before:] if s.kind == "stream"]
+            return bool(later) and len(later[-1].video_frames()) >= 30
+
+        await fake.wait_for(back, 30, "the picture to come back")
+        await fake.wait_for(lambda: playback.started, what="the player to say so")
+        assert playback.session_id != session and not playback.lost.is_set()
+        assert stopped_at - 1.0 <= playback.position < stopped_at + 10.0
+        again = fake.voice_sessions[-1]
+        pictures = decode_video("H264", again.video_frames())
+        assert len(pictures) >= 0.8 * len(again.video_frames())
+        assert again.undecryptable == 0
+        assert [k for k, _ in fake.stream_events].count("create") == (2 if dead else 1)
+    await fake.wait_for(lambda: not fake.streams, what="the stream to be deleted")
 
 
 # -- test_e2e_sync -----------------------------------------------------------

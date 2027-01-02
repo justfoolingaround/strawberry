@@ -1,9 +1,9 @@
-//! A player's observable state.
+//! A session's observable state.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::GuildId;
+use crate::ids::SessionId;
 use crate::rest::Plan;
 use crate::track::TrackInfo;
 
@@ -22,7 +22,7 @@ pub enum VideoCodec {
     AV1,
 }
 
-/// Which of a player's two Discord connections an event is about.
+/// Which of a session's two Discord connections an event is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Connection {
@@ -32,11 +32,11 @@ pub enum Connection {
     Stream,
 }
 
-/// A player's state: sent in `playerUpdate` and inside [`Player`].
+/// A session's state: sent in `sessionUpdate` and inside [`Session`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools, reason = "the protocol's flags, one field each on the wire")]
-pub struct PlayerState {
+pub struct SessionState {
     /// When this state was taken, Unix epoch milliseconds.
     pub time: u64,
     /// Playback position in seconds.
@@ -76,8 +76,8 @@ pub struct PlayerState {
     pub route: Option<String>,
 }
 
-impl PlayerState {
-    /// The state of a fresh player with nothing playing and no connection, taken at `time`.
+impl SessionState {
+    /// The state of a fresh session with nothing playing and no connection, taken at `time`.
     #[must_use]
     pub fn idle(time: u64) -> Self {
         Self {
@@ -101,40 +101,40 @@ impl PlayerState {
     }
 }
 
-/// The voice connection's summary in [`Player`].
+/// The voice connection's summary in [`Session`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct PlayerVoice {
+pub struct VoiceStatus {
     /// Whether the voice connection is up.
     pub connected: bool,
     /// Voice gateway ping in milliseconds, -1 if unknown.
     pub ping: i64,
 }
 
-/// The stream connection's summary in [`Player`].
+/// The stream connection's summary in [`Session`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct PlayerStream {
+pub struct StreamStatus {
     /// Whether the stream connection is up.
     pub connected: bool,
 }
 
-/// A player, as the REST API returns it.
+/// A session, as the REST API returns it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct Player {
-    /// The guild this player serves.
-    pub guild_id: GuildId,
+pub struct Session {
+    /// Its id.
+    pub id: SessionId,
     /// The current track, if any.
     #[schemars(required)]
     pub track: Option<TrackInfo>,
-    /// The player's state.
-    pub state: PlayerState,
+    /// Its state.
+    pub state: SessionState,
     /// The voice connection.
-    pub voice: PlayerVoice,
+    pub voice: VoiceStatus,
     /// The stream connection, `None` if no stream was requested.
     #[schemars(required)]
-    pub stream: Option<PlayerStream>,
+    pub stream: Option<StreamStatus>,
     /// The current encode plan, if one was given.
     #[schemars(required)]
     pub plan: Option<Plan>,

@@ -1,4 +1,4 @@
-//! The REST routes of protocol v1.
+//! The REST routes of protocol v2.
 
 use std::sync::Arc;
 
@@ -6,121 +6,96 @@ use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
-use axum::{Json, Router, middleware};
-use secrecy::SecretString;
+use axum::routing::{get, post, put};
+use axum::{Extension, Json, Router, middleware};
 use straw_protocol::{
-    GuildId, Info, MediaInfo, Player, PlayerUpdate, PlayerUpdateMessage, PlayerUpdateQuery, ProbeRequest,
-    RefreshResponse, ServerMessage, SessionId, SessionInfo, SessionUpdate, SkipRequest, SkipResponse, Stats,
-    StillRequest, Subtitles, TrackRequest, VERSION,
+    MediaInfo, NodeInfo, ProbeRequest, RefreshResponse, Session, SessionId, SessionUpdate, SkipRequest, SkipResponse,
+    Stats, StillRequest, Subtitles, TrackRequest, VERSION,
 };
 
 use crate::AppState;
-use crate::auth::require_password;
-use crate::error::{ApiError, JsonBody, QueryArgs, finish_errors};
-use crate::session::{PlayerSlot, Session};
+use crate::access::Access;
+use crate::admission::Demand;
+use crate::auth::{Clients, require_client};
+use crate::client::{Client, Slot, Turn};
+use crate::error::{ApiError, JsonBody, finish_errors, tag};
 use crate::socket;
 
-/// The longest resume timeout a client may ask for, in seconds.
-const MAX_RESUME_TIMEOUT: f64 = 86_400.0;
-/// The largest player update: a 16 MiB subtitle file in base64, and the rest.
+/// The largest session update: a 16 MiB subtitle file in base64, and the rest.
 const MAX_UPDATE: usize = 24 << 20;
+/// How long a session's id may be; long enough at least that two clients' never meet.
+const ID_LENGTH: std::ops::RangeInclusive<usize> = 16..=64;
 
 type App = State<Arc<AppState>>;
-type PlayerPath = Path<(SessionId, GuildId)>;
+type Asking = Extension<Arc<Client>>;
 
-pub(crate) fn router(app: Arc<AppState>, password: Arc<SecretString>) -> Router {
-    let player = "/v1/sessions/{session}/players/{guild}";
+pub(crate) fn router(app: Arc<AppState>, clients: Clients) -> Router {
+    let session = "/v2/sessions/{session}";
     Router::new()
-        .route("/v1/websocket", get(socket::upgrade))
-        .route("/v1/info", get(info))
-        .route("/v1/probe", post(probe))
-        .route("/v1/still", post(still))
-        .route("/v1/stats", get(stats))
-        .route("/v1/sessions/{session}", patch(update_session))
-        .route("/v1/sessions/{session}/players", get(list_players))
-        .route(
-            player,
-            get(get_player).patch(update_player).delete(delete_player).layer(DefaultBodyLimit::max(MAX_UPDATE)),
-        )
-        .route(&format!("{player}/skip"), post(skip))
-        .route(&format!("{player}/refresh"), post(refresh))
-        .route(&format!("{player}/preview"), get(preview))
-        .fallback(async || ApiError::not_found("No such route"))
+        .route("/v2/events", get(socket::upgrade))
+        .route("/v2/node", get(node))
+        .route("/v2/drain", post(drain))
+        .route("/v2/stats", get(stats))
+        .route("/v2/probe", post(probe))
+        .route("/v2/still", post(still))
+        .route("/v2/sessions", get(list))
+        .route(session, put(create).get(show).patch(update).delete(end).layer(DefaultBodyLimit::max(MAX_UPDATE)))
+        .route(&format!("{session}/skip"), post(skip))
+        .route(&format!("{session}/refresh"), post(refresh))
+        .route(&format!("{session}/preview"), get(preview))
+        .fallback(async || ApiError::not_found("there is no such address"))
+        .layer(middleware::from_fn_with_state(clients, require_client))
+        // For whoever watches over the node: nothing but whether it lives and takes sessions.
+        .route("/healthz", get(async || "ok"))
+        .route("/readyz", get(ready))
         .with_state(app)
-        .layer(middleware::from_fn_with_state(password, require_password))
         .layer(middleware::from_fn(finish_errors))
 }
 
-impl AppState {
-    fn session(&self, id: &SessionId) -> Result<Arc<Session>, ApiError> {
-        self.registry.get(id).ok_or_else(|| ApiError::not_found("Session not found"))
-    }
-
-    fn slot(&self, id: &SessionId, guild: &GuildId) -> Result<(Arc<Session>, Arc<PlayerSlot>), ApiError> {
-        let session = self.session(id)?;
-        let slot = session.player(guild).ok_or_else(|| ApiError::not_found("Player not found"))?;
-        Ok((session, slot))
-    }
+async fn ready(State(app): App) -> (StatusCode, &'static str) {
+    if app.draining() { (StatusCode::SERVICE_UNAVAILABLE, "draining") } else { (StatusCode::OK, "ready") }
 }
 
-/// Sends the player's state now, after a command changed it.
-fn announce(session: &Session, player: &Player) {
-    session.send(ServerMessage::PlayerUpdate(PlayerUpdateMessage {
-        guild_id: player.guild_id.clone(),
-        state: player.state.clone(),
-    }));
-}
-
-async fn info(State(app): App) -> Json<Info> {
+async fn node(State(app): App, Extension(client): Asking) -> Json<NodeInfo> {
     let engine = app.engine.info();
-    Json(Info {
+    Json(NodeInfo {
         version: VERSION.to_owned(),
+        id: app.id.clone(),
         build: app.config.build.clone(),
         ffmpeg: engine.ffmpeg,
         codecs: engine.codecs,
         device: engine.device,
+        sessions: app.clients.all().map(|c| c.count()).sum::<usize>() as u32,
+        load: app.ledger.load(),
+        capacity: app.config.capacity,
+        draining: app.draining(),
+        uptime_ms: app.started.elapsed().as_millis() as u64,
+        client: client.spec.info(),
     })
 }
 
-async fn stats(State(app): App) -> Json<Stats> {
-    Json(app.stats())
-}
-
-async fn update_session(
-    State(app): App,
-    Path(id): Path<SessionId>,
-    JsonBody(update): JsonBody<SessionUpdate>,
-) -> Result<Json<SessionInfo>, ApiError> {
-    let session = app.session(&id)?;
-    let mut info = session.resume_settings();
-    if let Some(timeout) = update.timeout {
-        if !(0.0..=MAX_RESUME_TIMEOUT).contains(&timeout) {
-            return Err(ApiError::bad_request(format!("timeout must be within 0..={MAX_RESUME_TIMEOUT} seconds")));
-        }
-        info.timeout = timeout;
+async fn drain(State(app): App, Extension(client): Asking) -> Result<StatusCode, ApiError> {
+    if !client.spec.operator {
+        return Err(ApiError::forbidden("this client may not drain the node"));
     }
-    if let Some(resuming) = update.resuming {
-        info.resuming = resuming;
-    }
-    session.set_resume(info);
-    tracing::info!(session = %crate::session::tag(id.as_str()), resuming = info.resuming, timeout_s = info.timeout, "resume settings");
-    Ok(Json(info))
+    tracing::info!(client = %client.spec.name, "asked to drain");
+    app.stop.drain.cancel();
+    Ok(StatusCode::ACCEPTED)
 }
 
-async fn list_players(State(app): App, Path(id): Path<SessionId>) -> Result<Json<Vec<Player>>, ApiError> {
-    Ok(Json(app.session(&id)?.snapshots()))
+async fn stats(State(app): App, Extension(client): Asking) -> Json<Stats> {
+    Json(app.stats(&client))
 }
 
-async fn get_player(State(app): App, Path((id, guild)): PlayerPath) -> Result<Json<Player>, ApiError> {
-    let (_, slot) = app.slot(&id, &guild)?;
-    Ok(Json(slot.player.snapshot()))
+async fn list(Extension(client): Asking) -> Json<Vec<Session>> {
+    Json(client.snapshots())
+}
+
+async fn show(Extension(client): Asking, Path(id): Path<SessionId>) -> Result<Json<Session>, ApiError> {
+    Ok(Json(client.slot(&id)?.player.snapshot()))
 }
 
 fn check_track(field: &str, track: &TrackRequest) -> Result<(), ApiError> {
-    if track.url.is_empty() {
-        return Err(ApiError::bad_request(format!("{field}.url is empty")));
-    }
     if !track.start.is_finite() || track.start < 0.0 {
         return Err(ApiError::bad_request(format!("{field}.start must be a non-negative number")));
     }
@@ -130,7 +105,6 @@ fn check_track(field: &str, track: &TrackRequest) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Rejects values no engine can act on, before a player is made.
 fn check_subtitles(subtitles: &Subtitles) -> Result<(), ApiError> {
     let file = subtitles.data.is_some() && subtitles.format.is_some();
     if file == subtitles.stream.is_some() || subtitles.data.is_some() != subtitles.format.is_some() {
@@ -142,7 +116,8 @@ fn check_subtitles(subtitles: &Subtitles) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn check_update(update: &PlayerUpdate) -> Result<(), ApiError> {
+/// Rejects values no engine can act on, before a session is made.
+fn check_update(update: &SessionUpdate) -> Result<(), ApiError> {
     if let Some(Some(track)) = &update.track {
         check_track("track", track)?;
         if let Some(subtitles) = &track.subtitles {
@@ -167,103 +142,188 @@ fn check_update(update: &PlayerUpdate) -> Result<(), ApiError> {
     Ok(())
 }
 
-async fn update_player(
-    State(app): App,
-    Path((id, guild)): PlayerPath,
-    QueryArgs(query): QueryArgs<PlayerUpdateQuery>,
-    JsonBody(mut update): JsonBody<PlayerUpdate>,
-) -> Result<Json<Player>, ApiError> {
-    check_update(&update)?;
-    let session = app.session(&id)?;
-    let slot = session.player_or_create(&guild, app.engine.as_ref());
-    let _turn = slot.command().await?;
-    if query.no_replace && matches!(update.track, Some(Some(_))) {
-        let current = slot.player.snapshot();
-        if current.track.is_some() && !current.state.finished {
-            tracing::debug!(session = %crate::session::tag(id.as_str()), %guild, "noReplace: keeping the current track");
-            update.track = None;
-        }
-    }
-    // Only what was changed, never the Discord session, endpoints, tokens or addresses.
-    tracing::info!(
-        session = %crate::session::tag(id.as_str()),
-        %guild,
-        voice = update.voice.is_some(),
-        stream = update.stream.as_ref().map(|s| s.codec).map(|c| format!("{c:?}")),
-        plan = ?update.plan,
-        track = ?update.track.as_ref().map(|t| t.as_ref().map(|t| t.id.as_str())),
-        source = ?update.track.as_ref().and_then(Option::as_ref).map(|t| straw_protocol::redact_url(&t.url)),
-        position = ?update.position,
-        paused = ?update.paused,
-        stall = ?update.stall.as_ref().map(Option::is_some),
-        preview = ?update.preview,
-        subtitles = ?update.subtitles,
-        "player update"
-    );
-    slot.player.update(update).await?;
-    let player = slot.player.snapshot();
-    announce(&session, &player);
-    Ok(Json(player))
+/// Runs `work` to its end even if the client hangs up: half a command would leave the session
+/// in a state nobody asked for.
+async fn whole<T: Send + 'static>(
+    work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(work).await.map_err(|_| ApiError::internal("the command failed"))?
 }
 
-async fn delete_player(State(app): App, Path((id, guild)): PlayerPath) -> Result<StatusCode, ApiError> {
-    let session = app.session(&id)?;
-    // Idempotent: deleting a player that is already gone succeeds.
-    if let Some(slot) = session.remove_player(&guild) {
-        slot.destroy().await;
-        tracing::info!(session = %crate::session::tag(id.as_str()), %guild, "player destroyed");
+impl AppState {
+    fn access<'a>(&'a self, client: &'a Client, schemes: &'a [&'a str]) -> Access<'a> {
+        Access { client: &client.spec, roots: &self.config.media_roots, schemes }
     }
-    Ok(StatusCode::NO_CONTENT)
+
+    /// Carries `update` out in `turn`, if its stream fits on the machine.
+    async fn apply(
+        &self,
+        client: &Client,
+        id: &SessionId,
+        slot: &Slot,
+        turn: &mut Turn,
+        mut update: SessionUpdate,
+    ) -> Result<Session, ApiError> {
+        self.access(client, self.engine.schemes()).update(&mut update).await?;
+        // Only what was changed, never the Discord session, endpoints, tokens or addresses.
+        tracing::info!(
+            client = %client.spec.name,
+            session = %tag(id.as_str()),
+            voice = update.voice.is_some(),
+            stream = update.stream.as_ref().map(|s| s.codec).map(|c| format!("{c:?}")),
+            plan = ?update.plan,
+            track = ?update.track.as_ref().map(|t| t.as_ref().map(|t| t.id.as_str())),
+            source = ?update.track.as_ref().and_then(Option::as_ref).map(|t| straw_protocol::redact_url(&t.url)),
+            position = ?update.position,
+            paused = ?update.paused,
+            stall = ?update.stall.as_ref().map(Option::is_some),
+            preview = ?update.preview,
+            subtitles = ?update.subtitles,
+            "session update"
+        );
+        let demand = turn.demand.after(&update);
+        if demand != turn.demand
+            && let Some(cost) = self.cost(demand)
+        {
+            self.ledger.reserve(&client.spec, id, cost, self.config.capacity)?;
+        }
+        if let Err(refused) = slot.player.update(update).await {
+            self.ledger.set(&client.spec, id, self.cost(turn.demand));
+            return Err(refused);
+        }
+        turn.demand = demand;
+        let session = slot.player.snapshot();
+        client.announce(&session);
+        Ok(session)
+    }
+
+    /// What `demand` needs of the machine; nothing known is nothing counted. None: no stream.
+    fn cost(&self, demand: Demand) -> Option<f64> {
+        demand.codec.map(|codec| self.engine.cost(codec, demand.plan).unwrap_or(0.0))
+    }
+
+    /// Ends a session that was taken from its client.
+    pub(crate) async fn end(&self, client: &Client, id: &SessionId, slot: &Slot) {
+        slot.end().await;
+        self.ledger.set(&client.spec, id, None);
+        tracing::info!(client = %client.spec.name, session = %tag(id.as_str()), "session ended");
+    }
+}
+
+async fn create(
+    State(app): App,
+    Extension(client): Asking,
+    Path(id): Path<SessionId>,
+    JsonBody(update): JsonBody<SessionUpdate>,
+) -> Result<(StatusCode, Json<Session>), ApiError> {
+    let known = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    if !ID_LENGTH.contains(&id.as_str().len()) || !id.as_str().bytes().all(known) {
+        return Err(ApiError::bad_request("a session's id is 16 to 64 letters, digits, - and _"));
+    }
+    check_update(&update)?;
+    if app.draining() {
+        return Err(ApiError::draining("this node is stopping and takes no new sessions"));
+    }
+    whole(async move {
+        let (slot, mut turn) = client.create(&id, app.engine.as_ref())?;
+        tracing::info!(client = %client.spec.name, session = %tag(id.as_str()), "session created");
+        match app.apply(&client, &id, &slot, &mut turn, update).await {
+            Ok(session) => Ok((StatusCode::CREATED, Json(session))),
+            Err(refused) => {
+                drop(turn);
+                client.remove(&id);
+                app.end(&client, &id, &slot).await;
+                Err(refused)
+            }
+        }
+    })
+    .await
+}
+
+async fn update(
+    State(app): App,
+    Extension(client): Asking,
+    Path(id): Path<SessionId>,
+    JsonBody(update): JsonBody<SessionUpdate>,
+) -> Result<Json<Session>, ApiError> {
+    check_update(&update)?;
+    whole(async move {
+        let slot = client.slot(&id)?;
+        let mut turn = slot.command().await?;
+        app.apply(&client, &id, &slot, &mut turn, update).await.map(Json)
+    })
+    .await
+}
+
+async fn end(State(app): App, Extension(client): Asking, Path(id): Path<SessionId>) -> Result<StatusCode, ApiError> {
+    whole(async move {
+        // Ending a session that is already gone succeeds.
+        if let Some(slot) = client.remove(&id) {
+            app.end(&client, &id, &slot).await;
+        }
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 async fn skip(
-    State(app): App,
-    Path((id, guild)): PlayerPath,
+    Extension(client): Asking,
+    Path(id): Path<SessionId>,
     JsonBody(request): JsonBody<SkipRequest>,
 ) -> Result<Json<SkipResponse>, ApiError> {
     if !request.seconds.is_finite() {
         return Err(ApiError::bad_request("seconds must be a number"));
     }
-    let (session, slot) = app.slot(&id, &guild)?;
-    let _turn = slot.command().await?;
-    let position = slot.player.skip(request.seconds).await?;
-    announce(&session, &slot.player.snapshot());
-    Ok(Json(SkipResponse { position }))
+    whole(async move {
+        let slot = client.slot(&id)?;
+        let _turn = slot.command().await?;
+        let position = slot.player.skip(request.seconds).await?;
+        client.announce(&slot.player.snapshot());
+        Ok(Json(SkipResponse { position }))
+    })
+    .await
 }
 
-async fn refresh(State(app): App, Path((id, guild)): PlayerPath) -> Result<Json<RefreshResponse>, ApiError> {
-    let (session, slot) = app.slot(&id, &guild)?;
-    let _turn = slot.command().await?;
-    let position = slot.player.refresh().await?;
-    announce(&session, &slot.player.snapshot());
-    Ok(Json(RefreshResponse { position }))
+async fn refresh(Extension(client): Asking, Path(id): Path<SessionId>) -> Result<Json<RefreshResponse>, ApiError> {
+    whole(async move {
+        let slot = client.slot(&id)?;
+        let _turn = slot.command().await?;
+        let position = slot.player.refresh().await?;
+        client.announce(&slot.player.snapshot());
+        Ok(Json(RefreshResponse { position }))
+    })
+    .await
 }
 
-async fn preview(State(app): App, Path((id, guild)): PlayerPath) -> Result<Response, ApiError> {
-    let (_, slot) = app.slot(&id, &guild)?;
-    let jpeg = slot.player.preview().ok_or_else(|| ApiError::not_found("No preview yet"))?;
-    Ok(([(CONTENT_TYPE, "image/jpeg")], jpeg).into_response())
+fn jpeg(bytes: bytes::Bytes) -> Response {
+    ([(CONTENT_TYPE, "image/jpeg")], bytes).into_response()
 }
 
-fn check_url(url: &str) -> Result<(), ApiError> {
-    if url.trim().is_empty() {
-        return Err(ApiError::bad_request("url is required"));
-    }
-    Ok(())
+async fn preview(Extension(client): Asking, Path(id): Path<SessionId>) -> Result<Response, ApiError> {
+    let picture = client.slot(&id)?.player.preview();
+    picture.map(jpeg).ok_or_else(|| ApiError::not_found("there is no preview yet"))
 }
 
-async fn probe(State(app): App, JsonBody(request): JsonBody<ProbeRequest>) -> Result<Json<MediaInfo>, ApiError> {
-    check_url(&request.url)?;
+async fn probe(
+    State(app): App,
+    Extension(client): Asking,
+    JsonBody(mut request): JsonBody<ProbeRequest>,
+) -> Result<Json<MediaInfo>, ApiError> {
+    request.url = app.access(&client, app.engine.schemes()).source(&request.url).await?;
     app.engine.probe(request).await.map(Json)
 }
 
-async fn still(State(app): App, JsonBody(request): JsonBody<StillRequest>) -> Result<Response, ApiError> {
-    check_url(&request.url)?;
+async fn still(
+    State(app): App,
+    Extension(client): Asking,
+    JsonBody(mut request): JsonBody<StillRequest>,
+) -> Result<Response, ApiError> {
     if !request.at.is_finite() || request.at < 0.0 {
         return Err(ApiError::bad_request("at must be finite and non-negative"));
     }
     if !(16..=1920).contains(&request.max_width) {
         return Err(ApiError::bad_request("maxWidth must be within 16..=1920"));
     }
-    Ok(([(CONTENT_TYPE, "image/jpeg")], app.engine.still(request).await?).into_response())
+    request.url = app.access(&client, app.engine.schemes()).source(&request.url).await?;
+    app.engine.still(request).await.map(jpeg)
 }

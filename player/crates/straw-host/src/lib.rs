@@ -1,4 +1,4 @@
-//! The node's real engine: for each guild, a voice connection, a Go Live
+//! The node's real engine: for each session, a voice connection, a Go Live
 //! connection when streaming, and a straw-engine player whose released media
 //! is forwarded to them with continuous RTP timestamps.
 
@@ -8,35 +8,26 @@ mod media;
 pub mod player;
 pub mod routes;
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use straw_node::{ApiError, Engine, EngineInfo, EnginePlayer, EngineStats, EventSink};
-use straw_protocol::{Codecs, Cpu, Device, GuildId, MediaInfo, Memory, ProbeRequest, StillRequest, StreamStats};
+use straw_protocol::{Codecs, Cpu, Device, MediaInfo, Memory, Plan, ProbeRequest, SessionId, StillRequest, VideoCodec};
 
 pub use player::HostPlayer;
 pub use routes::Routes;
 
-/// What `stats` reads of each live player.
-struct Watched {
-    guild: GuildId,
-    counters: Weak<forward::Counters>,
-    state: tokio::sync::watch::Receiver<straw_engine::Snapshot>,
-    rate: Rate,
-}
-
 /// Pictures and bytes sent per second since the previous sample.
 #[derive(Default)]
-struct Rate {
+pub(crate) struct Rate {
     last: Option<(Instant, u64, u64)>,
 }
 
 impl Rate {
     /// Frames per second and bits per second since the last call (zero on the first).
-    fn sample(&mut self, now: Instant, frames: u64, bytes: u64) -> (f64, u64) {
+    pub(crate) fn sample(&mut self, now: Instant, frames: u64, bytes: u64) -> (f64, u64) {
         let rates = self.last.map_or((0.0, 0), |(at, last_frames, last_bytes)| {
             let seconds = now.duration_since(at).as_secs_f64();
             if seconds <= 0.0 {
@@ -54,7 +45,6 @@ impl Rate {
 pub struct Host {
     media: media::Media,
     routes: Routes,
-    players: Mutex<Vec<Watched>>,
     /// The process's CPU time (clock ticks) at the last `stats`, and when.
     cpu: Mutex<Option<(Instant, u64)>>,
 }
@@ -63,7 +53,7 @@ impl Host {
     /// An engine using `routes`.
     #[must_use]
     pub fn new(routes: Routes) -> Self {
-        Self { media: media::Media::new(), routes, players: Mutex::new(Vec::new()), cpu: Mutex::new(None) }
+        Self { media: media::Media::new(), routes, cpu: Mutex::new(None) }
     }
 
     /// This process's share of the whole machine since the last call, 0..=1.
@@ -79,6 +69,9 @@ impl Host {
         load
     }
 }
+
+/// What FFmpeg may be given to open besides files of the media folders.
+const SCHEMES: &[&str] = &["http", "https", "rtmp", "rtmps", "rtsp", "rtsps", "srt"];
 
 /// `sysconf(_SC_CLK_TCK)` on every Linux this runs on.
 const CLOCK_TICKS: f64 = 100.0;
@@ -101,18 +94,16 @@ impl Engine for Host {
     fn still(&self, request: StillRequest) -> BoxFuture<'_, Result<Bytes, ApiError>> {
         Box::pin(self.media.still(request))
     }
-    fn create(&self, guild: GuildId, user: &str, events: EventSink) -> Box<dyn EnginePlayer> {
-        let player = HostPlayer::new(guild.clone(), user, self.routes.clone(), events);
-        if let Ok(mut players) = self.players.lock() {
-            players.retain(|w| w.counters.strong_count() > 0);
-            players.push(Watched {
-                guild,
-                counters: Arc::downgrade(&player.counters),
-                state: player.state(),
-                rate: Rate::default(),
-            });
-        }
-        Box::new(player)
+    fn create(&self, id: SessionId, events: EventSink) -> Box<dyn EnginePlayer> {
+        Box::new(HostPlayer::new(id, self.routes.clone(), events))
+    }
+
+    fn schemes(&self) -> &[&str] {
+        SCHEMES
+    }
+
+    fn cost(&self, codec: VideoCodec, plan: Option<Plan>) -> Option<f64> {
+        self.routes.cost(player::media_codec(codec), plan.unwrap_or(player::DEFAULT_PLAN))
     }
 
     fn info(&self) -> EngineInfo {
@@ -127,43 +118,10 @@ impl Engine for Host {
     }
 
     fn stats(&self) -> EngineStats {
-        let now = Instant::now();
-        let streams = self.players.lock().map_or_else(
-            |_| Vec::new(),
-            |mut players| {
-                players
-                    .iter_mut()
-                    .filter_map(|watched| {
-                        let counters = watched.counters.upgrade()?;
-                        let load = |c: &AtomicU64| c.load(Ordering::Relaxed);
-                        let frames_sent = load(&counters.frames_sent);
-                        let (fps, bitrate) = watched.rate.sample(now, frames_sent, load(&counters.video_bytes));
-                        let route = counters.route.lock().ok().and_then(|r| r.clone());
-                        Some(StreamStats {
-                            guild_id: watched.guild.clone(),
-                            frames_sent,
-                            // Every picture lost between the engine and the wire, stale ones included.
-                            frames_dropped: load(&counters.frames_dropped),
-                            audio_sent: load(&counters.audio_sent),
-                            bitrate,
-                            fps,
-                            // Not measured yet (straw-voice answers NACKs without counting them).
-                            nacks: 0,
-                            rtx: 0,
-                            plis: load(&counters.plis),
-                            lag_ms: 0.0,
-                            slips: watched.state.borrow().slips,
-                            route,
-                        })
-                    })
-                    .collect()
-            },
-        );
         let cores = std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(1));
         EngineStats {
             cpu: Cpu { cores, process_load: self.process_load(cores), per_core: Vec::new() },
             memory: Memory { rss_bytes: rss() },
-            streams,
         }
     }
 }

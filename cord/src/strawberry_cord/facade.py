@@ -3,6 +3,7 @@ Cord keeps the gateway (join, stream create and delete); the player the rest."""
 
 import asyncio
 import contextlib
+import ssl
 from collections.abc import AsyncGenerator, Callable, Sequence
 from pathlib import Path
 from types import TracebackType
@@ -12,54 +13,19 @@ import aiohttp
 from pydantic import SecretStr
 
 from strawberry_cord.client import PlayerClient, PlayerError
-from strawberry_cord.constants import CAMERA_KEY, STILL_WIDTH
-from strawberry_cord.discord import Discord
+from strawberry_cord.constants import EVERY_FOLDER, STILL_WIDTH
+from strawberry_cord.discord import Discord, Joined
 from strawberry_cord.gateway import GatewayClosed
-from strawberry_cord.gateway_types import (
-    GatewayEvent,
-    StreamServer,
-    StreamServerUpdateData,
-    VoiceConnection,
-    VoiceServer,
-    payload_of,
-    voice_server_of,
-)
+from strawberry_cord.gateway_types import VoiceConnection
+from strawberry_cord.line import DiscordLine, Shown
 from strawberry_cord.logs import get_logger
-from strawberry_cord.models import (
-    CodecName,
-    MediaInfo,
-    PlanPatch,
-    PlayerPatch,
-    StreamServerInfo,
-    VoiceServerInfo,
-)
+from strawberry_cord.models import MediaInfo, NodeInfo, PlanPatch
 from strawberry_cord.playback import Playback
 from strawberry_cord.process import PlayerProcess, PlayerUnavailable, find_binary
 from strawberry_cord.survey import Bitrate, ProbeResult, Survey, survey
 from strawberry_cord.tracks import Media, Playable, codec_name, media
 
 logger = get_logger("cord.facade")
-
-type StreamTarget = tuple[StreamServer, CodecName, bool, bool]
-"""A Go Live stream and how it is sent: codec, video extension, RTX."""
-
-
-def player_id(voice: VoiceConnection) -> str:
-    """The player's id: the guild, or the channel of a private call."""
-    return voice.state.guild_id or voice.state.channel_id or voice.state.session_id
-
-
-def voice_info(
-    voice: VoiceConnection, server: VoiceServer | None = None
-) -> VoiceServerInfo:
-    """Where the voice connection goes, from what the gateway said."""
-    where = server or voice.server
-    return VoiceServerInfo(
-        token=where.token,
-        endpoint=where.endpoint,
-        session_id=voice.state.session_id,
-        channel_id=voice.state.channel_id or "",
-    )
 
 
 def _playable(source: Playable | str) -> Playable:
@@ -81,7 +47,7 @@ class VoiceSession:
         self.voice: VoiceConnection = voice
         self.region: str | None = region
         self.link: PlayerClient = link
-        self.player_id: str = player_id(voice)
+        self._playbacks: set[Playback] = set()
 
     @contextlib.asynccontextmanager
     async def open_audio(
@@ -93,18 +59,17 @@ class VoiceSession:
         paused: bool = False,
     ) -> AsyncGenerator[Playback]:
         """Send the source's audio to the channel while the block runs."""
+        line = self._line()
         playback = Playback(
             self.link,
-            self.player_id,
+            line,
             _playable(source),
             codec=codec_name(codec),
             video=False,
             repeat=repeat,
             audio=True,
         )
-        async with self._playing(
-            playback, PlayerPatch(voice=voice_info(self.voice)), paused
-        ):
+        async with self._playing(playback, line, paused):
             yield playback
 
     @contextlib.asynccontextmanager
@@ -120,33 +85,11 @@ class VoiceSession:
         paused: bool = False,
     ) -> AsyncGenerator[Playback]:
         """Publish the source as video in the channel, as if a camera were on."""
-        gateway = self.discord.gateway
-        stream = StreamServerInfo(
-            stream_key=CAMERA_KEY,
-            rtc_server_id=CAMERA_KEY,
-            token=self.voice.server.token,
-            endpoint=self.voice.server.endpoint,
-            codec=codec_name(codec),
-            rtx=rtx,
-            mode="camera",
-        )
-        connect = _connect(voice_info(self.voice), stream, plan)
-        playback = Playback(
-            self.link,
-            self.player_id,
-            _playable(source),
-            codec=codec_name(codec),
-            video=True,
-            repeat=repeat,
-            audio=audio,
-        )
-        await gateway.set_video_enabled(self.voice, True)
-        try:
-            async with self._playing(playback, connect, paused):
-                yield playback
-        finally:
-            with contextlib.suppress(GatewayClosed):
-                await gateway.set_video_enabled(self.voice, False)
+        shown = Shown(mode="camera", codec=codec_name(codec), rtx=rtx)
+        async with self._showing(
+            shown, source, repeat=repeat, audio=audio, plan=plan, paused=paused
+        ) as (playback, _line):
+            yield playback
 
     @contextlib.asynccontextmanager
     async def open_go_live(
@@ -163,72 +106,99 @@ class VoiceSession:
         paused: bool = False,
     ) -> AsyncGenerator[Playback]:
         """Stream the source as a Go Live stream while the block runs."""
-        name = codec_name(codec)
-        gateway = self.discord.gateway
-        server = await gateway.request_stream(self.voice, self.region)
-        try:
-            target: StreamTarget = (server, name, video_extension, rtx)
-            connect = _connect(voice_info(self.voice), _stream_info(*target), plan)
-            playback = Playback(
-                self.link,
-                self.player_id,
-                _playable(source),
-                codec=name,
-                video=True,
-                repeat=repeat,
-                audio=audio,
-            )
-            async with self._playing(playback, connect, paused, stream=target):
-                if preview is not None:
-                    _ = await self.discord.upload_preview(server.stream_key, preview)
-                yield playback
-        finally:
-            with contextlib.suppress(GatewayClosed):  # then the stream went with it
-                await gateway.delete_stream(server.stream_key)
+        shown = Shown(
+            mode="go_live",
+            codec=codec_name(codec),
+            video_extension=video_extension,
+            rtx=rtx,
+        )
+        async with self._showing(
+            shown, source, repeat=repeat, audio=audio, plan=plan, paused=paused
+        ) as (playback, line):
+            if preview is not None and line.stream is not None:
+                _ = await self.discord.upload_preview(line.stream.stream_key, preview)
+            yield playback
 
     async def leave(self) -> None:
         """Let the player go, then leave the voice channel."""
         logger.info("leaving the voice channel in guild {}", self.voice.state.guild_id)
-        with contextlib.suppress(PlayerError):
-            await self.link.destroy_player(self.player_id)
+        for playback in tuple(self._playbacks):
+            await playback.close()
         with contextlib.suppress(GatewayClosed):
             await self.discord.gateway.leave_voice_channel(self.voice.state.guild_id)
 
+    async def rejoin(self) -> Joined:
+        """Leave the channel and join it again, for a voice connection that works."""
+        state = self.voice.state
+        await self.discord.gateway.leave_voice_channel(state.guild_id)
+        joined = await self.discord.join(
+            state.channel_id or "", state.guild_id, region=self.region
+        )
+        self.voice = joined.voice
+        return joined
+
+    def _line(self, shown: Shown | None = None) -> DiscordLine:
+        return DiscordLine(self.discord, self.voice, self.region, self.rejoin, shown)
+
+    @contextlib.asynccontextmanager
+    async def _showing(
+        self,
+        shown: Shown,
+        source: Playable | str,
+        *,
+        repeat: bool,
+        audio: bool | None,
+        plan: PlanPatch | None,
+        paused: bool,
+    ) -> AsyncGenerator[tuple[Playback, DiscordLine]]:
+        """Play `source` with its picture; no plan leaves the player's own."""
+        line = self._line(shown)
+        await line.open()
+        try:
+            playback = Playback(
+                self.link,
+                line,
+                _playable(source),
+                codec=shown.codec,
+                video=True,
+                repeat=repeat,
+                audio=audio,
+                plan=plan,
+            )
+            async with self._playing(playback, line, paused):
+                yield playback, line
+        finally:
+            await line.close()
+
     @contextlib.asynccontextmanager
     async def _playing(
-        self,
-        playback: Playback,
-        connect: PlayerPatch,
-        paused: bool,
-        *,
-        stream: StreamTarget | None = None,
+        self, playback: Playback, line: DiscordLine, paused: bool
     ) -> AsyncGenerator[None]:
-        """Open the player with `connect`, follow server moves, delete it after."""
+        """Open the playback, follow server moves, and end it after."""
         follower: asyncio.Task[None] | None = None
+        self._playbacks.add(playback)
         try:
-            await playback.open(connect)
-            if paused:
-                playback.pause()
-            follower = asyncio.create_task(self._follow(stream), name="cord-follow")
+            await playback.open(paused=paused)
+            follower = asyncio.create_task(
+                self._follow(playback, line), name="cord-follow"
+            )
             yield
         finally:
             if follower is not None:
                 _ = follower.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await follower
+            self._playbacks.discard(playback)
             await playback.close()
-            with contextlib.suppress(PlayerError):
-                await self.link.destroy_player(self.player_id)
 
-    async def _follow(self, stream: StreamTarget | None) -> None:
+    async def _follow(self, playback: Playback, line: DiscordLine) -> None:
         """Tell the player when Discord moves the voice server (or the stream's)."""
         gateway = self.discord.gateway
         while True:
-            watched = {asyncio.ensure_future(gateway.wait_for("VOICE_SERVER_UPDATE"))}
-            if stream is not None:
-                watched.add(
-                    asyncio.ensure_future(gateway.wait_for("STREAM_SERVER_UPDATE"))
-                )
+            watched = {
+                asyncio.ensure_future(gateway.wait_for(event))
+                for event in ("VOICE_SERVER_UPDATE", "STREAM_SERVER_UPDATE")
+            }
             try:
                 done, _ = await asyncio.wait(
                     watched, return_when=asyncio.FIRST_COMPLETED
@@ -238,68 +208,17 @@ class VoiceSession:
                     _ = future.cancel()
             for future in done:
                 try:
-                    event = future.result()
+                    moved = line.moved(future.result())
                 except ConnectionError:
                     return
-                patch = self._move(event, stream)
-                if patch is not None:
+                if moved is not None:
                     with contextlib.suppress(PlayerError):
-                        _ = await self.link.update_player(self.player_id, patch)
-
-    def _move(
-        self,
-        event: GatewayEvent,
-        stream: StreamTarget | None,
-    ) -> PlayerPatch | None:
-        kind = event.get("t")
-        if kind == "VOICE_SERVER_UPDATE":
-            server = voice_server_of(event)
-            if server is None or server.guild_id != self.voice.state.guild_id:
-                return None
-            logger.info("the voice server moved; telling the player")
-            return PlayerPatch(voice=voice_info(self.voice, server))
-        if kind == "STREAM_SERVER_UPDATE" and stream is not None:
-            update = payload_of(event, StreamServerUpdateData)
-            started, codec, extension, rtx = stream
-            if update.get("stream_key", started.stream_key) != started.stream_key:
-                return None
-            if update["endpoint"] is None:
-                return None
-            moved = started.model_copy(
-                update={"endpoint": update["endpoint"], "token": update["token"]}
-            )
-            logger.info("the stream's server moved; telling the player")
-            return PlayerPatch(stream=_stream_info(moved, codec, extension, rtx))
-        return None
-
-
-def _stream_info(
-    server: StreamServer, codec: CodecName, extension: bool, rtx: bool
-) -> StreamServerInfo:
-    return StreamServerInfo(
-        stream_key=server.stream_key,
-        rtc_server_id=server.rtc_server_id,
-        token=server.token,
-        endpoint=server.endpoint,
-        codec=codec,
-        video_extension=extension,
-        rtx=rtx,
-        mode="go_live",
-    )
-
-
-def _connect(
-    voice: VoiceServerInfo, stream: StreamServerInfo, plan: PlanPatch | None
-) -> PlayerPatch:
-    """The first patch of a video player; no plan leaves the player's own default."""
-    if plan is None:
-        return PlayerPatch(voice=voice, stream=stream)
-    return PlayerPatch(voice=voice, stream=stream, plan=plan)
+                        await playback.reconnect(moved)
 
 
 @final
 class Cord:
-    """One Straw Player node and the client connected to it, for one Discord user."""
+    """One Straw Player and our connection to it."""
 
     def __init__(
         self,
@@ -307,16 +226,21 @@ class Cord:
         *,
         port: int | None = None,
         survey: Path | None = None,
+        media_roots: Sequence[Path] = (EVERY_FOLDER,),
         base_url: str | None = None,
-        password: SecretStr | None = None,
+        token: SecretStr | None = None,
+        certificate: Path | None = None,
     ) -> None:
-        """Start `binary` (see `PlayerProcess`) with the device `survey` to follow,
-        or use the node at `base_url`."""
+        """Start `binary` with the device `survey` to follow and the folders it may
+        play files of, or use the player at `base_url` as the client whose `token`
+        that is. `certificate` vouches for its TLS, if no public authority does."""
         self._binary = binary
         self._port = port
         self._survey = survey
+        self._media_roots = tuple(media_roots)
         self._base_url = base_url
-        self._password = password
+        self._token = token
+        self._certificate = certificate
         self.process: PlayerProcess | None = None
         self._http: aiohttp.ClientSession | None = None
         self._client: PlayerClient | None = None
@@ -337,32 +261,41 @@ class Cord:
     async def _start_once(self) -> None:
         if self._client is not None:
             return
-        base_url, password = self._base_url, self._password
+        base_url, token = self._base_url, self._token
         try:
-            if base_url is None or password is None:
+            if base_url is None or token is None:
                 self.process = PlayerProcess(
-                    self._binary, port=self._port, survey=self._survey
+                    self._binary,
+                    port=self._port,
+                    survey=self._survey,
+                    media_roots=self._media_roots,
                 )
                 _ = await self.process.start()
-                base_url, password = self.process.base_url, self.process.password
+                base_url, token = self.process.base_url, self.process.token
             self._http = aiohttp.ClientSession()
-            client = PlayerClient(self._http, base_url, password)
-            _ = await client.info()
+            client = PlayerClient(self._http, base_url, token, tls=self._tls())
+            _ = await client.node()
             self._client = client
         except BaseException:
             await self.close()
             raise
 
-    async def connect(self, user_id: str) -> None:
-        """Open a session with the player as Discord user `user_id` (once; another
-        user's session is closed first)."""
+    def _tls(self) -> ssl.SSLContext | None:
+        if self._certificate is None:
+            return None
+        return ssl.create_default_context(cafile=self._certificate)
+
+    async def connect(self) -> None:
+        """Connect to the player, if it is not yet."""
         async with self._starting:
             await self._start_once()
-            client = self.client
-            if client.user_id == user_id and client.session_id is not None:
-                return
-            await client.close()
-            _ = await client.connect(user_id)
+            if not self.client.open:
+                _ = await self.client.connect()
+
+    async def node(self) -> NodeInfo:
+        """What the player is and how busy it is."""
+        await self.start()
+        return await self.client.node()
 
     async def probe(self, item: Media | str) -> MediaInfo:
         """What is in a file or behind an address, as the player reads it."""
@@ -391,7 +324,7 @@ class Cord:
 
     async def reload(self) -> None:
         """Start our player again, if it runs, to read its survey anew. What it was
-        playing ends; joined voice channels stay joined."""
+        playing goes on a moment later."""
         async with self._starting:
             if self.process is not None:
                 _ = await self.process.restart()
@@ -427,6 +360,6 @@ class Cord:
         region: str | None = None,
     ) -> VoiceSession:
         """Join a voice channel through the gateway; the player sends its media."""
-        await self.connect(discord.user_id)
+        await self.connect()
         joined = await discord.join(channel_id, guild_id, region=region)
         return VoiceSession(discord, joined.voice, joined.region, self.client)
