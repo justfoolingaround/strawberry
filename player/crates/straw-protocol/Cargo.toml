@@ -1,0 +1,16 @@
+[package]
+name = "straw-protocol"
+description = "Straw Player protocol v1: the JSON messages between the node and Straw Link"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true

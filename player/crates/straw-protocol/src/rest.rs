@@ -1,0 +1,315 @@
+//! REST request and response bodies.
+
+use std::fmt;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::redact::Shown;
+use crate::state::VideoCodec;
+use crate::track::TrackRequest;
+
+/// `GET /v1/info`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Info {
+    /// Protocol version, `"1"`.
+    pub version: String,
+    /// The node's build identifier.
+    pub build: String,
+    /// The FFmpeg version the node links.
+    pub ffmpeg: String,
+    /// Codecs the node can encode and decode.
+    pub codecs: Codecs,
+    /// The device the node runs on.
+    pub device: Device,
+}
+
+/// Codec names, as FFmpeg-independent strings (e.g. `"H264"`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Codecs {
+    /// Codecs the node can encode.
+    pub encode: Vec<String>,
+    /// Codecs the node can decode.
+    pub decode: Vec<String>,
+}
+
+/// The device the node runs on.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    /// Device model (e.g. the board name).
+    pub model: String,
+    /// The route the device survey recommends, if surveyed.
+    #[schemars(required)]
+    pub route: Option<String>,
+}
+
+/// `op: stats` and `GET /v1/stats`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    /// Players in this session.
+    pub players: u32,
+    /// Players with a track that is not paused.
+    pub playing_players: u32,
+    /// Milliseconds since the node started.
+    pub uptime_ms: u64,
+    /// CPU usage.
+    pub cpu: Cpu,
+    /// Memory usage.
+    pub memory: Memory,
+    /// One entry per active stream.
+    pub streams: Vec<StreamStats>,
+}
+
+/// CPU usage in [`Stats`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Cpu {
+    /// Logical cores.
+    pub cores: u32,
+    /// This process's load, 0..=1 of the whole machine.
+    pub process_load: f64,
+    /// Each core's load, 0..=1.
+    pub per_core: Vec<f64>,
+}
+
+/// Memory usage in [`Stats`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Memory {
+    /// Resident set size of the node process.
+    pub rss_bytes: u64,
+}
+
+/// One stream's counters in [`Stats`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamStats {
+    /// The player's guild.
+    pub guild_id: crate::GuildId,
+    /// Video frames sent.
+    pub frames_sent: u64,
+    /// Video frames dropped.
+    pub frames_dropped: u64,
+    /// Audio packets sent.
+    pub audio_sent: u64,
+    /// Current video bitrate, bits per second.
+    pub bitrate: u64,
+    /// Current frame rate.
+    pub fps: f64,
+    /// NACKs received.
+    pub nacks: u64,
+    /// Packets retransmitted.
+    pub rtx: u64,
+    /// Picture loss indications received.
+    pub plis: u64,
+    /// How far sending lags the media clock, milliseconds.
+    pub lag_ms: f64,
+    /// Times the pacer slipped its deadline.
+    pub slips: u64,
+    /// The planner's route id.
+    #[schemars(required)]
+    pub route: Option<String>,
+}
+
+/// An encode plan: retune the stream when it changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Plan {
+    /// Output width in pixels.
+    pub width: u32,
+    /// Output height in pixels.
+    pub height: u32,
+    /// Output frames per second.
+    pub fps: u32,
+    /// Target video bitrate, bits per second.
+    pub bitrate: u32,
+}
+
+/// Discord voice server details (`voice` in a player update).
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VoiceServer {
+    /// Voice token; never logged.
+    pub token: String,
+    /// Voice server endpoint (host).
+    pub endpoint: String,
+    /// The user's voice session id.
+    pub session_id: String,
+    /// The voice channel.
+    pub channel_id: String,
+}
+
+impl fmt::Debug for VoiceServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VoiceServer")
+            .field("token", &Shown("<redacted>"))
+            .field("endpoint", &self.endpoint)
+            .field("session_id", &self.session_id)
+            .field("channel_id", &self.channel_id)
+            .finish()
+    }
+}
+
+/// Go Live or camera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamMode {
+    /// A Go Live screen share.
+    GoLive,
+    /// A camera (video call).
+    Camera,
+}
+
+/// Discord stream server details (`stream` in a player update).
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StreamServer {
+    /// The Go Live stream key.
+    pub stream_key: String,
+    /// The RTC server id.
+    pub rtc_server_id: String,
+    /// Stream token; never logged.
+    pub token: String,
+    /// Stream server endpoint (host).
+    pub endpoint: String,
+    /// Video codec to send.
+    pub codec: VideoCodec,
+    /// Whether to send the video RTP header extension.
+    pub video_extension: bool,
+    /// Whether retransmission (RTX) is negotiated.
+    pub rtx: bool,
+    /// Go Live or camera.
+    pub mode: StreamMode,
+}
+
+impl fmt::Debug for StreamServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamServer")
+            .field("stream_key", &self.stream_key)
+            .field("rtc_server_id", &self.rtc_server_id)
+            .field("token", &Shown("<redacted>"))
+            .field("endpoint", &self.endpoint)
+            .field("codec", &self.codec)
+            .field("video_extension", &self.video_extension)
+            .field("rtx", &self.rtx)
+            .field("mode", &self.mode)
+            .finish()
+    }
+}
+
+/// Distinguishes an absent field (`None`) from an explicit `null` (`Some(None)`).
+#[allow(clippy::option_option, reason = "absent and null mean different things on the wire")]
+fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+/// `PATCH /v1/sessions/{sid}/players/{guildId}`: every field optional.
+///
+/// `track` and `stall` tell an absent field (`None`, leave as is) from `null` (`Some(None)`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(clippy::option_option, reason = "absent and null mean different things on the wire")]
+pub struct PlayerUpdate {
+    /// Open, or move, the voice connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<VoiceServer>,
+    /// Open, or move, the stream connection (needs the voice connection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<StreamServer>,
+    /// Retune the encode if changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
+    /// Replace the current track; `null` stops it.
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<TrackRequest>")]
+    pub track: Option<Option<TrackRequest>>,
+    /// Seek to this position, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<f64>,
+    /// Pause or resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+    /// Show this image, keeping the track's position, until `null` resumes the track.
+    #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<TrackRequest>")]
+    pub stall: Option<Option<TrackRequest>>,
+    /// Whether to produce previews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<bool>,
+}
+
+/// Query of the player update: `?noReplace=true` ignores `track` if one is playing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerUpdateQuery {
+    /// Ignore `track` if one is playing.
+    #[serde(default)]
+    pub no_replace: bool,
+}
+
+/// `PATCH /v1/sessions/{sid}`: configure resuming.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionUpdate {
+    /// Keep the session's players through a socket loss.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resuming: Option<bool>,
+    /// How long to hold them, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<f64>,
+}
+
+/// The session's resume settings, as `PATCH /v1/sessions/{sid}` returns them.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInfo {
+    /// Whether players survive a socket loss.
+    pub resuming: bool,
+    /// How long they are held, in seconds.
+    pub timeout: f64,
+}
+
+/// `POST .../skip` body.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SkipRequest {
+    /// Seconds to move, negative to go back.
+    pub seconds: f64,
+}
+
+/// `POST .../skip` response.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SkipResponse {
+    /// The new position in seconds.
+    pub position: f64,
+}
+
+/// `POST .../refresh` response.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshResponse {
+    /// The position the track re-opened at, `None` if nothing was playing.
+    #[schemars(required)]
+    pub position: Option<f64>,
+}
+
+/// The body of every error response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ErrorBody {
+    /// When it happened, Unix epoch milliseconds.
+    pub timestamp: u64,
+    /// HTTP status code.
+    pub status: u16,
+    /// HTTP reason phrase.
+    pub error: String,
+    /// What went wrong.
+    pub message: String,
+    /// The request path.
+    pub path: String,
+}

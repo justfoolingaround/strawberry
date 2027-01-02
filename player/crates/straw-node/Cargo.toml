@@ -1,0 +1,30 @@
+[package]
+name = "straw-node"
+description = "Straw Player's HTTP + WebSocket node: sessions, players and the engine seam"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { workspace = true, features = ["ws"] }
+bytes.workspace = true
+futures-util.workspace = true
+rand.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+straw-protocol.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+reqwest = { workspace = true, features = ["json"] }
+tokio-tungstenite.workspace = true
+tracing-subscriber.workspace = true

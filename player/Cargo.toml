@@ -19,6 +19,10 @@ httpdate = "1"
 m3u8-rs = "6"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 tokio-util = "0.7"
+schemars = "1"
+secrecy = "0.10"
+subtle = "2"
+rand = "0.9"
 davey = "=0.4"
 tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
 # Explicit ring provider: tokio-tungstenite enables rustls without any crypto provider.
@@ -39,6 +43,8 @@ rtcp-types = "0.2"
 tokio = { version = "1", features = ["full"] }
 straw-rtp = { path = "crates/straw-rtp" }
 straw-voice = { path = "crates/straw-voice" }
+straw-protocol = { path = "crates/straw-protocol" }
+straw-node = { path = "crates/straw-node" }
 straw-av = { path = "crates/straw-av" }
 straw-engine = { path = "crates/straw-engine" }
 straw-media = { path = "crates/straw-media" }
