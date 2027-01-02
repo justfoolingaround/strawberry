@@ -46,14 +46,10 @@ fn clip(dir: &std::path::Path, seconds: f64) -> (String, String) {
     let rate = 44_100_u32;
     let samples = (f64::from(rate) * seconds) as u32;
     let mut wav = Vec::new();
-    for (tag, value) in [(b"RIFF", 36 + samples * 2)] {
-        wav.extend_from_slice(tag);
-        wav.extend_from_slice(&value.to_le_bytes());
-    }
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + samples * 2).to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
-    for word in [16_u32] {
-        wav.extend_from_slice(&word.to_le_bytes());
-    }
+    wav.extend_from_slice(&16_u32.to_le_bytes());
     for half in [1_u16, 1] {
         wav.extend_from_slice(&half.to_le_bytes());
     }
