@@ -298,4 +298,15 @@ mod tests {
         assert!(mailbox.expire(left));
         assert!(!mailbox.attach(conn(3)), "what was held is gone");
     }
+    #[test]
+    fn a_timer_of_an_earlier_absence_ends_nothing() {
+        let mailbox = Mailbox::new(8);
+        let conn = |id| Conn { id, close: CancellationToken::new() };
+        mailbox.attach(conn(1));
+        let first = mailbox.detach(1).unwrap();
+        mailbox.attach(conn(2));
+        let second = mailbox.detach(2).unwrap();
+        assert!(!mailbox.expire(first), "the client was back since");
+        assert!(mailbox.expire(second));
+    }
 }

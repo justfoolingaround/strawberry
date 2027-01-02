@@ -163,3 +163,27 @@ impl Client {
         }));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use straw_protocol::ErrorCode;
+    use tokio_util::sync::CancellationToken;
+
+    use super::*;
+    use crate::fake::FakeEngine;
+
+    #[tokio::test]
+    async fn a_command_that_waited_while_its_session_ended_finds_none() {
+        let client = Client::new(ClientSpec::new("a", "a"), 8);
+        client.attach(Conn { id: 1, close: CancellationToken::new() });
+        let (slot, first) = client.create(&SessionId::from("s"), &FakeEngine::new()).unwrap();
+        let (ending, waiting) = (slot.clone(), slot.clone());
+        let ending = tokio::spawn(async move { ending.end().await });
+        tokio::task::yield_now().await;
+        let waiting = tokio::spawn(async move { waiting.command().await.map(|_| ()).map_err(|e| e.code) });
+        tokio::task::yield_now().await;
+        drop(first);
+        ending.await.unwrap();
+        assert_eq!(waiting.await.unwrap(), Err(ErrorCode::NotFound));
+    }
+}
