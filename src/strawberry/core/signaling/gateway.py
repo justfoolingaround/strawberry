@@ -63,6 +63,13 @@ def _failure_was_delivered(task: asyncio.Task[None]) -> None:
         _ = task.exception()
 
 
+def _abandoned[T](future: asyncio.Future[T]) -> None:
+    """A wait given up on: reading how it ended keeps asyncio from reporting the
+    cancellation as a lost error."""
+    if not future.cancelled():
+        _ = future.exception()
+
+
 class InvalidToken(ValueError):
     """The token is not shaped like a Discord user token."""
 
@@ -617,6 +624,7 @@ class DiscordGateway:
                 break
             except TimeoutError:
                 _ = both.cancel()
+                both.add_done_callback(_abandoned)
                 self.logger.warning(
                     "Discord did not answer the stream request (attempt {} of {})",
                     attempt,

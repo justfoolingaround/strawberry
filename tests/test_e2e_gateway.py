@@ -7,6 +7,7 @@ sent while it happened.
 """
 
 import asyncio
+import gc
 from dataclasses import dataclass
 
 import aiohttp
@@ -159,6 +160,26 @@ async def test_a_lost_stream_request_is_asked_again_and_not_waited_on_forever(
         await asyncio.sleep(0.3)
     kinds = [k for k, _ in fake.stream_events]
     assert kinds.count("ignored") == 1 and kinds.count("create") == 1
+
+
+async def test_a_lost_stream_request_leaves_no_unread_failure_behind(
+    fake, clip, monkeypatch
+):
+    """The abandoned wait for Discord's answer was left holding a cancellation no
+    one read: asyncio logged it as an ERROR on a Pi, though the retry worked."""
+    monkeypatch.setattr(gateway_module, "STREAM_CREATE_WAIT_SECONDS", 0.5)
+    fake.ignore_stream_creates = 1
+    loop = asyncio.get_running_loop()
+    reported: list[str] = []
+    loop.set_exception_handler(lambda _, context: reported.append(context["message"]))
+    try:
+        async with go_live(fake, clip, playbacks=[], repeat=False):
+            await asyncio.sleep(0.3)
+        _ = gc.collect()
+        await asyncio.sleep(0)
+    finally:
+        loop.set_exception_handler(None)
+    assert reported == []
 
 
 async def test_a_stream_that_never_starts_fails_with_a_reason(fake, clip, monkeypatch):
