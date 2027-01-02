@@ -1,0 +1,1198 @@
+{
+  "cadence": [
+    [
+      60,
+      1,
+      30,
+      "KDKDKDKD"
+    ],
+    [
+      50,
+      1,
+      30,
+      "KDKKDKDKKD"
+    ],
+    [
+      24,
+      1,
+      30,
+      "KKKKKKKKKKKKKKKKKKKKKKKK"
+    ],
+    [
+      60000,
+      1001,
+      30,
+      "KDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDKDK"
+    ],
+    [
+      30000,
+      1001,
+      24,
+      "KKDKKKKDKK"
+    ]
+  ],
+  "options": [
+    [
+      "H264",
+      "balanced",
+      8000000,
+      30,
+      {
+        "profile:v": "baseline",
+        "bf": "0",
+        "forced-idr": "1",
+        "preset": "veryfast",
+        "tune": "zerolatency",
+        "b": "0",
+        "crf": "23",
+        "x264-params": "vbv-maxrate=8000:vbv-bufsize=528:keyint=30:min-keyint=30:scenecut=0:nal-hrd=cbr:sliced-threads=0"
+      }
+    ],
+    [
+      "H264",
+      "balanced",
+      6000000,
+      60,
+      {
+        "profile:v": "baseline",
+        "bf": "0",
+        "forced-idr": "1",
+        "preset": "veryfast",
+        "tune": "zerolatency",
+        "b": "0",
+        "crf": "23",
+        "x264-params": "vbv-maxrate=6000:vbv-bufsize=198:keyint=60:min-keyint=60:scenecut=0:nal-hrd=cbr:sliced-threads=0"
+      }
+    ],
+    [
+      "H264",
+      "fast",
+      4000000,
+      24,
+      {
+        "profile:v": "baseline",
+        "bf": "0",
+        "forced-idr": "1",
+        "preset": "superfast",
+        "tune": "zerolatency",
+        "b": "0",
+        "crf": "28",
+        "x264-params": "vbv-maxrate=4000:vbv-bufsize=332:keyint=24:min-keyint=24:scenecut=0:nal-hrd=cbr:sliced-threads=0"
+      }
+    ],
+    [
+      "H264",
+      "high",
+      8000000,
+      30,
+      {
+        "profile:v": "baseline",
+        "bf": "0",
+        "forced-idr": "1",
+        "preset": "medium",
+        "tune": "zerolatency",
+        "b": "0",
+        "crf": "20",
+        "x264-params": "vbv-maxrate=8000:vbv-bufsize=528:keyint=30:min-keyint=30:scenecut=0:nal-hrd=cbr:sliced-threads=0"
+      }
+    ],
+    [
+      "H264",
+      "balanced",
+      3500999,
+      30,
+      {
+        "profile:v": "baseline",
+        "bf": "0",
+        "forced-idr": "1",
+        "preset": "veryfast",
+        "tune": "zerolatency",
+        "b": "0",
+        "crf": "23",
+        "x264-params": "vbv-maxrate=3500:vbv-bufsize=231:keyint=30:min-keyint=30:scenecut=0:nal-hrd=cbr:sliced-threads=0"
+      }
+    ],
+    [
+      "H264",
+      "unknown",
+      0,
+      0,
+      {
+        "profile:v": "baseline",
+        "bf": "0",
+        "forced-idr": "1",
+        "preset": "veryfast",
+        "tune": "zerolatency",
+        "b": "0",
+        "crf": "23",
+        "x264-params": "vbv-maxrate=8000:vbv-bufsize=1:keyint=60:min-keyint=60:scenecut=0:nal-hrd=cbr:sliced-threads=0"
+      }
+    ],
+    [
+      "H265",
+      "balanced",
+      8000000,
+      30,
+      {
+        "bf": "0",
+        "preset": "ultrafast",
+        "tune": "zerolatency",
+        "x265-params": "aud=1:repeat-headers=1:bframes=0:scenecut=0"
+      }
+    ],
+    [
+      "H265",
+      "balanced",
+      6000000,
+      60,
+      {
+        "bf": "0",
+        "preset": "ultrafast",
+        "tune": "zerolatency",
+        "x265-params": "aud=1:repeat-headers=1:bframes=0:scenecut=0"
+      }
+    ],
+    [
+      "H265",
+      "fast",
+      4000000,
+      24,
+      {
+        "bf": "0",
+        "preset": "ultrafast",
+        "tune": "zerolatency",
+        "x265-params": "aud=1:repeat-headers=1:bframes=0:scenecut=0",
+        "crf": "30"
+      }
+    ],
+    [
+      "H265",
+      "high",
+      8000000,
+      30,
+      {
+        "bf": "0",
+        "preset": "faster",
+        "tune": "zerolatency",
+        "x265-params": "aud=1:repeat-headers=1:bframes=0:scenecut=0",
+        "crf": "20"
+      }
+    ],
+    [
+      "H265",
+      "balanced",
+      3500999,
+      30,
+      {
+        "bf": "0",
+        "preset": "ultrafast",
+        "tune": "zerolatency",
+        "x265-params": "aud=1:repeat-headers=1:bframes=0:scenecut=0"
+      }
+    ],
+    [
+      "H265",
+      "unknown",
+      0,
+      0,
+      {
+        "bf": "0",
+        "preset": "ultrafast",
+        "tune": "zerolatency",
+        "x265-params": "aud=1:repeat-headers=1:bframes=0:scenecut=0"
+      }
+    ],
+    [
+      "VP8",
+      "balanced",
+      8000000,
+      30,
+      {
+        "deadline": "realtime",
+        "cpu-used": "12",
+        "auto-alt-ref": "0",
+        "lag-in-frames": "0",
+        "error-resilient": "1",
+        "b": "8000000",
+        "cq-level": "30",
+        "rc_buf_sz": "66",
+        "rc_buf_initial_sz": "66",
+        "rc_buf_optimal_sz": "33",
+        "rc_max_quantizer": "40",
+        "kf_max_q": "40",
+        "kf_min_dist": "30",
+        "kf_max_dist": "30",
+        "crf": "30"
+      }
+    ],
+    [
+      "VP8",
+      "balanced",
+      6000000,
+      60,
+      {
+        "deadline": "realtime",
+        "cpu-used": "12",
+        "auto-alt-ref": "0",
+        "lag-in-frames": "0",
+        "error-resilient": "1",
+        "b": "6000000",
+        "cq-level": "30",
+        "rc_buf_sz": "33",
+        "rc_buf_initial_sz": "33",
+        "rc_buf_optimal_sz": "16",
+        "rc_max_quantizer": "40",
+        "kf_max_q": "40",
+        "kf_min_dist": "60",
+        "kf_max_dist": "60",
+        "crf": "30"
+      }
+    ],
+    [
+      "VP8",
+      "fast",
+      4000000,
+      24,
+      {
+        "deadline": "realtime",
+        "cpu-used": "16",
+        "auto-alt-ref": "0",
+        "lag-in-frames": "0",
+        "error-resilient": "1",
+        "b": "4000000",
+        "cq-level": "30",
+        "rc_buf_sz": "83",
+        "rc_buf_initial_sz": "83",
+        "rc_buf_optimal_sz": "41",
+        "rc_max_quantizer": "40",
+        "kf_max_q": "40",
+        "kf_min_dist": "24",
+        "kf_max_dist": "24",
+        "crf": "40"
+      }
+    ],
+    [
+      "VP8",
+      "high",
+      8000000,
+      30,
+      {
+        "deadline": "realtime",
+        "cpu-used": "8",
+        "auto-alt-ref": "0",
+        "lag-in-frames": "0",
+        "error-resilient": "1",
+        "b": "8000000",
+        "cq-level": "30",
+        "rc_buf_sz": "66",
+        "rc_buf_initial_sz": "66",
+        "rc_buf_optimal_sz": "33",
+        "rc_max_quantizer": "40",
+        "kf_max_q": "40",
+        "kf_min_dist": "30",
+        "kf_max_dist": "30",
+        "crf": "20"
+      }
+    ],
+    [
+      "VP8",
+      "balanced",
+      3500999,
+      30,
+      {
+        "deadline": "realtime",
+        "cpu-used": "12",
+        "auto-alt-ref": "0",
+        "lag-in-frames": "0",
+        "error-resilient": "1",
+        "b": "3500000",
+        "cq-level": "30",
+        "rc_buf_sz": "66",
+        "rc_buf_initial_sz": "66",
+        "rc_buf_optimal_sz": "33",
+        "rc_max_quantizer": "40",
+        "kf_max_q": "40",
+        "kf_min_dist": "30",
+        "kf_max_dist": "30",
+        "crf": "30"
+      }
+    ],
+    [
+      "VP8",
+      "unknown",
+      0,
+      0,
+      {
+        "deadline": "realtime",
+        "cpu-used": "8",
+        "auto-alt-ref": "0",
+        "lag-in-frames": "0",
+        "error-resilient": "1",
+        "b": "0",
+        "cq-level": "30",
+        "rc_buf_sz": "0",
+        "rc_buf_initial_sz": "0",
+        "rc_buf_optimal_sz": "1",
+        "rc_max_quantizer": "40",
+        "kf_max_q": "40",
+        "kf_min_dist": "60",
+        "kf_max_dist": "60"
+      }
+    ],
+    [
+      "VP9",
+      "balanced",
+      8000000,
+      30,
+      {
+        "profile:v": "0",
+        "deadline": "realtime",
+        "cpu-used": "8",
+        "row-mt": "1",
+        "auto-alt-ref": "0",
+        "lag-in-frames": "0",
+        "error-resilient": "1",
+        "b": "0",
+        "cq-level": "30",
+        "rc_buf_sz": "66",
+        "rc_buf_initial_sz": "66",
+        "rc_buf_optimal_sz": "33",
+        "rc_max_quantizer": "40",
+        "kf_max_q": "40",
+        "kf_min_dist": "30",
+        "kf_max_dist": "30"
+      }
+    ],
+    [
+      "VP9",
+      "balanced",
+      6000000,
+      60,
+      {
+        "profile:v": "0",
+        "deadline": "realtime",
+        "cpu-used": "8",
+        "row-mt": "1",
+        "auto-alt-ref": "0",
+        "lag-in-frames": "0",
+        "error-resilient": "1",
+        "b": "0",
+        "cq-level": "30",
+        "rc_buf_sz": "33",
+        "rc_buf_initial_sz": "33",
+        "rc_buf_optimal_sz": "16",
+        "rc_max_quantizer": "40",
+        "kf_max_q": "40",
+        "kf_min_dist": "60",
+        "kf_max_dist": "60"
+      }
+    ],
+    [
+      "VP9",
+      "fast",
+      4000000,
+      24,
+      {
+        "profile:v": "0",
+        "deadline": "realtime",
+        "cpu-used": "8",
+        "row-mt": "1",
+        "auto-alt-ref": "0",
+        "lag-in-frames": "0",
+        "error-resilient": "1",
+        "b": "0",
+        "cq-level": "30",
+        "rc_buf_sz": "83",
+        "rc_buf_initial_sz": "83",
+        "rc_buf_optimal_sz": "41",
+        "rc_max_quantizer": "40",
+        "kf_max_q": "40",
+        "kf_min_dist": "24",
+        "kf_max_dist": "24",
+        "crf": "36"
+      }
+    ],
+    [
+      "VP9",
+      "high",
+      8000000,
+      30,
+      {
+        "profile:v": "0",
+        "deadline": "realtime",
+        "cpu-used": "5",
+        "row-mt": "1",
+        "auto-alt-ref": "0",
+        "lag-in-frames": "0",
+        "error-resilient": "1",
+        "b": "0",
+        "cq-level": "30",
+        "rc_buf_sz": "66",
+        "rc_buf_initial_sz": "66",
+        "rc_buf_optimal_sz": "33",
+        "rc_max_quantizer": "40",
+        "kf_max_q": "40",
+        "kf_min_dist": "30",
+        "kf_max_dist": "30",
+        "crf": "24"
+      }
+    ],
+    [
+      "VP9",
+      "balanced",
+      3500999,
+      30,
+      {
+        "profile:v": "0",
+        "deadline": "realtime",
+        "cpu-used": "8",
+        "row-mt": "1",
+        "auto-alt-ref": "0",
+        "lag-in-frames": "0",
+        "error-resilient": "1",
+        "b": "0",
+        "cq-level": "30",
+        "rc_buf_sz": "66",
+        "rc_buf_initial_sz": "66",
+        "rc_buf_optimal_sz": "33",
+        "rc_max_quantizer": "40",
+        "kf_max_q": "40",
+        "kf_min_dist": "30",
+        "kf_max_dist": "30"
+      }
+    ],
+    [
+      "VP9",
+      "unknown",
+      0,
+      0,
+      {
+        "profile:v": "0",
+        "deadline": "realtime",
+        "cpu-used": "8",
+        "row-mt": "1",
+        "auto-alt-ref": "0",
+        "lag-in-frames": "0",
+        "error-resilient": "1",
+        "b": "0",
+        "cq-level": "30",
+        "rc_buf_sz": "0",
+        "rc_buf_initial_sz": "0",
+        "rc_buf_optimal_sz": "1",
+        "rc_max_quantizer": "40",
+        "kf_max_q": "40",
+        "kf_min_dist": "60",
+        "kf_max_dist": "60"
+      }
+    ],
+    [
+      "AV1",
+      "balanced",
+      8000000,
+      30,
+      {
+        "preset": "12",
+        "crf": "35",
+        "svtav1-params": "pred-struct=1:buf-sz=66:buf-initial-sz=66:buf-optimal-sz=33:keyint=30:scenecut=0"
+      }
+    ],
+    [
+      "AV1",
+      "balanced",
+      6000000,
+      60,
+      {
+        "preset": "12",
+        "crf": "35",
+        "svtav1-params": "pred-struct=1:buf-sz=33:buf-initial-sz=33:buf-optimal-sz=16:keyint=60:scenecut=0"
+      }
+    ],
+    [
+      "AV1",
+      "fast",
+      4000000,
+      24,
+      {
+        "preset": "12",
+        "crf": "42",
+        "svtav1-params": "pred-struct=1:buf-sz=83:buf-initial-sz=83:buf-optimal-sz=41:keyint=24:scenecut=0"
+      }
+    ],
+    [
+      "AV1",
+      "high",
+      8000000,
+      30,
+      {
+        "preset": "8",
+        "crf": "28",
+        "svtav1-params": "pred-struct=1:buf-sz=66:buf-initial-sz=66:buf-optimal-sz=33:keyint=30:scenecut=0"
+      }
+    ],
+    [
+      "AV1",
+      "balanced",
+      3500999,
+      30,
+      {
+        "preset": "12",
+        "crf": "35",
+        "svtav1-params": "pred-struct=1:buf-sz=66:buf-initial-sz=66:buf-optimal-sz=33:keyint=30:scenecut=0"
+      }
+    ],
+    [
+      "AV1",
+      "unknown",
+      0,
+      0,
+      {
+        "preset": "12",
+        "crf": "35",
+        "svtav1-params": "pred-struct=1:buf-sz=0:buf-initial-sz=0:buf-optimal-sz=1:keyint=60:scenecut=0"
+      }
+    ]
+  ],
+  "hardware": {
+    "h264_nvenc": {
+      "declared_fps": 60,
+      "bit_rate": 6000000,
+      "max_bit_rate": 8400000,
+      "buffer_bits": 200000,
+      "profile": null,
+      "pix_fmt": "yuv420p",
+      "options": {
+        "preset": "p4",
+        "tune": "ll",
+        "rc": "cbr",
+        "zerolatency": "1",
+        "forced-idr": "1",
+        "delay": "0",
+        "profile": "baseline"
+      }
+    },
+    "h264_qsv": {
+      "declared_fps": 60,
+      "bit_rate": 6000000,
+      "max_bit_rate": 8400000,
+      "buffer_bits": 200000,
+      "profile": null,
+      "pix_fmt": "nv12",
+      "options": {
+        "preset": "veryfast",
+        "look_ahead": "0",
+        "async_depth": "1",
+        "forced_idr": "1",
+        "profile": "baseline"
+      }
+    },
+    "h264_v4l2m2m": {
+      "declared_fps": 30,
+      "bit_rate": 3000000,
+      "max_bit_rate": null,
+      "buffer_bits": null,
+      "profile": "Constrained Baseline",
+      "pix_fmt": "yuv420p",
+      "options": {
+        "num_capture_buffers": "32"
+      }
+    }
+  },
+  "external": {
+    "h264_nvenc": [
+      "-hide_banner",
+      "-nostdin",
+      "-loglevel",
+      "error",
+      "-f",
+      "rawvideo",
+      "-pix_fmt",
+      "yuv420p",
+      "-s",
+      "1920x1080",
+      "-r",
+      "60",
+      "-i",
+      "pipe:0",
+      "-an",
+      "-c:v",
+      "h264_nvenc",
+      "-g",
+      "60",
+      "-bf",
+      "0",
+      "-b:v",
+      "6000000",
+      "-maxrate",
+      "8400000",
+      "-bufsize",
+      "200000",
+      "-preset",
+      "p4",
+      "-tune",
+      "ll",
+      "-rc",
+      "cbr",
+      "-zerolatency",
+      "1",
+      "-forced-idr",
+      "1",
+      "-delay",
+      "0",
+      "-profile:v",
+      "baseline",
+      "-bsf:v",
+      "h264_metadata=aud=insert",
+      "-flush_packets",
+      "1",
+      "-f",
+      "h264",
+      "pipe:1"
+    ],
+    "h264_qsv": [
+      "-hide_banner",
+      "-nostdin",
+      "-loglevel",
+      "error",
+      "-f",
+      "rawvideo",
+      "-pix_fmt",
+      "yuv420p",
+      "-s",
+      "1920x1080",
+      "-r",
+      "60",
+      "-i",
+      "pipe:0",
+      "-an",
+      "-c:v",
+      "h264_qsv",
+      "-g",
+      "60",
+      "-bf",
+      "0",
+      "-b:v",
+      "6000000",
+      "-maxrate",
+      "8400000",
+      "-bufsize",
+      "200000",
+      "-vf",
+      "format=nv12",
+      "-preset",
+      "veryfast",
+      "-look_ahead",
+      "0",
+      "-async_depth",
+      "1",
+      "-profile:v",
+      "baseline",
+      "-bsf:v",
+      "h264_metadata=aud=insert",
+      "-flush_packets",
+      "1",
+      "-f",
+      "h264",
+      "pipe:1"
+    ]
+  },
+  "pictures": [
+    [
+      "H264",
+      [
+        0,
+        0,
+        1,
+        7,
+        1,
+        0,
+        0,
+        1,
+        8,
+        1
+      ],
+      []
+    ],
+    [
+      "H264",
+      [
+        0,
+        0,
+        1,
+        5,
+        2
+      ],
+      [
+        [
+          9,
+          1
+        ],
+        [
+          7,
+          1
+        ],
+        [
+          8,
+          1
+        ],
+        [
+          5,
+          2
+        ]
+      ]
+    ],
+    [
+      "H264",
+      [
+        0,
+        0,
+        1,
+        1,
+        3
+      ],
+      [
+        [
+          9,
+          1
+        ],
+        [
+          1,
+          3
+        ]
+      ]
+    ],
+    [
+      "H264",
+      [
+        0,
+        0,
+        1,
+        9,
+        4,
+        0,
+        0,
+        1,
+        8,
+        4,
+        0,
+        0,
+        1,
+        5,
+        4
+      ],
+      [
+        [
+          9,
+          4
+        ],
+        [
+          7,
+          1
+        ],
+        [
+          8,
+          4
+        ],
+        [
+          5,
+          4
+        ]
+      ]
+    ],
+    [
+      "H265",
+      [
+        0,
+        0,
+        1,
+        64,
+        1,
+        0,
+        0,
+        1,
+        66,
+        1,
+        0,
+        0,
+        1,
+        68,
+        1
+      ],
+      []
+    ],
+    [
+      "H265",
+      [
+        0,
+        0,
+        1,
+        38,
+        2
+      ],
+      [
+        [
+          70,
+          1
+        ],
+        [
+          64,
+          1
+        ],
+        [
+          66,
+          1
+        ],
+        [
+          68,
+          1
+        ],
+        [
+          38,
+          2
+        ]
+      ]
+    ]
+  ],
+  "pass": [
+    [
+      "h264",
+      false,
+      4000000,
+      4000000,
+      "yuv420p",
+      true
+    ],
+    [
+      "avc1",
+      false,
+      4000000,
+      4000000,
+      "yuvj420p",
+      true
+    ],
+    [
+      "vp9",
+      false,
+      1,
+      2,
+      "yuv420p",
+      false
+    ],
+    [
+      "h264",
+      true,
+      1,
+      2,
+      "yuv420p",
+      false
+    ],
+    [
+      "h264",
+      false,
+      1,
+      0,
+      "yuv420p",
+      false
+    ],
+    [
+      "h264",
+      false,
+      1,
+      2,
+      null,
+      false
+    ],
+    [
+      "h264",
+      false,
+      1,
+      2,
+      "yuv420p10le",
+      false
+    ],
+    [
+      "h264",
+      false,
+      0,
+      2,
+      "yuv420p",
+      false
+    ],
+    [
+      "h264",
+      false,
+      4000001,
+      4000000,
+      "yuv420p",
+      false
+    ]
+  ],
+  "slots": [
+    [
+      [
+        1,
+        2,
+        3,
+        4
+      ],
+      [
+        true,
+        false,
+        true,
+        false
+      ]
+    ],
+    [
+      [
+        3,
+        1,
+        2,
+        3
+      ],
+      [
+        false,
+        true,
+        false,
+        true
+      ]
+    ],
+    [
+      [
+        1.25
+      ],
+      [
+        true
+      ]
+    ],
+    [
+      [
+        1.26
+      ],
+      [
+        false
+      ]
+    ]
+  ],
+  "live": [
+    2,
+    3,
+    2
+  ],
+  "clock": [
+    5.0,
+    12.0,
+    105.0,
+    105.25
+  ],
+  "rectangles": [
+    [
+      [
+        1920,
+        1088
+      ],
+      [
+        1280,
+        720
+      ],
+      [
+        1920,
+        1080
+      ],
+      [
+        1280,
+        720,
+        0,
+        0
+      ]
+    ],
+    [
+      [
+        1920,
+        1088
+      ],
+      [
+        1920,
+        1080
+      ],
+      [
+        1920,
+        1080
+      ],
+      [
+        1920,
+        1080,
+        0,
+        0
+      ]
+    ],
+    [
+      [
+        1440,
+        1080
+      ],
+      [
+        1280,
+        720
+      ],
+      null,
+      [
+        960,
+        720,
+        160,
+        0
+      ]
+    ],
+    [
+      [
+        1440,
+        1080
+      ],
+      [
+        1920,
+        1080
+      ],
+      null,
+      [
+        1440,
+        1080,
+        240,
+        0
+      ]
+    ],
+    [
+      [
+        640,
+        480
+      ],
+      [
+        1280,
+        720
+      ],
+      null,
+      [
+        960,
+        720,
+        160,
+        0
+      ]
+    ],
+    [
+      [
+        640,
+        480
+      ],
+      [
+        1920,
+        1080
+      ],
+      null,
+      [
+        1440,
+        1080,
+        240,
+        0
+      ]
+    ],
+    [
+      [
+        1280,
+        600
+      ],
+      [
+        1280,
+        720
+      ],
+      null,
+      [
+        1280,
+        600,
+        0,
+        60
+      ]
+    ],
+    [
+      [
+        1280,
+        600
+      ],
+      [
+        1920,
+        1080
+      ],
+      null,
+      [
+        1920,
+        900,
+        0,
+        90
+      ]
+    ],
+    [
+      [
+        3840,
+        1600
+      ],
+      [
+        1920,
+        1080
+      ],
+      null,
+      [
+        1920,
+        800,
+        0,
+        140
+      ]
+    ]
+  ],
+  "decoded": [
+    [
+      [
+        100,
+        200,
+        300
+      ],
+      [
+        102
+      ],
+      [],
+      [
+        100
+      ],
+      [
+        200,
+        300
+      ],
+      0
+    ],
+    [
+      [
+        -768,
+        -512,
+        -256,
+        0
+      ],
+      [
+        999232,
+        999488,
+        999744,
+        1000000
+      ],
+      [
+        -768,
+        -512,
+        -256
+      ],
+      [
+        0
+      ],
+      [],
+      1000000
+    ]
+  ],
+  "opus": [
+    2.125,
+    2.145,
+    2.165,
+    2.185
+  ]
+}
