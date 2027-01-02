@@ -1120,3 +1120,22 @@ pub(crate) fn resampler_for(output: &AVFrame, input: &AVFrame) -> crate::Result<
         Ok(rsmpeg::swresample::SwrContext::from_raw(std::ptr::NonNull::new(context).expect("checked above")))
     }
 }
+
+pub(crate) fn codec_name(id: ffi::AVCodecID) -> String {
+    // SAFETY: FFmpeg returns a static NUL-terminated name, even for unknown codecs.
+    unsafe { CStr::from_ptr(ffi::avcodec_get_name(id)) }.to_string_lossy().into_owned()
+}
+
+pub(crate) fn bitmap(id: ffi::AVCodecID) -> bool {
+    // SAFETY: the descriptor is static if present.
+    unsafe { ffi::avcodec_descriptor_get(id).as_ref() }
+        .is_some_and(|d| d.props & ffi::AV_CODEC_PROP_BITMAP_SUB as i32 != 0)
+}
+
+pub(crate) fn tag(stream: &ffi::AVStream, key: &CStr) -> Option<String> {
+    // SAFETY: the stream owns the dictionary and its strings throughout the copy.
+    unsafe {
+        let entry = ffi::av_dict_get(stream.metadata, key.as_ptr(), std::ptr::null(), 0).as_ref()?;
+        Some(CStr::from_ptr(entry.value).to_string_lossy().into_owned())
+    }
+}

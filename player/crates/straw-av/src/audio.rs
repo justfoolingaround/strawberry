@@ -247,6 +247,20 @@ mod tests {
         out
     }
 
+    #[test]
+    fn media_audio_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tone.wav");
+        std::fs::write(&path, wav(8000, 8000)).unwrap();
+        let url = path.to_str().unwrap();
+        let options = OpenOptions::default();
+        let info = crate::describe::probe(url, &options).unwrap();
+        assert!(info.video.is_none());
+        let a = info.audio.unwrap();
+        assert_eq!(a.codec, "pcm_s16le");
+        assert_eq!((a.channels, a.sample_rate, a.bitrate), (1, 8000, Some(128_000)));
+        assert!(crate::describe::still(url, &options, 0.0, 640).unwrap().is_none());
+    }
     /// The packets, and how many were out before `finish`.
     fn opus_of(rate: u32, samples: u32) -> (Vec<OpusPacket>, usize) {
         let dir = tempfile::tempdir().unwrap();

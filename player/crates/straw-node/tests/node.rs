@@ -448,3 +448,29 @@ async fn beyond_loopback_only_when_told() {
     config.allow_remote = true;
     assert!(Node::new(config).bind().await.is_ok());
 }
+
+#[tokio::test]
+async fn media_routes() {
+    let h = start().await;
+    for path in ["/v1/probe", "/v1/still"] {
+        let url = format!("http://{}{path}", h.addr);
+        let body = if path.ends_with("still") { json!({"url":"clip","at":0}) } else { json!({"url":"clip"}) };
+        assert_eq!(h.http.post(&url).json(&body).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let res = h.http.post(&url).header("Authorization", PASSWORD).json(&body).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        if path.ends_with("still") {
+            assert_eq!(res.headers()["content-type"], "image/jpeg");
+            assert_eq!(res.bytes().await.unwrap().as_ref(), [255, 216, 255, 217]);
+        } else {
+            assert_eq!(res.json::<Value>().await.unwrap()["video"]["codec"], "h264");
+        }
+        let mut empty = body;
+        empty["url"] = json!("");
+        assert_eq!(h.call(Method::POST, path, Some(empty)).await.0, StatusCode::BAD_REQUEST);
+    }
+    for body in
+        [json!({"url":"x","at":-1}), json!({"url":"x","at":0,"maxWidth":15}), json!({"url":"x","at":0,"maxWidth":1921})]
+    {
+        assert_eq!(h.call(Method::POST, "/v1/still", Some(body)).await.0, StatusCode::BAD_REQUEST);
+    }
+}

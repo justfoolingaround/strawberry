@@ -1,5 +1,39 @@
 {
   "$defs": {
+    "AudioInfo": {
+      "description": "Audio track details.",
+      "properties": {
+        "bitrate": {
+          "description": "Track bits per second.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "channels": {
+          "description": "Channel count.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "codec": {
+          "description": "FFmpeg codec name.",
+          "type": "string"
+        },
+        "sampleRate": {
+          "description": "Samples per second.",
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "codec",
+        "sampleRate",
+        "channels",
+        "bitrate"
+      ],
+      "type": "object"
+    },
     "Codecs": {
       "description": "Codec names, as FFmpeg-independent strings (e.g. `\"H264\"`).",
       "properties": {
@@ -461,6 +495,55 @@
         }
       ]
     },
+    "MediaInfo": {
+      "description": "Tracks and duration of a source.",
+      "properties": {
+        "audio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Best audio."
+        },
+        "duration": {
+          "description": "Length in seconds when known.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "subtitles": {
+          "description": "Subtitle tracks in container order.",
+          "items": {
+            "$ref": "#/$defs/SubtitleInfo"
+          },
+          "type": "array"
+        },
+        "video": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VideoInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Best video excluding cover art."
+        }
+      },
+      "required": [
+        "duration",
+        "video",
+        "audio",
+        "subtitles"
+      ],
+      "type": "object"
+    },
     "Memory": {
       "description": "Memory usage in [`Stats`].",
       "properties": {
@@ -883,6 +966,38 @@
       ],
       "type": "object"
     },
+    "ProbeRequest": {
+      "additionalProperties": false,
+      "description": "Source to inspect.",
+      "properties": {
+        "headers": {
+          "default": [],
+          "description": "HTTP request headers.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "url": {
+          "description": "Source URL or local path.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
     "Ready": {
       "description": "`op: ready`.",
       "properties": {
@@ -1135,6 +1250,50 @@
       ],
       "type": "object"
     },
+    "StillRequest": {
+      "additionalProperties": false,
+      "description": "Source and time for a JPEG.",
+      "properties": {
+        "at": {
+          "description": "Seconds from the beginning.",
+          "format": "double",
+          "type": "number"
+        },
+        "headers": {
+          "default": [],
+          "description": "HTTP request headers.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "maxWidth": {
+          "default": 640,
+          "description": "Maximum width in pixels.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "url": {
+          "description": "Source URL or local path.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "at"
+      ],
+      "type": "object"
+    },
     "StreamMode": {
       "description": "Go Live or camera.",
       "oneOf": [
@@ -1304,6 +1463,57 @@
           "type": "string"
         }
       ]
+    },
+    "SubtitleInfo": {
+      "description": "One subtitle stream.",
+      "properties": {
+        "codec": {
+          "description": "FFmpeg codec name.",
+          "type": "string"
+        },
+        "default": {
+          "description": "Selected by default.",
+          "type": "boolean"
+        },
+        "forced": {
+          "description": "Forced display.",
+          "type": "boolean"
+        },
+        "index": {
+          "description": "Stream index in the container.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "language": {
+          "description": "Language tag.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "Text rather than bitmap subtitles.",
+          "type": "boolean"
+        },
+        "title": {
+          "description": "Title tag.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "index",
+        "codec",
+        "language",
+        "title",
+        "default",
+        "forced",
+        "text"
+      ],
+      "type": "object"
     },
     "Subtitles": {
       "additionalProperties": false,
@@ -1631,6 +1841,59 @@
           "type": "string"
         }
       ]
+    },
+    "VideoInfo": {
+      "description": "Video track details.",
+      "properties": {
+        "bFrames": {
+          "description": "Whether the decoder reports frame reordering.",
+          "type": "boolean"
+        },
+        "bitrate": {
+          "description": "Track or container bits per second.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "codec": {
+          "description": "FFmpeg codec name.",
+          "type": "string"
+        },
+        "fps": {
+          "description": "Average pictures per second.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "height": {
+          "description": "Coded height.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "pixelFormat": {
+          "description": "FFmpeg pixel format name.",
+          "type": "string"
+        },
+        "width": {
+          "description": "Coded width.",
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "codec",
+        "width",
+        "height",
+        "fps",
+        "bitrate",
+        "pixelFormat",
+        "bFrames"
+      ],
+      "type": "object"
     },
     "VoiceServer": {
       "additionalProperties": false,

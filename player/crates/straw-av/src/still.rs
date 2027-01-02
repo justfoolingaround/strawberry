@@ -14,8 +14,11 @@ pub fn jpeg(picture: &Frame, max_width: i32, quality: i32) -> Result<Vec<u8>> {
     if desc.memory != Memory::System {
         return Err(AvError::Invalid("a preview needs a system-memory picture".into()));
     }
-    let width = (desc.width.min(max_width.max(16)) / 2) * 2;
-    let height = ((i64::from(desc.height) * i64::from(width) / i64::from(desc.width.max(1))) as i32 / 2 * 2).max(2);
+    let width = (desc.width.min(max_width.max(16)) / 2 * 2).max(2);
+    let sar = desc.sample_aspect;
+    let aspect = if sar.num > 0 && sar.den > 0 { f64::from(sar.den) / f64::from(sar.num) } else { 1.0 };
+    let height = f64::from(desc.height) * f64::from(width) * aspect / f64::from(desc.width.max(1));
+    let height = ((height / 2.0).round() as i32).clamp(1, i32::MAX / 2) * 2;
     let mut chain = Chain::new(
         picture,
         Rational::new(1, 25),
@@ -50,6 +53,17 @@ mod tests {
     use rsmpeg::avutil::AVFrame;
 
     use super::*;
+
+    #[test]
+    fn media_sample_aspect() {
+        let frame = crate::fixture::pictures(160, 96, 10, 1.0, 1).unwrap().pop().unwrap();
+        let mut chain = Chain::new(&frame, Rational::new(1, 10), "setsar=2/1").unwrap();
+        let mut frames = Vec::new();
+        chain.push(Some(frame), &mut frames).unwrap();
+        let bytes = jpeg(&frames[0], 81, 5).unwrap();
+        let sof = bytes.windows(2).position(|w| w == [255, 192]).unwrap();
+        assert_eq!(&bytes[sof + 5..sof + 9], &[0, 24, 0, 80]);
+    }
 
     #[test]
     fn a_picture_becomes_a_small_jpeg_of_the_same_shape() {

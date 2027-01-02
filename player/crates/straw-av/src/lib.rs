@@ -9,6 +9,7 @@
 pub mod audio;
 pub mod codec;
 pub mod decode;
+pub mod describe;
 pub mod encode;
 pub mod error;
 pub mod filter;

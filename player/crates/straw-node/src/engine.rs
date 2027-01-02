@@ -10,14 +10,18 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use straw_protocol::{
-    Codecs, Cpu, Device, Event, EventMessage, GuildId, Memory, Player, PlayerState, PlayerUpdate, PlayerUpdateMessage,
-    ServerMessage, StreamStats,
+    Codecs, Cpu, Device, Event, EventMessage, GuildId, MediaInfo, Memory, Player, PlayerState, PlayerUpdate,
+    PlayerUpdateMessage, ProbeRequest, ServerMessage, StillRequest, StreamStats,
 };
 
 use crate::error::ApiError;
 
 /// The media side of a node: makes one [`EnginePlayer`] per guild and reports on the machine.
 pub trait Engine: Send + Sync + 'static {
+    /// Describe a source without a session.
+    fn probe(&self, request: ProbeRequest) -> BoxFuture<'_, Result<MediaInfo, ApiError>>;
+    /// Take a JPEG without a session.
+    fn still(&self, request: StillRequest) -> BoxFuture<'_, Result<Bytes, ApiError>>;
     /// Makes the player for `guild`, owned by Discord user `user` (the session's `User-Id`,
     /// needed to identify on voice). It reports events through `events` until destroyed.
     ///

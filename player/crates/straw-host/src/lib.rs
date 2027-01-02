@@ -4,6 +4,7 @@
 
 pub mod clock;
 pub mod forward;
+mod media;
 pub mod player;
 pub mod routes;
 
@@ -11,8 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
-use straw_node::{Engine, EngineInfo, EnginePlayer, EngineStats, EventSink};
-use straw_protocol::{Codecs, Cpu, Device, GuildId, Memory, StreamStats};
+use bytes::Bytes;
+use futures_util::future::BoxFuture;
+use straw_node::{ApiError, Engine, EngineInfo, EnginePlayer, EngineStats, EventSink};
+use straw_protocol::{Codecs, Cpu, Device, GuildId, MediaInfo, Memory, ProbeRequest, StillRequest, StreamStats};
 
 pub use player::HostPlayer;
 pub use routes::Routes;
@@ -49,6 +52,7 @@ impl Rate {
 
 /// The engine the node serves.
 pub struct Host {
+    media: media::Media,
     routes: Routes,
     players: Mutex<Vec<Watched>>,
     /// The process's CPU time (clock ticks) at the last `stats`, and when.
@@ -59,7 +63,7 @@ impl Host {
     /// An engine using `routes`.
     #[must_use]
     pub fn new(routes: Routes) -> Self {
-        Self { routes, players: Mutex::new(Vec::new()), cpu: Mutex::new(None) }
+        Self { media: media::Media::new(), routes, players: Mutex::new(Vec::new()), cpu: Mutex::new(None) }
     }
 
     /// This process's share of the whole machine since the last call, 0..=1.
@@ -91,6 +95,12 @@ fn cpu_ticks() -> Option<u64> {
 }
 
 impl Engine for Host {
+    fn probe(&self, request: ProbeRequest) -> BoxFuture<'_, Result<MediaInfo, ApiError>> {
+        Box::pin(self.media.probe(request))
+    }
+    fn still(&self, request: StillRequest) -> BoxFuture<'_, Result<Bytes, ApiError>> {
+        Box::pin(self.media.still(request))
+    }
     fn create(&self, guild: GuildId, user: &str, events: EventSink) -> Box<dyn EnginePlayer> {
         let player = HostPlayer::new(guild.clone(), user, self.routes.clone(), events);
         if let Ok(mut players) = self.players.lock() {

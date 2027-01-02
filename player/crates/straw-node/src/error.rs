@@ -25,6 +25,10 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    /// 422: the source could not be processed.
+    pub fn unprocessable(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNPROCESSABLE_ENTITY, message)
+    }
     /// An error with any status.
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self { status, message: message.into() }

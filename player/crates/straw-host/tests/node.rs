@@ -189,3 +189,48 @@ async fn updates_that_cannot_apply_are_refused_whole() {
     assert_eq!(status, StatusCode::OK);
     assert!(info["codecs"]["encode"].as_array().unwrap().iter().any(|c| c == "H264"), "{info}");
 }
+
+#[tokio::test]
+async fn media_real_clip() {
+    let h = start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.mp4");
+    straw_av::fixture::make_clip(&path, 160, 96, 10, 2.0, straw_av::codec::Codec::H264).unwrap();
+    let (status, info) = h.call(Method::POST, "/v1/probe", Some(json!({"url":path}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["video"]["codec"], "h264");
+    assert_eq!(info["video"]["width"], 160);
+    assert!(info["duration"].as_f64().unwrap() > 1.8);
+    let res = h
+        .http
+        .post(format!("http://{}/v1/still", h.base))
+        .header("Authorization", PASSWORD)
+        .json(&json!({"url":path,"at":1.1,"maxWidth":81}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/jpeg");
+    let bytes = res.bytes().await.unwrap();
+    assert!(bytes.starts_with(&[255, 216]) && bytes.ends_with(&[255, 217]));
+    let sof = bytes.windows(2).position(|w| w == [255, 192]).unwrap();
+    assert_eq!(&bytes[sof + 5..sof + 9], &[0, 48, 0, 80]);
+}
+
+#[tokio::test]
+async fn media_failure_is_private() {
+    let h = start().await;
+    for route in ["probe", "still"] {
+        let mut body =
+            json!({"url":"file:///hidden-dir/secret.mp4?token=private","headers":[["X-Secret","confidential"]]});
+        if route == "still" {
+            body["at"] = json!(0);
+        }
+        let (status, error) = h.call(Method::POST, &format!("/v1/{route}"), Some(body)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(error["message"].is_string());
+        for secret in ["file:", "hidden-dir", "secret", "token", "private", "X-Secret", "confidential"] {
+            assert!(!error.to_string().contains(secret));
+        }
+    }
+}

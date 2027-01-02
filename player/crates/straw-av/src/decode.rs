@@ -158,12 +158,29 @@ impl Decoder {
     /// One at a time matters: a hardware decoder's pictures are its own buffers,
     /// and one holding them all (as a drain would) starves it into a hang.
     pub fn send(&mut self, packet: Option<&Packet>, each: &mut dyn FnMut(Frame) -> Result<()>) -> Result<()> {
+        self.send_until(packet, &mut |frame| {
+            each(frame)?;
+            Ok(false)
+        })
+        .map(|_| ())
+    }
+
+    /// Stop even mid-drain when a still has reached its picture or budget.
+    pub(crate) fn send_until(
+        &mut self,
+        packet: Option<&Packet>,
+        stop: &mut dyn FnMut(Frame) -> Result<bool>,
+    ) -> Result<bool> {
         let packet = packet.map(|packet| &packet.0);
         for _ in 0..FULL_RETRIES {
             match self.context.send_packet(packet) {
-                Ok(()) => return self.receive(each).map(|_| ()),
+                Ok(()) => return self.receive(stop).map(|(done, _)| done),
                 Err(RsmpegError::DecoderFullError) => {
-                    if self.receive(each)? == 0 {
+                    let (done, count) = self.receive(stop)?;
+                    if done {
+                        return Ok(true);
+                    }
+                    if count == 0 {
                         std::thread::sleep(FULL_PAUSE);
                     }
                 }
@@ -173,15 +190,17 @@ impl Decoder {
         Err(AvError::Invalid("the decoder stopped taking packets".into()))
     }
 
-    fn receive(&mut self, each: &mut dyn FnMut(Frame) -> Result<()>) -> Result<usize> {
+    fn receive(&mut self, stop: &mut dyn FnMut(Frame) -> Result<bool>) -> Result<(bool, usize)> {
         let mut count = 0;
         loop {
             match self.context.receive_frame() {
                 Ok(frame) => {
                     count += 1;
-                    each(Frame::of(frame))?;
+                    if stop(Frame::of(frame))? {
+                        return Ok((true, count));
+                    }
                 }
-                Err(RsmpegError::DecoderDrainError | RsmpegError::DecoderFlushedError) => return Ok(count),
+                Err(RsmpegError::DecoderDrainError | RsmpegError::DecoderFlushedError) => return Ok((false, count)),
                 Err(source) => return Err(AvError::Ffmpeg { what: "receive frame", source }),
             }
         }

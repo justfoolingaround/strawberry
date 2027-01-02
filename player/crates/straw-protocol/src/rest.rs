@@ -5,7 +5,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::redact::Shown;
+use crate::redact::{HeadersShown, Shown, UrlShown};
 use crate::state::VideoCodec;
 use crate::track::TrackRequest;
 
@@ -312,4 +312,129 @@ pub struct ErrorBody {
     pub message: String,
     /// The request path.
     pub path: String,
+}
+
+fn default_width() -> i32 {
+    640
+}
+
+/// Source to inspect.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProbeRequest {
+    /// Source URL or local path.
+    pub url: String,
+    /// HTTP request headers.
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
+}
+impl fmt::Debug for ProbeRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProbeRequest")
+            .field("url", &UrlShown(&self.url))
+            .field("headers", &HeadersShown(self.headers.len()))
+            .finish()
+    }
+}
+
+/// Source and time for a JPEG.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StillRequest {
+    /// Source URL or local path.
+    pub url: String,
+    /// HTTP request headers.
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
+    /// Seconds from the beginning.
+    pub at: f64,
+    /// Maximum width in pixels.
+    #[serde(default = "default_width")]
+    pub max_width: i32,
+}
+impl fmt::Debug for StillRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StillRequest")
+            .field("url", &UrlShown(&self.url))
+            .field("headers", &HeadersShown(self.headers.len()))
+            .field("at", &self.at)
+            .field("max_width", &self.max_width)
+            .finish()
+    }
+}
+
+/// Tracks and duration of a source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaInfo {
+    /// Length in seconds when known.
+    #[schemars(schema_with = "Option::<f64>::json_schema")]
+    pub duration: Option<f64>,
+    /// Best video excluding cover art.
+    #[schemars(schema_with = "Option::<VideoInfo>::json_schema")]
+    pub video: Option<VideoInfo>,
+    /// Best audio.
+    #[schemars(schema_with = "Option::<AudioInfo>::json_schema")]
+    pub audio: Option<AudioInfo>,
+    /// Subtitle tracks in container order.
+    pub subtitles: Vec<SubtitleInfo>,
+}
+
+/// Video track details.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoInfo {
+    /// FFmpeg codec name.
+    pub codec: String,
+    /// Coded width.
+    pub width: i32,
+    /// Coded height.
+    pub height: i32,
+    /// Average pictures per second.
+    #[schemars(schema_with = "Option::<f64>::json_schema")]
+    pub fps: Option<f64>,
+    /// Track or container bits per second.
+    #[schemars(schema_with = "Option::<i64>::json_schema")]
+    pub bitrate: Option<i64>,
+    /// FFmpeg pixel format name.
+    pub pixel_format: String,
+    /// Whether the decoder reports frame reordering.
+    pub b_frames: bool,
+}
+
+/// Audio track details.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioInfo {
+    /// FFmpeg codec name.
+    pub codec: String,
+    /// Samples per second.
+    pub sample_rate: i32,
+    /// Channel count.
+    pub channels: i32,
+    /// Track bits per second.
+    #[schemars(schema_with = "Option::<i64>::json_schema")]
+    pub bitrate: Option<i64>,
+}
+
+/// One subtitle stream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleInfo {
+    /// Stream index in the container.
+    pub index: usize,
+    /// FFmpeg codec name.
+    pub codec: String,
+    /// Language tag.
+    #[schemars(schema_with = "Option::<String>::json_schema")]
+    pub language: Option<String>,
+    /// Title tag.
+    #[schemars(schema_with = "Option::<String>::json_schema")]
+    pub title: Option<String>,
+    /// Selected by default.
+    pub default: bool,
+    /// Forced display.
+    pub forced: bool,
+    /// Text rather than bitmap subtitles.
+    pub text: bool,
 }

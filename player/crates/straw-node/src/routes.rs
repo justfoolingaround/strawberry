@@ -10,8 +10,9 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router, middleware};
 use secrecy::SecretString;
 use straw_protocol::{
-    GuildId, Info, Player, PlayerUpdate, PlayerUpdateMessage, PlayerUpdateQuery, RefreshResponse, ServerMessage,
-    SessionId, SessionInfo, SessionUpdate, SkipRequest, SkipResponse, Stats, TrackRequest, VERSION,
+    GuildId, Info, MediaInfo, Player, PlayerUpdate, PlayerUpdateMessage, PlayerUpdateQuery, ProbeRequest,
+    RefreshResponse, ServerMessage, SessionId, SessionInfo, SessionUpdate, SkipRequest, SkipResponse, Stats,
+    StillRequest, TrackRequest, VERSION,
 };
 
 use crate::AppState;
@@ -31,6 +32,8 @@ pub(crate) fn router(app: Arc<AppState>, password: Arc<SecretString>) -> Router 
     Router::new()
         .route("/v1/websocket", get(socket::upgrade))
         .route("/v1/info", get(info))
+        .route("/v1/probe", post(probe))
+        .route("/v1/still", post(still))
         .route("/v1/stats", get(stats))
         .route("/v1/sessions/{session}", patch(update_session))
         .route("/v1/sessions/{session}/players", get(list_players))
@@ -214,4 +217,27 @@ async fn preview(State(app): App, Path((id, guild)): PlayerPath) -> Result<Respo
     let (_, slot) = app.slot(&id, &guild)?;
     let jpeg = slot.player.preview().ok_or_else(|| ApiError::not_found("No preview yet"))?;
     Ok(([(CONTENT_TYPE, "image/jpeg")], jpeg).into_response())
+}
+
+fn check_url(url: &str) -> Result<(), ApiError> {
+    if url.trim().is_empty() {
+        return Err(ApiError::bad_request("url is required"));
+    }
+    Ok(())
+}
+
+async fn probe(State(app): App, JsonBody(request): JsonBody<ProbeRequest>) -> Result<Json<MediaInfo>, ApiError> {
+    check_url(&request.url)?;
+    app.engine.probe(request).await.map(Json)
+}
+
+async fn still(State(app): App, JsonBody(request): JsonBody<StillRequest>) -> Result<Response, ApiError> {
+    check_url(&request.url)?;
+    if !request.at.is_finite() || request.at < 0.0 {
+        return Err(ApiError::bad_request("at must be finite and non-negative"));
+    }
+    if !(16..=1920).contains(&request.max_width) {
+        return Err(ApiError::bad_request("maxWidth must be within 16..=1920"));
+    }
+    Ok(([(CONTENT_TYPE, "image/jpeg")], app.engine.still(request).await?).into_response())
 }

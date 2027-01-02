@@ -11,9 +11,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use straw_protocol::{
-    Codecs, Cpu, Device, Event, Exception, GuildId, Plan, Player, PlayerState, PlayerStream, PlayerUpdate, PlayerVoice,
-    ResourceReleased, Severity, TrackEnd, TrackEndReason, TrackException, TrackInfo, TrackKind, TrackRequest,
-    TrackStart, VideoCodec,
+    Codecs, Cpu, Device, Event, Exception, GuildId, MediaInfo, Plan, Player, PlayerState, PlayerStream, PlayerUpdate,
+    PlayerVoice, ProbeRequest, ResourceReleased, Severity, StillRequest, TrackEnd, TrackEndReason, TrackException,
+    TrackInfo, TrackKind, TrackRequest, TrackStart, VideoCodec,
 };
 use tokio::time::Instant;
 
@@ -42,6 +42,27 @@ impl FakeEngine {
 }
 
 impl Engine for FakeEngine {
+    fn probe(&self, _: ProbeRequest) -> BoxFuture<'_, Result<MediaInfo, ApiError>> {
+        Box::pin(async {
+            Ok(MediaInfo {
+                duration: Some(60.0),
+                video: Some(straw_protocol::VideoInfo {
+                    codec: "h264".into(),
+                    width: 1280,
+                    height: 720,
+                    fps: Some(30.0),
+                    bitrate: None,
+                    pixel_format: "yuv420p".into(),
+                    b_frames: false,
+                }),
+                audio: None,
+                subtitles: vec![],
+            })
+        })
+    }
+    fn still(&self, _: StillRequest) -> BoxFuture<'_, Result<Bytes, ApiError>> {
+        Box::pin(async { Ok(Bytes::from_static(FAKE_JPEG)) })
+    }
     fn create(&self, guild: GuildId, _user: &str, events: EventSink) -> Box<dyn EnginePlayer> {
         Box::new(FakePlayer(Arc::new(Shared { guild, sink: events, state: Mutex::new(State::default()) })))
     }

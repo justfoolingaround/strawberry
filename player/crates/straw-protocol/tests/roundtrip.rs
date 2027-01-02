@@ -272,3 +272,16 @@ fn skip_refresh_error_bodies() {
     let _: ErrorBody = roundtrip(&json!({"timestamp": 1, "status": 400, "error": "Bad Request",
         "message": "bad", "path": "/v1/sessions/s/players/42"}));
 }
+
+#[test]
+fn media_requests_redact_and_default() {
+    use straw_protocol::{ProbeRequest, StillRequest};
+    let mut body = json!({"url":"https://example.org/secret?secret","headers":[["X-secret","secret"]]});
+    let probe: ProbeRequest = roundtrip(&body);
+    body["at"] = json!(1.25);
+    let still: StillRequest = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(still.max_width, 640);
+    body["maxWidth"] = json!(640);
+    assert_eq!(still, roundtrip(&body));
+    assert!(!format!("{probe:?}{still:?}").contains("secret"));
+}

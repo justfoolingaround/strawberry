@@ -20,8 +20,9 @@ pub use message::{
 pub use message::{Event, EventMessage, PlayerUpdateMessage, Ready, ServerMessage};
 pub use redact::redact_url;
 pub use rest::{
-    Codecs, Cpu, Device, ErrorBody, Info, Memory, Plan, PlayerUpdate, PlayerUpdateQuery, RefreshResponse, SessionInfo,
-    SessionUpdate, SkipRequest, SkipResponse, Stats, StreamMode, StreamServer, StreamStats, VoiceServer,
+    AudioInfo, Codecs, Cpu, Device, ErrorBody, Info, MediaInfo, Memory, Plan, PlayerUpdate, PlayerUpdateQuery,
+    ProbeRequest, RefreshResponse, SessionInfo, SessionUpdate, SkipRequest, SkipResponse, Stats, StillRequest,
+    StreamMode, StreamServer, StreamStats, SubtitleInfo, VideoInfo, VoiceServer,
 };
 pub use state::{Connection, Player, PlayerState, PlayerStream, PlayerVoice, VideoCodec};
 pub use track::{Latency, SubtitleFormat, Subtitles, TrackInfo, TrackKind, TrackRequest};
@@ -37,6 +38,12 @@ pub fn schema() -> serde_json::Value {
         ($($t:ty),* $(,)?) => { $( generator.subschema_for::<$t>(); )* };
     }
     add!(
+        ProbeRequest,
+        StillRequest,
+        MediaInfo,
+        VideoInfo,
+        AudioInfo,
+        SubtitleInfo,
         ServerMessage,
         Ready,
         PlayerUpdateMessage,

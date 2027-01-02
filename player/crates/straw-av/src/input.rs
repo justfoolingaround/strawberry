@@ -96,7 +96,7 @@ const NETWORK_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// An opened source.
 pub struct Input {
-    context: AVFormatContextInput,
+    pub(crate) context: AVFormatContextInput,
     /// Its video track (absent only when opened audio-only).
     pub video: Option<Track>,
     /// Its audio track, if it has one.
@@ -115,7 +115,18 @@ fn track(context: &AVFormatContextInput, kind: ffi::AVMediaType) -> Result<Optio
     let Some((index, _)) = context.find_best_stream(kind).at("find a track")? else {
         return Ok(None);
     };
-    let stream = &context.streams()[index];
+    let streams = context.streams();
+    let attached = ffi::AV_DISPOSITION_ATTACHED_PIC as i32;
+    let index = if streams[index].disposition & attached != 0 {
+        let Some(other) = streams.iter().position(|s| s.codecpar().codec_type == kind && s.disposition & attached == 0)
+        else {
+            return Ok(None);
+        };
+        other
+    } else {
+        index
+    };
+    let stream = &streams[index];
     Ok(Some(Track {
         index,
         parameters: StreamParams(stream.codecpar().clone()),
@@ -159,6 +170,14 @@ impl Input {
 
     /// Open `url` (a path or a network address) as `options` say.
     pub fn open_with(url: &str, options: &OpenOptions) -> Result<Self> {
+        let input = Self::inspect(url, options)?;
+        if input.video.is_none() && !(options.audio_only && input.audio.is_some()) {
+            return Err(AvError::Invalid(if options.audio_only { "no audio track" } else { "no video track" }.into()));
+        }
+        Ok(input)
+    }
+
+    pub(crate) fn inspect(url: &str, options: &OpenOptions) -> Result<Self> {
         let address = CString::new(url).map_err(|_| AvError::Invalid("a NUL in the address".into()))?;
         let cancel = options.cancel.clone().unwrap_or_default();
         let network = url.contains("://") && !url.starts_with("file:");
@@ -166,9 +185,6 @@ impl Input {
         let (context, cut) = open_input(&address, &pairs, &cancel, options.begin)?;
         let video = track(&context, ffi::AVMEDIA_TYPE_VIDEO)?;
         let audio = track(&context, ffi::AVMEDIA_TYPE_AUDIO)?;
-        if video.is_none() && !(options.audio_only && audio.is_some()) {
-            return Err(AvError::Invalid(if options.audio_only { "no audio track" } else { "no video track" }.into()));
-        }
         let duration = (context.duration > 0)
             .then(|| context.duration as f64 / f64::from(ffi::AV_TIME_BASE) + cut.map_or(0.0, |c| c.length));
         let start = (context.start_time != ffi::AV_NOPTS_VALUE)
