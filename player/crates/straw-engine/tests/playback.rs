@@ -357,6 +357,117 @@ async fn hls_starts_where_it_is_asked_to_in_both_kinds_of_segment() {
     }
 }
 
+/// Answer HTTP with what `body` gives for a path (`here.m3u8` leads to `live.m3u8`), keeping
+/// connections open as servers do; returns the address.
+fn serve(body: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", server.local_addr().unwrap());
+    let body = Arc::new(body);
+    std::thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let body = Arc::clone(&body);
+            std::thread::spawn(move || {
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(std::result::Result::ok);
+                while let Some(asked) = lines.next() {
+                    lines.by_ref().take_while(|line| !line.is_empty()).for_each(drop);
+                    let path = asked.split(' ').nth(1).unwrap_or_default().trim_start_matches('/');
+                    let (status, body) = match path {
+                        "here.m3u8" => ("302 Found\r\nLocation: /live.m3u8", Vec::new()),
+                        _ => ("200 OK", body(path)),
+                    };
+                    let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n", body.len());
+                    // The reader may have left already: nothing to do about it here.
+                    if stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    address
+}
+
+/// Servers name HLS media as they like (`.fmp4`), and browsers play it: so does this.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hls_plays_whatever_its_files_are_called() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = dir.path().join("index.m3u8");
+    straw_av::fixture::make_hls(&list, 320, 240, 30, 4.0, true).unwrap();
+    let text = std::fs::read_to_string(&list).unwrap();
+    assert!(text.contains(".m4s") && text.contains(".mp4"), "{text}");
+    std::fs::write(&list, text.replace(".m4s", ".fmp4").replace(".mp4", ".fmp4")).unwrap();
+    for file in std::fs::read_dir(dir.path()).unwrap().flatten().map(|f| f.path()) {
+        if file != list {
+            std::fs::rename(&file, file.with_extension("fmp4")).unwrap();
+        }
+    }
+    let sent = Arc::new(Mutex::new(Sent::default()));
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let player = spawn(output(), Box::new(Collect(Arc::clone(&sent))), events_tx, cancel.clone());
+    let folder = dir.path().to_owned();
+    let url = format!("{}/index.m3u8", serve(move |name| std::fs::read(folder.join(name)).unwrap_or_default()));
+    player.commands.send(Command::Play(TrackSpec { id: "n".into(), url, ..TrackSpec::default() })).await.unwrap();
+    assert_eq!(next_event(&mut events).await, Event::Start("n".into()));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    cancel.cancel();
+    player.join().await;
+    assert!(sent.lock().unwrap().video.len() > 5);
+}
+
+/// A low-latency live stream is played by its parts, from close to the newest, each once, to its
+/// end; also where the playlist's address leads to another, as it does with many servers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_low_latency_stream_is_followed_part_by_part() {
+    use std::fmt::Write;
+    const PART: f64 = 2.0;
+    let dir = tempfile::tempdir().unwrap();
+    straw_av::fixture::make_hls(&dir.path().join("index.m3u8"), 320, 240, 30, 12.0, true).unwrap();
+    for start in ["master.m3u8", "here.m3u8"] {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (folder, log, began) = (dir.path().to_owned(), Arc::clone(&asked), Instant::now());
+        // Four parts of two seconds are out at first, and then one every two seconds; three make
+        // a segment. The whole segments are listed by a name that is not there.
+        let address = serve(move |name| {
+            if name == "master.m3u8" {
+                return b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlive.m3u8\n".to_vec();
+            }
+            if name != "live.m3u8" {
+                log.lock().unwrap().push(name.to_owned());
+                return std::fs::read(folder.join(name)).unwrap_or_default();
+            }
+            let out = (4 + (began.elapsed().as_secs_f64() / PART) as usize).min(6);
+            let mut text = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:5\n\
+                #EXT-X-SERVER-CONTROL:PART-HOLD-BACK=3\n#EXT-X-PART-INF:PART-TARGET=2\n#EXT-X-MAP:URI=\"init.mp4\"\n"
+                .to_owned();
+            for part in 0..out {
+                writeln!(text, "#EXT-X-PART:DURATION=2,URI=\"index{part}.m4s\",INDEPENDENT=YES").unwrap();
+                if part % 3 == 2 {
+                    text += "#EXTINF:6,\nwhole.m4s\n";
+                }
+            }
+            text += if out == 6 { "#EXT-X-ENDLIST\n" } else { "#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"next.m4s\"\n" };
+            text.into_bytes()
+        });
+        let sent = Arc::new(Mutex::new(Sent::default()));
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let player = spawn(output(), Box::new(Collect(Arc::clone(&sent))), events_tx, CancellationToken::new());
+        let url = format!("{address}/{start}");
+        let track = TrackSpec { id: "l".into(), url, live: true, ..TrackSpec::default() };
+        player.commands.send(Command::Play(track)).await.unwrap();
+        assert_eq!(next_event(&mut events).await, Event::Start("l".into()), "{start}");
+        let end = tokio::time::timeout(Duration::from_secs(20), next_event(&mut events)).await;
+        assert!(matches!(end, Ok(Event::End(_, EndReason::Finished))), "{start}: {end:?}");
+        drop(player);
+        let parts: Vec<_> =
+            asked.lock().unwrap().iter().filter(|n| !n.is_empty() && *n != "init.mp4").cloned().collect();
+        assert_eq!(parts, ["index2.m4s", "index3.m4s", "index4.m4s", "index5.m4s"], "{start}");
+        let pictures = sent.lock().unwrap().video.len();
+        assert!((230..=245).contains(&pictures), "{start}: {pictures} pictures in eight seconds");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn released_media_is_flushed_on_a_seek_replace_or_stop_but_not_at_the_end() {
     let dir = tempfile::tempdir().unwrap();
