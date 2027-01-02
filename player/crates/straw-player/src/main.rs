@@ -35,9 +35,12 @@ enum Command {
     /// password comes from `STRAW_PASSWORD`.
     Serve {
         /// Where to listen.
-        #[arg(long, default_value = "127.0.0.1:2339")]
+        #[arg(long, default_value = "127.0.0.1:2339", conflicts_with = "port")]
         bind: std::net::SocketAddr,
-        /// A device survey whose recommended H.264 encoder to use.
+        /// Listen on this loopback port instead (how Straw Link starts the player).
+        #[arg(long)]
+        port: Option<u16>,
+        /// A device survey whose recommended H.264 encoder to use; unset: `$STRAW_SURVEY`.
         #[arg(long)]
         survey: Option<PathBuf>,
         /// Use this H.264 encoder instead (`software`, `h264_v4l2m2m`, `h264_nvenc`, ...).
@@ -345,7 +348,11 @@ fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::new(format!("{wanted},{HEADER_LOGGERS}")))
         .init();
     match cli.command {
-        Command::Serve { bind, survey, h264_encoder } => serve(bind, survey.as_deref(), h264_encoder.as_deref()),
+        Command::Serve { bind, port, survey, h264_encoder } => {
+            let bind = port.map_or(bind, |port| std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+            let survey = survey.or_else(|| std::env::var_os("STRAW_SURVEY").map(PathBuf::from));
+            serve(bind, survey.as_deref(), h264_encoder.as_deref())
+        }
         Command::Diag(Diag::Survey { out, bitrates, timeout }) => {
             run_survey(&bar, out.as_deref(), bitrates.as_deref(), Duration::from_secs(timeout))
         }

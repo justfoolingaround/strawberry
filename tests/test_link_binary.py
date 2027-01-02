@@ -7,14 +7,17 @@ import asyncio
 import os
 import socket
 import subprocess
+import time
 import wave
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from typing import cast
 
 import aiohttp
 import pytest
 from pydantic import SecretStr
 from strawberry_link.client import LinkClient, LinkError
+from strawberry_link.facade import StrawLink
 from strawberry_link.models import (
     GuildMessage,
     PlanPatch,
@@ -44,7 +47,8 @@ pytestmark = pytest.mark.skipif(
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
+        address = cast(tuple[str, int], probe.getsockname())
+        return address[1]
 
 
 @pytest.fixture
@@ -63,7 +67,7 @@ def served() -> Iterator[str]:
                     break
             if process.poll() is not None:
                 pytest.fail("straw-player serve exited at start")
-            subprocess.run(["sleep", "0.05"], check=True)
+            time.sleep(0.05)
         yield f"http://127.0.0.1:{port}"
     finally:
         process.terminate()
@@ -152,3 +156,15 @@ async def test_a_stream_without_voice_is_refused(link: LinkClient):
     with pytest.raises(LinkError) as refused:
         _ = await link.update_player(GUILD, PlayerPatch(stream=stream))
     assert refused.value.status == 400
+
+
+async def test_the_app_s_launcher_starts_and_stops_the_binary():
+    link = StrawLink(BINARY)
+    await link.start("42")
+    try:
+        info = await link.client.info()
+        assert info.version == "1"
+        assert link.process is not None
+        assert link.process.info is not None
+    finally:
+        await link.close()
