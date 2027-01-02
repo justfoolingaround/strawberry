@@ -1,0 +1,21 @@
+[package]
+name = "straw-diag"
+description = "Straw Player's device survey: measure every decoder and encoder, recommend what to stream with."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+straw-av.workspace = true
+process-wrap.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

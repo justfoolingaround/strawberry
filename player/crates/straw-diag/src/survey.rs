@@ -1,0 +1,340 @@
+//! Probing everything a device offers, and recommending what to stream with.
+//!
+//! The same decisions as the Python client's `core/media/probe/survey.py`, in the
+//! same order, so a device gets the same advice from either.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use straw_av::SOFTWARE;
+use straw_av::fit::ScaleMode;
+
+use crate::constants::{
+    DECODER_SAVING_CORES, DECODER_SAVING_SHARE, ENCODE_SIZES, H264_FAMILY, H264_SOURCE_CODECS, HEADROOM,
+    PAIRS_PER_POINT, PLAN_POINTS, PROBE_FPS, SCALER_POINT, SLOW_SOFTWARE_REALTIME, SURVEY_VERSION, TRANSITION_POINTS,
+};
+use crate::models::{
+    PlanPoint, ProbeJob, ProbeKind, ProbeResult, Qualified, Recommendation, Survey, first_max_by_key, first_min_by_key,
+};
+
+/// The bitrate a stream of this width, height and rate is encoded at.
+pub type Bitrate<'a> = &'a dyn Fn(i32, i32, i32) -> i64;
+
+/// What the survey needs from the machine: its codecs and who it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Host {
+    /// Encoders to try, software first.
+    pub encoders: Vec<String>,
+    /// Decoders to try, software first.
+    pub decoders: Vec<String>,
+    /// The CPU architecture.
+    pub machine: String,
+    /// Logical CPUs.
+    pub cpus: i32,
+    /// The measuring software's name and version.
+    pub player: String,
+    /// The linked libavcodec's version.
+    pub libavcodec: String,
+}
+
+/// One survey's probes, in order, with what came of each.
+struct Run<'a> {
+    runner: &'a mut dyn FnMut(&ProbeJob) -> ProbeResult,
+    progress: &'a mut dyn FnMut(&ProbeResult),
+    bitrate: Option<Bitrate<'a>>,
+    results: Vec<ProbeResult>,
+}
+
+impl Run<'_> {
+    fn run(&mut self, mut job: ProbeJob) -> ProbeResult {
+        if let Some(bitrate) = self.bitrate
+            && matches!(job.kind, ProbeKind::Encode | ProbeKind::Pipeline)
+        {
+            job.bitrate = bitrate(job.width, job.height, job.fps);
+        }
+        let result = (self.runner)(&job);
+        // The scratch clip's path names the temp folder (and maybe the user).
+        let mut kept = result.clone();
+        kept.job.clip.clear();
+        (self.progress)(&kept);
+        self.results.push(kept);
+        result
+    }
+}
+
+/// Encode speed by encoder (in the order tried) and height.
+type Speeds = Vec<(String, BTreeMap<i32, f64>)>;
+
+fn encoders(run: &mut Run, names: &[String]) -> Speeds {
+    let mut speeds: Speeds = Vec::new();
+    for name in names {
+        for (width, height) in ENCODE_SIZES {
+            let mut job = ProbeJob::new(ProbeKind::Encode, width, height, PROBE_FPS);
+            job.encoder.clone_from(name);
+            let result = run.run(job);
+            if result.ok() {
+                match speeds.iter_mut().find(|(n, _)| n == name) {
+                    Some((_, by)) => {
+                        by.insert(height, result.fps);
+                    }
+                    None => speeds.push((name.clone(), BTreeMap::from([(height, result.fps)]))),
+                }
+            } else if result.reason != "refused" {
+                break;
+            }
+        }
+    }
+    speeds
+}
+
+fn decoders(run: &mut Run, names: &[String], clips: &[(PlanPoint, String)]) -> Vec<String> {
+    let Some((largest, clip)) = first_max_by_key(clips, |(p, _)| (p.height, p.fps)) else {
+        return vec![SOFTWARE.into()];
+    };
+    let mut working = Vec::new();
+    for name in names {
+        let mut job = ProbeJob::new(ProbeKind::Decode, largest.width, largest.height, largest.fps);
+        job.decoder.clone_from(name);
+        job.clip.clone_from(clip);
+        if run.run(job).ok() {
+            working.push(name.clone());
+        }
+    }
+    if working.is_empty() { vec![SOFTWARE.into()] } else { working }
+}
+
+/// Pairs worth timing at `point`: fast encoders first, hardware decoders first.
+fn pairs(point: PlanPoint, speeds: &Speeds, decoders: &[String]) -> Vec<(String, String)> {
+    let top = |by: &BTreeMap<i32, f64>| by.keys().copied().max().unwrap_or(0);
+    let fastest = |by: &BTreeMap<i32, f64>| by.values().copied().fold(f64::MIN, f64::max);
+    let mut able: Vec<&(String, BTreeMap<i32, f64>)> =
+        speeds.iter().filter(|(n, by)| point.height <= top(by) || n == SOFTWARE).collect();
+    able.sort_by(|a, b| {
+        let key =
+            |(_, by): &&(String, BTreeMap<i32, f64>)| -by.get(&point.height).copied().unwrap_or_else(|| fastest(by));
+        key(a).total_cmp(&key(b))
+    });
+    let mut ordered: Vec<&String> = decoders.iter().collect();
+    ordered.sort_by_key(|n| n.as_str() == SOFTWARE);
+    let mut made = Vec::new();
+    for (encoder, _) in able {
+        for decoder in &ordered {
+            made.push((encoder.clone(), (*decoder).clone()));
+        }
+    }
+    made.truncate(PAIRS_PER_POINT);
+    made
+}
+
+/// Every pair that makes `point` (from `clip`, of `source` when that is not
+/// `point`) with headroom, cheapest first.
+fn qualify(
+    run: &mut Run,
+    point: PlanPoint,
+    clip: &str,
+    pairs: &[(String, String)],
+    scale: ScaleMode,
+    source: Option<PlanPoint>,
+) -> Vec<Qualified> {
+    let mut found = Vec::new();
+    for (encoder, decoder) in pairs {
+        let mut job = ProbeJob::new(ProbeKind::Pipeline, point.width, point.height, point.fps);
+        job.encoder.clone_from(encoder);
+        job.decoder.clone_from(decoder);
+        job.scale = scale;
+        clip.clone_into(&mut job.clip);
+        let result = run.run(job);
+        if !result.ok() || result.realtime < HEADROOM {
+            continue;
+        }
+        found.push(Qualified {
+            point,
+            encoder: encoder.clone(),
+            decoder: decoder.clone(),
+            realtime: result.realtime,
+            cores: result.cores,
+            source,
+        });
+    }
+    found.sort_by(|a, b| a.cores.total_cmp(&b.cores));
+    found
+}
+
+type Found = Vec<(PlanPoint, Vec<Qualified>)>;
+
+fn is_found(found: &Found, point: &PlanPoint) -> bool {
+    found.iter().any(|(p, _)| p == point)
+}
+
+/// What the largest clip becomes when it cannot be sent whole: decoding it costs
+/// more than a clip of the size sent (and a Pi scales in software).
+fn transitions(
+    run: &mut Run,
+    clips: &[(PlanPoint, String)],
+    found: &Found,
+    speeds: &Speeds,
+    decoders: &[String],
+    scale: ScaleMode,
+) -> Vec<Qualified> {
+    let Some((top, top_clip)) = first_max_by_key(clips, |(p, _)| p.area_rate()) else {
+        return Vec::new();
+    };
+    if is_found(found, top) {
+        return Vec::new();
+    }
+    let mut smaller: Vec<PlanPoint> =
+        clips.iter().map(|(p, _)| *p).filter(|p| p != top && p.area_rate() < top.area_rate()).collect();
+    smaller.sort_by_key(|p| (!is_found(found, p), -p.area_rate()));
+    let mut made = Vec::new();
+    for point in smaller.into_iter().take(TRANSITION_POINTS) {
+        if !made.is_empty() && !is_found(found, &point) {
+            break; // something made it already; the rest are only fallbacks
+        }
+        let pairs = pairs(point, speeds, decoders);
+        let cheapest = qualify(run, point, top_clip, &pairs, scale, Some(*top));
+        made.extend(cheapest.into_iter().take(1));
+    }
+    made
+}
+
+/// The cheap scaler when software alone is short of CPU at 720p30.
+fn scale(run: &mut Run, clips: &[(PlanPoint, String)]) -> ScaleMode {
+    let point = SCALER_POINT;
+    let Some((_, clip)) = clips.iter().find(|(p, _)| *p == point) else {
+        return ScaleMode::Bicubic;
+    };
+    let mut job = ProbeJob::new(ProbeKind::Pipeline, point.width, point.height, point.fps);
+    job.clip.clone_from(clip);
+    let result = run.run(job);
+    if !result.ok() || result.realtime < SLOW_SOFTWARE_REALTIME { ScaleMode::FastBilinear } else { ScaleMode::Bicubic }
+}
+
+fn cheapest(found: &[Qualified], hardware: bool) -> Option<&Qualified> {
+    let picked: Vec<&Qualified> = found.iter().filter(|q| (q.decoder != SOFTWARE) == hardware).collect();
+    first_min_by_key(&picked, |q| q.cores).copied()
+}
+
+/// The hardware decoder, where it qualifies and saves real CPU; else software.
+fn decoder(found: &Found, cpus: i32) -> String {
+    let enough = DECODER_SAVING_CORES.max(DECODER_SAVING_SHARE * f64::from(cpus));
+    for (_, pairs) in found {
+        let Some(hard) = cheapest(pairs, true) else { continue };
+        match cheapest(pairs, false) {
+            Some(soft) if soft.cores - hard.cores < enough => {}
+            _ => return hard.decoder.clone(),
+        }
+    }
+    SOFTWARE.into()
+}
+
+fn said(q: &Qualified) -> String {
+    format!("{}: {} -> {}, {:.2}x real time on {:.2} cores", q.point.label(), q.decoder, q.encoder, q.realtime, q.cores)
+}
+
+/// One encoder and decoder for every point, the cheapest that qualify.
+fn recommend(found: &Found, scale: ScaleMode, cpus: i32) -> Recommendation {
+    if found.is_empty() {
+        return Recommendation {
+            scale,
+            rationale: vec!["nothing kept up with headroom; staying on software at 480p30".into()],
+            ..Recommendation::default()
+        };
+    }
+    let decoder = decoder(found, cpus);
+    let mut chosen: Vec<Qualified> = Vec::new();
+    for (_, pairs) in found {
+        let same: Vec<Qualified> = pairs.iter().filter(|q| q.decoder == decoder).cloned().collect();
+        let pool = if same.is_empty() { pairs.clone() } else { same };
+        if let Some(q) = first_min_by_key(&pool, |q| q.cores) {
+            chosen.push(q.clone());
+        }
+    }
+    let top = first_max_by_key(&chosen, |q| q.point.area_rate()).expect("found is not empty").clone();
+    let hardware = decoder != SOFTWARE;
+    Recommendation {
+        encoder: top.encoder,
+        decoders: if hardware { vec![(H264_FAMILY.into(), decoder)] } else { Vec::new() },
+        scale,
+        rationale: chosen.iter().map(said).collect(),
+        qualified: chosen,
+        prefer_codecs: if hardware { H264_SOURCE_CODECS.iter().map(|c| (*c).to_owned()).collect() } else { Vec::new() },
+        transitions: Vec::new(),
+    }
+}
+
+fn clips(run: &mut Run, scratch: &Path) -> Vec<(PlanPoint, String)> {
+    let mut made = Vec::new();
+    for (width, height, fps) in PLAN_POINTS {
+        let path = scratch.join(format!("clip-{width}x{height}-{fps}.mp4")).to_string_lossy().into_owned();
+        let mut job = ProbeJob::new(ProbeKind::Fixture, width, height, fps);
+        job.clip.clone_from(&path);
+        if run.run(job).ok() {
+            made.push((PlanPoint { width, height, fps }, path));
+        }
+    }
+    made
+}
+
+fn with_transitions(mut advice: Recommendation, transitions: Vec<Qualified>) -> Recommendation {
+    for q in &transitions {
+        let from = q.source.map_or_else(|| "?".to_owned(), |s| s.label());
+        advice.rationale.push(format!(
+            "from {from}: {} on {} -> {}, {:.2}x real time on {:.2} cores",
+            q.point.label(),
+            q.decoder,
+            q.encoder,
+            q.realtime,
+            q.cores
+        ));
+    }
+    advice.transitions = transitions;
+    advice
+}
+
+/// Probe this device and recommend how it should stream.
+///
+/// `runner` runs each probe (in a child process, for real); `progress` hears each
+/// result as it comes; `bitrate(width, height, fps)` is what the stream would use.
+/// Clips are written under `scratch`. `made_at` is left for the caller to stamp.
+pub fn survey(
+    host: &Host,
+    scratch: &Path,
+    runner: &mut dyn FnMut(&ProbeJob) -> ProbeResult,
+    progress: &mut dyn FnMut(&ProbeResult),
+    bitrate: Option<Bitrate>,
+) -> Survey {
+    let mut run = Run { runner, progress, bitrate, results: Vec::new() };
+    tracing::info!(encoders = ?host.encoders, decoders = ?host.decoders, "surveying");
+    let clips = clips(&mut run, scratch);
+    let speeds = encoders(&mut run, &host.encoders);
+    let working = decoders(&mut run, &host.decoders, &clips);
+    let scale = scale(&mut run, &clips);
+    let mut found: Found = Vec::new();
+    let mut rates: Vec<i32> = clips.iter().map(|(p, _)| p.fps).collect();
+    rates.sort_unstable_by(|a, b| b.cmp(a));
+    rates.dedup();
+    for fps in rates {
+        let mut same_rate: Vec<&(PlanPoint, String)> = clips.iter().filter(|(p, _)| p.fps == fps).collect();
+        same_rate.sort_by_key(|(p, _)| -p.height);
+        for (point, clip) in same_rate {
+            let pairs = pairs(*point, &speeds, &working);
+            let made = qualify(&mut run, *point, clip, &pairs, scale, None);
+            if !made.is_empty() {
+                found.push((*point, made));
+                break;
+            }
+        }
+    }
+    let moves = transitions(&mut run, &clips, &found, &speeds, &working, scale);
+    let recommendation = with_transitions(recommend(&found, scale, host.cpus), moves);
+    Survey {
+        version: SURVEY_VERSION,
+        machine: host.machine.clone(),
+        cpus: host.cpus,
+        pyav: host.player.clone(),
+        libavcodec: host.libavcodec.clone(),
+        results: run.results,
+        recommendation,
+        made_at: 0.0,
+    }
+}

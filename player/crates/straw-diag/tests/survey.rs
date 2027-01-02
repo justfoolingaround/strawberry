@@ -1,0 +1,296 @@
+//! What the measurements recommend, from a scripted runner rather than real probes.
+//! Ported from the Python client's `tests/test_probe.py`, with the same numbers.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use straw_av::SOFTWARE;
+use straw_av::fit::ScaleMode;
+use straw_diag::survey::{Host, survey};
+use straw_diag::{PlanPoint, ProbeJob, ProbeKind, ProbeResult, ProbeStatus, Survey};
+
+const V4L2: &str = "h264_v4l2m2m";
+const NVENC: &str = "h264_nvenc";
+const CUVID: &str = "h264_cuvid";
+
+type Pipeline = (&'static str, &'static str, i32, i32);
+
+/// A runner that answers from tables, and remembers what it was asked.
+#[derive(Default)]
+struct Script {
+    encodes: HashMap<(&'static str, i32), f64>,
+    pipelines: HashMap<Pipeline, (f64, f64)>,
+    from_top: HashMap<Pipeline, (f64, f64)>,
+    decoders: Vec<&'static str>,
+    refused: Vec<(&'static str, i32)>,
+    asked: Vec<ProbeJob>,
+}
+
+impl Script {
+    fn answer(&mut self, job: &ProbeJob) -> ProbeResult {
+        self.asked.push(job.clone());
+        let ok = |status| ProbeResult::new(job.clone(), status);
+        match job.kind {
+            ProbeKind::Fixture => ok(ProbeStatus::Ok),
+            ProbeKind::Decode => {
+                let mut result = ok(if self.decoders.contains(&job.decoder.as_str()) {
+                    ProbeStatus::Ok
+                } else {
+                    ProbeStatus::Failed
+                });
+                result.reason = "x".into();
+                result
+            }
+            ProbeKind::Encode => {
+                if self.refused.iter().any(|(e, h)| *e == job.encoder && *h == job.height) {
+                    let mut result = ok(ProbeStatus::Failed);
+                    result.reason = "refused".into();
+                    return result;
+                }
+                let Some(fps) =
+                    self.encodes.iter().find(|((e, h), _)| *e == job.encoder && *h == job.height).map(|(_, f)| *f)
+                else {
+                    let mut result = ok(ProbeStatus::Failed);
+                    result.reason = "driver_too_old".into();
+                    return result;
+                };
+                let mut result = ok(ProbeStatus::Ok);
+                result.fps = fps;
+                result
+            }
+            ProbeKind::Pipeline => {
+                let own = format!("clip-{}x{}-{}.mp4", job.width, job.height, job.fps);
+                let table = if job.clip.ends_with(&own) { &self.pipelines } else { &self.from_top };
+                let (realtime, cores) = table
+                    .iter()
+                    .find(|((e, d, h, f), _)| {
+                        *e == job.encoder && *d == job.decoder && *h == job.height && *f == job.fps
+                    })
+                    .map_or((0.0, 0.0), |(_, v)| *v);
+                let mut result = ok(if realtime > 0.0 { ProbeStatus::Ok } else { ProbeStatus::Failed });
+                result.realtime = realtime;
+                result.cores = cores;
+                result
+            }
+        }
+    }
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn run(script: &mut Script, encoders: &[&str], decoders: &[&str], cpus: i32) -> Survey {
+    let host = Host {
+        encoders: names(encoders),
+        decoders: names(decoders),
+        machine: "test".into(),
+        cpus,
+        player: "straw-player test".into(),
+        libavcodec: "0.0.0".into(),
+    };
+    survey(&host, Path::new("/tmp/scratch"), &mut |job| script.answer(job), &mut |_| {}, None)
+}
+
+fn point(width: i32, height: i32, fps: i32) -> PlanPoint {
+    PlanPoint { width, height, fps }
+}
+
+/// A Pi 4: its one H.264 block cannot decode and encode 1080p60 together.
+fn pi_like() -> Script {
+    let (hw, sw) = (V4L2, SOFTWARE);
+    Script {
+        encodes: HashMap::from([((sw, 720), 60.0), ((sw, 1080), 25.0), ((hw, 720), 166.0), ((hw, 1080), 75.0)]),
+        decoders: vec![sw, hw],
+        pipelines: HashMap::from([
+            ((hw, hw, 1080, 60), (0.97, 0.8)),
+            ((hw, sw, 1080, 60), (0.95, 3.3)),
+            ((hw, hw, 720, 60), (1.32, 0.77)),
+            ((hw, sw, 720, 60), (2.00, 2.54)),
+            ((hw, hw, 1080, 30), (1.28, 0.81)),
+            ((hw, sw, 1080, 30), (1.95, 3.23)),
+            ((sw, sw, 720, 30), (2.5, 3.9)),
+        ]),
+        // Measured on a Pi 4 from a 1080p60 source, 2027-01-01.
+        from_top: HashMap::from([
+            ((hw, hw, 1080, 30), (0.69, 0.53)),
+            ((hw, sw, 1080, 30), (1.39, 3.34)),
+            ((hw, sw, 720, 60), (0.81, 3.02)),
+            ((hw, sw, 720, 30), (1.14, 3.03)),
+        ]),
+        ..Script::default()
+    }
+}
+
+#[test]
+fn probes_run_at_the_stream_s_bitrate_and_report_no_private_paths() {
+    let mut script = pi_like();
+    let host = Host {
+        encoders: names(&[V4L2]),
+        decoders: names(&[SOFTWARE]),
+        machine: "test".into(),
+        cpus: 4,
+        player: "p".into(),
+        libavcodec: "0".into(),
+    };
+    let mut heard = Vec::new();
+    let bitrate = |w: i32, h: i32, fps: i32| i64::from(w * h * fps / 100);
+    let made = survey(
+        &host,
+        Path::new("/tmp/s"),
+        &mut |job| script.answer(job),
+        &mut |r| heard.push(r.clone()),
+        Some(&bitrate),
+    );
+    assert!(!heard.is_empty() && heard.iter().all(|r| r.job.clip.is_empty()));
+    assert!(made.results.iter().all(|r| r.job.clip.is_empty()));
+    assert!(script.asked.iter().any(|j| !j.clip.is_empty()), "the probes themselves get the clip");
+    let timed: Vec<&ProbeJob> =
+        script.asked.iter().filter(|j| matches!(j.kind, ProbeKind::Encode | ProbeKind::Pipeline)).collect();
+    assert!(!timed.is_empty() && timed.iter().all(|j| j.bitrate == i64::from(j.width * j.height * j.fps / 100)));
+    assert!(script.asked.iter().filter(|j| j.kind == ProbeKind::Fixture).all(|j| j.bitrate == 0));
+}
+
+#[test]
+fn a_pi_streams_720p60_and_1080p30_on_its_media_block() {
+    let made = run(&mut pi_like(), &[SOFTWARE, V4L2], &[SOFTWARE, V4L2], 4);
+    let advice = made.recommendation;
+    assert_eq!(advice.encoder, V4L2);
+    assert_eq!(advice.decoders, vec![("h264".to_owned(), V4L2.to_owned())]);
+    let labels: Vec<String> = advice.qualified.iter().map(|q| q.point.label()).collect();
+    assert_eq!(labels, ["720p60", "1080p30"]);
+    assert_eq!(advice.best(60), Some(point(1280, 720, 60)));
+    assert_eq!(advice.best(30), Some(point(1920, 1080, 30)));
+    assert_eq!(advice.prefer_codecs, ["avc1"], "fetch what the block can decode");
+}
+
+#[test]
+fn a_pi_measures_what_a_1080p60_source_can_become() {
+    let mut script = pi_like();
+    let made = run(&mut script, &[SOFTWARE, V4L2], &[SOFTWARE, V4L2], 4);
+    let moves = &made.recommendation.transitions;
+    let said: Vec<(String, &str, &str)> =
+        moves.iter().map(|q| (q.point.label(), q.decoder.as_str(), q.encoder.as_str())).collect();
+    assert_eq!(said, [("1080p30".to_owned(), SOFTWARE, V4L2)]);
+    assert_eq!(moves[0].source, Some(point(1920, 1080, 60)));
+    assert!((moves[0].realtime - 1.39).abs() < 1e-9);
+    assert!(made.recommendation.rationale.iter().any(|why| why.contains("from 1080p60: 1080p30")));
+    let from_top: std::collections::HashSet<(i32, i32)> = script
+        .asked
+        .iter()
+        .filter(|j| j.kind == ProbeKind::Pipeline && j.clip.ends_with("clip-1920x1080-60.mp4"))
+        .map(|j| (j.height, j.fps))
+        .collect();
+    for wanted in [(1080, 60), (1080, 30), (720, 60)] {
+        assert!(from_top.contains(&wanted), "{wanted:?} was not measured from the big clip");
+    }
+}
+
+#[test]
+fn a_device_that_sends_its_largest_clip_whole_measures_no_transitions() {
+    let mut script = Script {
+        encodes: HashMap::from([((NVENC, 720), 275.0), ((NVENC, 1080), 160.0)]),
+        pipelines: HashMap::from([((NVENC, SOFTWARE, 1080, 60), (2.53, 1.27))]),
+        from_top: HashMap::from([((NVENC, SOFTWARE, 1080, 30), (3.0, 1.0))]),
+        ..Script::default()
+    };
+    let made = run(&mut script, &[SOFTWARE, NVENC], &[SOFTWARE], 12);
+    assert!(made.recommendation.transitions.is_empty());
+    let top: Vec<(i32, i32)> = script
+        .asked
+        .iter()
+        .filter(|j| j.kind == ProbeKind::Pipeline && j.clip.ends_with("clip-1920x1080-60.mp4"))
+        .map(|j| (j.height, j.fps))
+        .collect();
+    assert!(top.iter().all(|p| *p == (1080, 60)) && !top.is_empty());
+}
+
+#[test]
+fn each_rate_stops_at_the_largest_size_that_keeps_up() {
+    let mut script = pi_like();
+    let made = run(&mut script, &[SOFTWARE, V4L2], &[SOFTWARE, V4L2], 4);
+    let timed: Vec<(i32, i32)> =
+        script.asked.iter().filter(|j| j.kind == ProbeKind::Pipeline).map(|j| (j.height, j.fps)).collect();
+    assert!(!timed.contains(&(480, 30)) && timed.contains(&(720, 30)));
+    assert!(made.results.iter().all(|r| r.job.clip.is_empty()), "temporary paths are not kept in the survey");
+}
+
+#[test]
+fn a_hardware_decoder_saving_little_of_a_big_cpu_is_left_out() {
+    let mut script = Script {
+        encodes: HashMap::from([((NVENC, 720), 275.0), ((NVENC, 1080), 160.0), ((SOFTWARE, 1080), 223.0)]),
+        decoders: vec![SOFTWARE, CUVID],
+        pipelines: HashMap::from([
+            ((NVENC, CUVID, 1080, 60), (2.65, 1.36)),
+            ((NVENC, SOFTWARE, 1080, 60), (2.53, 1.27 + 0.6)),
+            ((NVENC, CUVID, 1080, 30), (2.62, 0.78)),
+            ((NVENC, SOFTWARE, 1080, 30), (3.23, 0.92)),
+            ((SOFTWARE, SOFTWARE, 720, 30), (3.6, 1.0)),
+        ]),
+        ..Script::default()
+    };
+    let made = run(&mut script, &[SOFTWARE, NVENC], &[SOFTWARE, CUVID], 12);
+    let advice = made.recommendation;
+    assert!(advice.decoders.is_empty() && advice.prefer_codecs.is_empty());
+    assert_eq!(advice.encoder, NVENC);
+    assert!(advice.qualified.iter().all(|q| q.decoder == SOFTWARE));
+}
+
+#[test]
+fn an_encoder_refusing_one_size_is_still_timed_at_the_next() {
+    let mut script =
+        Script { encodes: HashMap::from([((V4L2, 1080), 75.0)]), refused: vec![(V4L2, 720)], ..Script::default() };
+    let _ = run(&mut script, &[SOFTWARE, V4L2], &[SOFTWARE], 4);
+    let sizes: Vec<i32> =
+        script.asked.iter().filter(|j| j.kind == ProbeKind::Encode && j.encoder == V4L2).map(|j| j.height).collect();
+    assert_eq!(sizes, [720, 1080]);
+}
+
+#[test]
+fn an_encoder_failing_for_good_is_not_timed_again() {
+    let mut script = Script::default();
+    let _ = run(&mut script, &[SOFTWARE, NVENC], &[SOFTWARE], 4);
+    let sizes: Vec<i32> =
+        script.asked.iter().filter(|j| j.kind == ProbeKind::Encode && j.encoder == NVENC).map(|j| j.height).collect();
+    assert_eq!(sizes, [720]);
+}
+
+#[test]
+fn nothing_keeping_up_leaves_software_at_the_fallback() {
+    let mut script = Script { encodes: HashMap::from([((SOFTWARE, 720), 30.0)]), ..Script::default() };
+    let made = run(&mut script, &[SOFTWARE], &[SOFTWARE], 4);
+    let advice = made.recommendation;
+    assert_eq!(advice.encoder, SOFTWARE);
+    assert!(advice.qualified.is_empty());
+    assert!(advice.rationale[0].contains("480p30"));
+    assert_eq!(advice.best(60), None);
+}
+
+#[test]
+fn a_cpu_short_of_time_at_720p30_gets_the_cheap_scaler() {
+    let mut slow = Script {
+        encodes: HashMap::from([((SOFTWARE, 720), 60.0)]),
+        pipelines: HashMap::from([((SOFTWARE, SOFTWARE, 720, 30), (1.5, 3.9))]),
+        ..Script::default()
+    };
+    assert_eq!(run(&mut slow, &[SOFTWARE], &[SOFTWARE], 4).recommendation.scale, ScaleMode::FastBilinear);
+    let mut quick = Script {
+        encodes: HashMap::from([((SOFTWARE, 720), 60.0)]),
+        pipelines: HashMap::from([((SOFTWARE, SOFTWARE, 720, 30), (2.5, 1.0))]),
+        ..Script::default()
+    };
+    assert_eq!(run(&mut quick, &[SOFTWARE], &[SOFTWARE], 4).recommendation.scale, ScaleMode::Bicubic);
+}
+
+#[test]
+fn the_survey_is_the_python_client_s_json() {
+    let made = run(&mut pi_like(), &[SOFTWARE, V4L2], &[SOFTWARE, V4L2], 4);
+    let value: serde_json::Value = serde_json::to_value(&made).unwrap();
+    for key in ["version", "machine", "cpus", "pyav", "libavcodec", "results", "recommendation", "made_at"] {
+        assert!(value.get(key).is_some(), "missing {key}");
+    }
+    let first = &value["results"][0];
+    assert_eq!(first["job"]["kind"], "fixture");
+    assert_eq!(first["status"], "ok");
+    assert_eq!(value["recommendation"]["decoders"][0][1], V4L2);
+}
