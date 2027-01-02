@@ -1,4 +1,7 @@
-"""Run from repository root using .venv/bin/python. No hardware or network."""
+"""Run from repository root using .venv/bin/python. No hardware or network.
+
+The Python it imports left the repository when Straw Link took over: run it in a
+checkout of commit 9754ebf. The JSON beside it is what the Rust tests read."""
 
 import json
 from fractions import Fraction

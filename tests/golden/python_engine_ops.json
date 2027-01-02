@@ -1,0 +1,164 @@
+{
+  "go_live": {
+    "0": {
+      "max_dave_protocol_version": 1,
+      "server_id": "1000000000000001000",
+      "session_id": "fake-session-0",
+      "streams": [
+        {
+          "quality": 100,
+          "rid": "100",
+          "type": "screen"
+        }
+      ],
+      "token": "fake-stream-token",
+      "user_id": "158049329150427136",
+      "video": true
+    },
+    "1": {
+      "codecs": [
+        {
+          "clockRate": 48000,
+          "name": "opus",
+          "payload_type": 120,
+          "priority": 1000,
+          "type": "audio"
+        },
+        {
+          "clockRate": 90000,
+          "decode": true,
+          "encode": true,
+          "name": "H264",
+          "payload_type": 105,
+          "priority": 3000,
+          "rtx_payload_type": 106,
+          "type": "video"
+        }
+      ],
+      "data": {
+        "mode": "aead_aes256_gcm_rtpsize"
+      },
+      "experiments": [
+        "fake_experiment"
+      ],
+      "protocol": "udp"
+    },
+    "12": {
+      "audio_ssrc": "ssrc",
+      "rtx_ssrc": "ssrc",
+      "streams": [
+        {
+          "active": true,
+          "max_bitrate": 10000000,
+          "max_framerate": 30,
+          "max_resolution": {
+            "height": 240,
+            "type": "fixed",
+            "width": 320
+          },
+          "quality": 100,
+          "rid": "100",
+          "rtx_ssrc": "ssrc",
+          "ssrc": "ssrc",
+          "type": "video"
+        }
+      ],
+      "video_ssrc": "ssrc"
+    },
+    "5": {
+      "delay": 0,
+      "speaking": 2,
+      "ssrc": "ssrc"
+    }
+  },
+  "voice": {
+    "0": {
+      "max_dave_protocol_version": 1,
+      "server_id": "100000000000000001",
+      "session_id": "fake-session-0",
+      "streams": [
+        {
+          "quality": 100,
+          "rid": "100",
+          "type": "video"
+        }
+      ],
+      "token": "fake-voice-token",
+      "user_id": "158049329150427136",
+      "video": true
+    },
+    "1": {
+      "codecs": [
+        {
+          "clockRate": 48000,
+          "name": "opus",
+          "payload_type": 120,
+          "priority": 1000,
+          "type": "audio"
+        },
+        {
+          "clockRate": 90000,
+          "decode": true,
+          "encode": true,
+          "name": "H264",
+          "payload_type": 105,
+          "priority": 3000,
+          "rtx_payload_type": 106,
+          "type": "video"
+        },
+        {
+          "clockRate": 90000,
+          "decode": true,
+          "encode": true,
+          "name": "H265",
+          "payload_type": 103,
+          "priority": 2000,
+          "rtx_payload_type": 104,
+          "type": "video"
+        },
+        {
+          "clockRate": 90000,
+          "decode": true,
+          "encode": true,
+          "name": "VP8",
+          "payload_type": 107,
+          "priority": 4000,
+          "rtx_payload_type": 108,
+          "type": "video"
+        },
+        {
+          "clockRate": 90000,
+          "decode": true,
+          "encode": true,
+          "name": "VP9",
+          "payload_type": 109,
+          "priority": 5000,
+          "rtx_payload_type": 110,
+          "type": "video"
+        },
+        {
+          "clockRate": 90000,
+          "decode": true,
+          "encode": true,
+          "name": "AV1",
+          "payload_type": 101,
+          "priority": 1000,
+          "rtx_payload_type": 102,
+          "type": "video"
+        }
+      ],
+      "data": {
+        "mode": "aead_aes256_gcm_rtpsize"
+      },
+      "experiments": [
+        "fake_experiment"
+      ],
+      "protocol": "udp"
+    },
+    "5": {
+      "delay": 0,
+      "speaking": 2,
+      "ssrc": "ssrc"
+    }
+  }
+}

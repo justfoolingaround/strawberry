@@ -1,4 +1,0 @@
-[{"data":{"game":{"displayName":"Fern Forest","streams":{"pageInfo":{"hasNextPage":false},"edges":[
-  {"cursor":"first","node":{"title":"Quiet","viewersCount":3,"broadcaster":{"login":"moss"}}},
-  {"cursor":"second","node":{"title":"Garden tour","viewersCount":1200,"broadcaster":{"login":"fern"}}}
-]}}}}]

@@ -1,35 +1,25 @@
 """End to end through Straw Link: the real `straw-player` against a fake Discord.
 
-The scenarios of `test_e2e_flow.py`, `test_e2e_crypto.py` and `test_e2e_sync.py`, with
-Python keeping only the gateway and the player binary holding the voice and stream
-connections. The viewer judges what it received exactly as it does for the Python engine.
-
-The player is out of process, so it runs on the wall clock: `fast_time` cannot speed it up,
-and these runs take real time. Scenarios that patch the Python engine's internals do not
-apply (see "FakeDiscord parity" in `player/crates/straw-voice/NOTES.md`):
-
-  * `test_aes_is_not_advertised_where_it_cannot_run` and the `only-what-we-cannot-run` case:
-    they hide AES-GCM from Python's libsodium. The player's AES-GCM is software (RustCrypto),
-    so it can always run it; the equivalent here is a server offering nothing we support.
-  * The half-made connection being closed whole: that counts `StreamConnection.close` calls.
+Straw Link keeps only the gateway; the player binary holds the voice and stream connections.
+These are the scenarios the pre-split Python engine passed (its `test_e2e_flow.py`,
+`test_e2e_crypto.py` and `test_e2e_sync.py`), judged by the same viewer. The player runs on
+the wall clock, so these runs take real time. See "FakeDiscord parity" in
+`player/crates/straw-voice/NOTES.md` for the Python-only scenarios that do not carry over.
 """
 
 import asyncio
-import functools
-import threading
+import json
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
 import pytest
+from strawberry_link.gateway import DiscordGateway
+from strawberry_link.tracks import Media, media
 
-from strawberry.core.media.source import PlainSource, Source
-from strawberry.core.signaling.gateway import DiscordGateway
-
-from .support.client import go_live, voice_audio
 from .support.decode import decode_opus, decode_video
 from .support.fake_discord import AES, XCHACHA, FakeDiscord, VoiceSession
-from .support.link_client import NEEDS_PLAYER, link_go_live, link_voice_audio, lost
+from .support.link_client import NEEDS_PLAYER, link_go_live, link_voice_audio
 from .support.media import SYNC_MARKS, make_clip, make_sync_clip
 from .support.sync import (
     LIP_SYNC_SECONDS,
@@ -42,6 +32,9 @@ from .support.sync import (
 )
 
 pytestmark = NEEDS_PLAYER
+
+PYTHON_ENGINE_OPS = Path(__file__).parent / "golden" / "python_engine_ops.json"
+"""The first JSON voice ops the pre-split Python engine sent for the clip (commit 9754ebf)."""
 
 CODECS = ["H264", "H265", "VP8", "VP9", "AV1"]
 
@@ -260,10 +253,8 @@ async def test_pause_holds_the_stream_and_resume_continues_it(fake, clip):
         )
 
 
-async def test_a_pause_event_set_before_the_start_holds_it(fake, clip):
-    pause = threading.Event()
-    pause.set()
-    async with link_go_live(fake, clip, pause_event=pause) as (_, playback, session):
+async def test_paused_from_the_start_holds_it(fake, clip):
+    async with link_go_live(fake, clip, paused=True) as (_, playback, session):
         await asyncio.sleep(1.0)
         assert len(session.video_frames()) <= 1, "it played although paused"
         playback.resume()
@@ -287,7 +278,7 @@ async def test_an_unusable_cipher_fails_fast(monkeypatch, clip, server):
         started = loop.time()
         async with link_go_live(fake, clip) as (_, playback, _session):
             await fake.wait_for(
-                lambda: lost(playback), FAIL_FAST_SECONDS, "the stream to be lost"
+                playback.lost.is_set, FAIL_FAST_SECONDS, "the stream to be lost"
             )
         assert loop.time() - started < FAIL_FAST_SECONDS + 2
         assert not any(s.udp_addr and s.packets for s in fake.voice_sessions)
@@ -311,7 +302,7 @@ async def test_a_server_choosing_a_different_supported_mode_is_followed(
 
 
 async def watched(
-    source: Source, before: Source | None = None, marks: int = len(SYNC_MARKS)
+    source: Media, before: Media | None = None, marks: int = len(SYNC_MARKS)
 ) -> list[float]:
     """Stream `source` through the player (after `before`, switched to as the app does)
     and return the flash-to-beep gaps the viewer saw."""
@@ -327,7 +318,7 @@ async def watched(
                 skip_v = skip_a = 0
                 if before is not None:
                     await asyncio.sleep(1.5)
-                    playback.play_source(source)
+                    playback.play(source)
                     # The switch is a request away, not instant as in process: what
                     # went out before the new item started is the old item's.
                     await fake.wait_for(lambda: playback.started, what="the new item")
@@ -341,13 +332,13 @@ async def watched(
 
 async def test_a_flash_and_its_beep_arrive_together(tmp_path: Path):
     clip = make_sync_clip(tmp_path / "sync.mp4")
-    seen = await watched(PlainSource(str(clip)))
+    seen = await watched(media(str(clip)))
     assert all(abs(g) < LIP_SYNC_SECONDS for g in seen), seen
 
 
 async def test_sound_that_starts_later_than_the_picture_stays_in_step(tmp_path: Path):
     clip = make_sync_clip(tmp_path / "late.mp4", audio_from=1.0)
-    seen = await watched(PlainSource(str(clip)))
+    seen = await watched(media(str(clip)))
     assert all(abs(g) < LIP_SYNC_SECONDS for g in seen), (
         f"{seen}: both streams run on the file's clock, not each on its own"
     )
@@ -356,8 +347,7 @@ async def test_sound_that_starts_later_than_the_picture_stays_in_step(tmp_path: 
 async def test_picture_and_sound_from_separate_files_stay_in_step(tmp_path: Path):
     video = make_sync_clip(tmp_path / "video.mp4", audio=False)
     audio = make_sync_clip(tmp_path / "audio.m4a", video=False, audio_from=1.0)
-    source = await asyncio.to_thread(apart, video, audio)
-    seen = await watched(source)
+    seen = await watched(apart(video, audio))
     assert all(abs(g) < LIP_SYNC_SECONDS for g in seen), (
         f"{seen}: a lookup's two halves share one clock"
     )
@@ -365,8 +355,8 @@ async def test_picture_and_sound_from_separate_files_stay_in_step(tmp_path: Path
 
 async def test_switching_to_an_item_keeps_it_in_step(tmp_path: Path):
     clip = make_sync_clip(tmp_path / "sync.mp4")
-    before = PlainSource(str(make_clip(tmp_path / "before.mp4")))
-    seen = await watched(PlainSource(str(clip)), before)
+    before = media(str(make_clip(tmp_path / "before.mp4")))
+    seen = await watched(media(str(clip)), before)
     assert all(abs(g) < LIP_SYNC_SECONDS for g in seen), seen
 
 
@@ -375,8 +365,7 @@ async def test_starting_part_way_into_separate_files_lands_on_the_same_moment(
 ):
     video = make_sync_clip(tmp_path / "video.mp4", audio=False)
     audio = make_sync_clip(tmp_path / "audio.m4a", video=False, audio_from=1.0)
-    source = await asyncio.to_thread(apart, video, audio)
-    _ = source.seek(2.0)
+    source = apart(video, audio, start=2.0)
     later = [m for m in SYNC_MARKS if m > 2.0]
     seen = await watched(source, marks=len(later))
     assert all(abs(g) < LIP_SYNC_SECONDS for g in seen), (
@@ -391,7 +380,7 @@ _ECHOED = ("t", "address", "port", "rtc_connection_id")
 """Fields that differ between any two runs: clocks, ports and what the server handed out."""
 
 
-def _json_ops(session: VoiceSession) -> dict[int, object]:
+def _json_ops(session: VoiceSession) -> dict[str, object]:
     """The first payload of each JSON op the client sent, SSRCs and addresses masked."""
     masked = {session.ssrc, session.video_ssrc, session.rtx_ssrc}
 
@@ -402,51 +391,36 @@ def _json_ops(session: VoiceSession) -> dict[int, object]:
             return [mask(v) for v in value]
         return "ssrc" if isinstance(value, int) and value in masked else value
 
-    first: dict[int, object] = {}
+    first: dict[str, object] = {}
     for op, payload in session.ops:
         if op in (0, 1, 5) or (
             op == 12 and isinstance(payload, dict) and payload["streams"]
         ):
-            first.setdefault(op, mask(payload))
+            first.setdefault(str(op), mask(payload))
     return first
 
 
-async def test_the_player_says_what_the_python_engine_says(monkeypatch, clip):
-    seen: list[dict[int, object]] = []
-    for drive in (go_live, link_go_live):
-        async with FakeDiscord() as fake:
-            monkeypatch.setattr(
-                DiscordGateway, "DISCORD_API_ENDPOINT", fake.api_endpoint
-            )
-            async with drive(fake, clip) as (_, _, session):
-                await fake.wait_for(
-                    lambda: len(session.video_frames()) >= 5, what="frames"
-                )
-            seen.append(_json_ops(session))
-    python, player = seen
-    assert sorted(player) == sorted(python) == [0, 1, 5, 12]
+def python_engine(kind: str) -> dict[str, object]:
+    return json.loads(PYTHON_ENGINE_OPS.read_text())[kind]
+
+
+async def test_the_player_says_what_the_python_engine_said(fake, clip):
+    async with link_go_live(fake, clip) as (_, _, session):
+        await fake.wait_for(lambda: len(session.video_frames()) >= 5, what="frames")
+    player, python = _json_ops(session), python_engine("go_live")
+    assert sorted(player) == sorted(python) == ["0", "1", "12", "5"]
     for op in python:
         assert player[op] == python[op], f"op {op}"
 
 
-async def test_in_a_voice_channel_the_player_identifies_as_the_python_engine(
-    monkeypatch, clip
+async def test_in_a_voice_channel_the_player_identifies_as_the_python_engine_did(
+    fake, clip
 ):
-    """Speaking (op 5) is left out: Python says 2 (soundshare) on a voice channel, which
-    straw-voice's NOTES.md lists as a suspected defect; the player says 1 (microphone)."""
-    seen: list[dict[int, object]] = []
-    # "auto", as the app's `open_audio` asks: a voice connection offers every codec.
-    python_voice = functools.partial(voice_audio, codec="auto")
-    for drive in (python_voice, link_voice_audio):
-        async with FakeDiscord() as fake:
-            monkeypatch.setattr(
-                DiscordGateway, "DISCORD_API_ENDPOINT", fake.api_endpoint
-            )
-            async with drive(fake, clip) as (_, _, session):
-                await fake.wait_for(
-                    lambda: len(session.audio_frames()) >= 5, what="audio"
-                )
-            seen.append(_json_ops(session))
-    python, player = seen
-    for op in (0, 1):
+    """Speaking (op 5) is left out: Python said 2 (soundshare) on a voice channel, which
+    straw-voice's NOTES.md lists as a suspected defect; the player says 1 (microphone).
+    The Python side asked for "auto", as the app's `open_audio` did: every codec offered."""
+    async with link_voice_audio(fake, clip) as (_, _, session):
+        await fake.wait_for(lambda: len(session.audio_frames()) >= 5, what="audio")
+    player, python = _json_ops(session), python_engine("voice")
+    for op in ("0", "1"):
         assert player[op] == python[op], f"op {op}"

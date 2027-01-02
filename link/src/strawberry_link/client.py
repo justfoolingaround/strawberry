@@ -9,7 +9,6 @@ from typing import cast, final
 import aiohttp
 from pydantic import SecretStr, ValidationError
 
-from strawberry.common.logs import get_logger
 from strawberry_link.constants import (
     API_PREFIX,
     AUTHORIZATION,
@@ -22,6 +21,7 @@ from strawberry_link.constants import (
     SESSION_ID,
     USER_ID,
 )
+from strawberry_link.logs import get_logger
 from strawberry_link.models import (
     PLAYERS,
     SERVER_MESSAGE,

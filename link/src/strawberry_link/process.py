@@ -15,7 +15,6 @@ from typing import cast, final
 import aiohttp
 from pydantic import SecretStr
 
-from strawberry.common.logs import get_logger
 from strawberry_link.constants import (
     API_PREFIX,
     AUTHORIZATION,
@@ -29,7 +28,9 @@ from strawberry_link.constants import (
     RESTART_BACKOFF,
     STABLE_RUN_SECONDS,
     STOP_GRACE_SECONDS,
+    TOKEN_ENV,
 )
+from strawberry_link.logs import get_logger
 from strawberry_link.models import Info
 
 logger = get_logger("link.process")
@@ -49,7 +50,8 @@ def find_binary(configured: Path | None = None) -> Path:
     found = shutil.which(BINARY_NAME)
     if found is None:
         raise PlayerUnavailable(
-            f"{BINARY_NAME} was not found: set {BINARY_ENV} or the configured path"
+            f"{BINARY_NAME} was not found: give its path, set {BINARY_ENV}"
+            + " or put it on PATH"
         )
     return Path(found)
 
@@ -130,6 +132,8 @@ class PlayerProcess:
 
     async def _launch(self) -> Info:
         environment = dict(os.environ)
+        environment["NO_COLOR"] = "1"  # its lines go into our log
+        _ = environment.pop(TOKEN_ENV, None)  # the player never needs the user's token
         environment[PASSWORD_ENV] = self.password.get_secret_value()
         logger.info("starting {} on port {}", self.binary.name, self.port)
         try:
@@ -142,6 +146,7 @@ class PlayerProcess:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                process_group=0,  # a terminal's Ctrl-C is ours to act on, in order
             )
         except OSError as exc:
             raise PlayerUnavailable(

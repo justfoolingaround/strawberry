@@ -561,7 +561,7 @@ class _UdpEndpoint(asyncio.DatagramProtocol):
         self.fake = fake
         self.transport: asyncio.DatagramTransport | None = None
 
-    def connection_made(self, transport) -> None:  # type: ignore[override]
+    def connection_made(self, transport) -> None:
         self.transport = transport
 
     def sendto(self, data: bytes, addr) -> None:
@@ -634,45 +634,7 @@ class FakeDiscord:
             list[dict],
             "stream requests to leave unanswered (Discord loses some, especially one made straight after deleting the same stream)",
         ] = []
-        self.private_channels: Annotated[
-            list[dict],
-            "direct messages and group chats, in both shapes READY has had: the people inline, or only their ids with the people listed apart",
-        ] = [
-            {
-                "id": "900000000000000001",
-                "type": 1,
-                "last_message_id": "900000000000000500",
-                "recipients": [
-                    {"id": "7001", "username": "alice", "global_name": "Alice"}
-                ],
-            },
-            {
-                "id": "900000000000000002",
-                "type": 3,
-                "name": None,
-                "last_message_id": "900000000000009000",
-                "recipient_ids": ["7002", "7003"],
-            },
-            {
-                "id": "900000000000000003",
-                "type": 3,
-                "name": "Movie night",
-                "last_message_id": "900000000000000100",
-                "recipient_ids": ["7002"],
-            },
-            {"id": "900000000000000004", "type": 0},
-        ]
-        self.private_users: list[dict] = [
-            {"id": "7002", "username": "bob", "global_name": None},
-            {"id": "7003", "username": "carol", "global_name": "Carol"},
-        ]
-        self.voice_states: Annotated[
-            list[dict] | None,
-            "who is in the voice channels, as READY's `voice_states` tells it: a list of {'channel_id', 'user_id'}. None leaves the key out (a payload that says nothing about it), [] says the channels are empty.",
-        ] = None
-        self.guild_icon: Annotated[
-            str | None, "the hash READY gives the server's icon (none by default)"
-        ] = None
+        self.private_channels: list[dict] = [{"id": "900000000000000001", "type": 1}]
         self.ignore_stream_creates: int = 0
         self.stream_delete_delay: Annotated[
             float, "hold the confirmation of a deletion back this long"
@@ -680,6 +642,7 @@ class FakeDiscord:
         self.stream_events: list[tuple[str, dict]] = []
         self.previews: list[bytes] = []
         self.voice_state_updates: list[dict] = []
+        self.hidden_channels: set[str] = set()  # joining these gets no answer
 
         self.udp_filter: Callable[[bytes], bool] | None = None
         self.udp_received = 0
@@ -729,7 +692,7 @@ class FakeDiscord:
         await self._runner.setup()
         site = web.TCPSite(self._runner, "127.0.0.1", 0)
         await site.start()
-        self.port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        self.port = self._runner.addresses[0][1]
 
         loop = asyncio.get_running_loop()
         await loop.create_datagram_endpoint(
@@ -828,17 +791,10 @@ class FakeDiscord:
                     {
                         "id": self.guild_id,
                         "name": "Fake Guild",
-                        "icon": self.guild_icon,
                         "channels": [{"id": self.channel_id, "type": 2}],
-                        **(
-                            {"voice_states": self.voice_states}
-                            if self.voice_states is not None
-                            else {}
-                        ),
                     }
                 ],
                 "private_channels": self.private_channels,
-                "users": self.private_users,
                 "resume_gateway_url": self.gateway_url,
             },
         )
@@ -872,6 +828,8 @@ class FakeDiscord:
 
     async def _on_voice_state(self, gw: GatewaySession, d: dict) -> None:
         channel_id = d.get("channel_id")
+        if channel_id in self.hidden_channels:
+            return
         state = {
             "member": {"user": {"id": str(self.user_id)}},
             "user_id": str(self.user_id),

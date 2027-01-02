@@ -1,7 +1,6 @@
 """An RTP receiver written from the specs, not from the sender.
 
-Everything here is deliberately independent of `strawberry.core.transport` and
-`strawberry.core.media.packetize`: it decrypts with libsodium directly and
+Everything here is deliberately independent of Straw Player's `straw-rtp`: it decrypts with libsodium directly and
 depacketizes with its own parsers. A receiver built from the sender's own
 helpers can only ever agree with the sender - which is how a wrong nonce byte
 order once survived against a tolerant peer. This one is the "other end".

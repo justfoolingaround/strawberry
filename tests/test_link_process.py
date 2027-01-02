@@ -1,6 +1,7 @@
 """The Straw Player process: started with a fresh secret, awaited, restarted."""
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -74,3 +75,16 @@ async def test_the_binary_comes_from_config_then_the_environment(tmp_path, monke
 async def test_a_missing_binary_cannot_start(tmp_path):
     with pytest.raises(PlayerUnavailable, match="could not start"):
         await PlayerProcess(tmp_path / "nothing-here").start()
+
+
+async def test_the_player_gets_the_survey_but_never_the_discord_token(
+    binary, tmp_path, monkeypatch
+):
+    seen = tmp_path / "environment"
+    monkeypatch.setenv("FAKE_PLAYER_ENVIRONMENT", str(seen))
+    monkeypatch.setenv("STRAW_SURVEY", "/srv/device.json")
+    monkeypatch.setenv("STRAW_DISCORD_TOKEN", "a-token")
+    async with PlayerProcess(binary):
+        environment = json.loads(seen.read_text())
+    assert environment["STRAW_SURVEY"] == "/srv/device.json"
+    assert "a-token" not in environment.values()

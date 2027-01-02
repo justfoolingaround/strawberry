@@ -1,23 +1,20 @@
-"""Drive the Straw Link flow against a `FakeDiscord`: the real `straw-player` holds the media.
+"""Drive Straw Link against a `FakeDiscord`: the real `straw-player` holds the media.
 
-The same scenarios as `client.py`, but Python keeps only the gateway (join, stream create and
-delete); the player binary connects to the fake's voice and stream endpoints and sends.
-"""
+Straw Link keeps the gateway (join, stream create and delete); the player binary connects
+to the fake's voice and stream endpoints and sends."""
 
 from __future__ import annotations
 
 import contextlib
 import os
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from strawberry_link.discord import Discord
 from strawberry_link.facade import LinkVoiceSession, StrawLink
-from strawberry_link.playback import RemotePlayback
-
-from strawberry import Strawberry
-from strawberry.core.media.source import Source
+from strawberry_link.models import PlanPatch
+from strawberry_link.tracks import Media, media
 
 from .fake_discord import FakeDiscord
 
@@ -34,10 +31,13 @@ NEEDS_PLAYER = pytest.mark.skipif(
 )
 """For a test that runs the real player binary."""
 
+CLIP_PLAN = PlanPatch(width=320, height=240, fps=30, bitrate=4_000_000)
+"""The generated clip's own size and rate, at the bitrate the Python engine chose for it."""
+
 
 @dataclass
 class LinkJoined:
-    client: Strawberry
+    discord: Discord
     link: StrawLink
     voice: LinkVoiceSession
 
@@ -45,14 +45,14 @@ class LinkJoined:
 @contextlib.asynccontextmanager
 async def link_joined(fake: FakeDiscord):
     """Start the player, connect the gateway and join the fake's voice channel."""
-    async with Strawberry(fake.token) as client:
+    async with Discord(fake.token) as discord:
         link = StrawLink(BINARY)
-        await link.start(client.gateway.user_id)
+        await link.start(discord.user_id)
         try:
             voice = await link.join(
-                client, fake.channel_id, fake.guild_id, region="fake-region"
+                discord, fake.channel_id, fake.guild_id, region="fake-region"
             )
-            yield LinkJoined(client, link, voice)
+            yield LinkJoined(discord, link, voice)
         finally:
             await link.close()
 
@@ -60,25 +60,27 @@ async def link_joined(fake: FakeDiscord):
 @contextlib.asynccontextmanager
 async def link_go_live(
     fake: FakeDiscord,
-    clip: Path | Source,
+    clip: Path | Media,
     *,
     codec: str = "H264",
     rtx: bool = False,
     video_extension: bool = True,
-    pause_event: threading.Event | None = None,
+    paused: bool = False,
     repeat: bool = True,
+    plan: PlanPatch = CLIP_PLAN,
 ):
     """Join, create a Go Live stream and have the player send `clip`. Yields
     (joined, playback, fake-side VoiceSession)."""
-    source = clip if isinstance(clip, Source) else str(clip)
+    source = clip if isinstance(clip, Media) else media(str(clip))
     async with link_joined(fake) as joined:
         async with joined.voice.open_go_live(
             source,
             codec=codec,
             rtx=rtx,
             video_extension=video_extension,
-            pause_event=pause_event,
+            paused=paused,
             repeat=repeat,
+            plan=plan,
         ) as playback:
             session = await fake.wait_for_session("stream")
             yield joined, playback, session
@@ -91,8 +93,3 @@ async def link_voice_audio(fake: FakeDiscord, clip: Path):
         async with joined.voice.open_audio(str(clip)) as playback:
             session = await fake.wait_for_session("voice")
             yield joined, playback, session
-
-
-def lost(playback: RemotePlayback) -> bool:
-    """Whether the player has said a connection is gone for good."""
-    return playback.lost is not None and playback.lost.is_set()

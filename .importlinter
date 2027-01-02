@@ -1,46 +1,46 @@
 [importlinter]
 root_packages =
-    strawberry
-    strawberry.ext
-    strawberry_webui
-    strawberry_cli
     strawberry_link
 include_external_packages = False
 
-[importlinter:contract:direction]
-name = ui -> app -> ext -> core -> common
+[importlinter:contract:layers]
+name = cli -> facade -> the Discord and player halves -> shared values
 type = layers
 layers =
-    strawberry_webui | strawberry_cli
-    strawberry.app
-    strawberry.ext.api : strawberry.ext.registry : strawberry.ext.youtube : strawberry.ext.twitch : strawberry.ext.yt_dlp : strawberry.ext.web : strawberry.ext.webtorrent : strawberry_link
-    strawberry.core
-    strawberry.common
+    strawberry_link.cli
+    strawberry_link.facade
+    strawberry_link.playback | strawberry_link.discord
+    strawberry_link.tracks | strawberry_link.process | strawberry_link.client | strawberry_link.gateway
+    strawberry_link.models | strawberry_link.gateway_types | strawberry_link.websocket
+    strawberry_link.logs | strawberry_link.base
+    strawberry_link.constants
 
-[importlinter:contract:common-is-bottom]
-name = common imports nothing of the project
+[importlinter:contract:discord-knows-no-player]
+name = the Discord half knows nothing of the player
 type = forbidden
 source_modules =
-    strawberry.common
+    strawberry_link.discord
+    strawberry_link.gateway
+    strawberry_link.gateway_types
+    strawberry_link.websocket
 forbidden_modules =
-    strawberry.core
-    strawberry.ext.api
-    strawberry.ext.registry
-    strawberry.app
-    strawberry_webui
-    strawberry_cli
-    strawberry_link
+    strawberry_link.client
+    strawberry_link.process
+    strawberry_link.playback
+    strawberry_link.models
+    strawberry_link.tracks
 
-[importlinter:contract:ui-talks-to-app]
-name = the user interfaces reach core and extensions only through app
+[importlinter:contract:player-knows-no-discord]
+name = the player half knows nothing of Discord
 type = forbidden
 source_modules =
-    strawberry_webui
-    strawberry_cli
+    strawberry_link.client
+    strawberry_link.process
+    strawberry_link.playback
+    strawberry_link.models
+    strawberry_link.tracks
 forbidden_modules =
-    strawberry.core
-    strawberry.ext.api
-    strawberry.ext.registry
-    strawberry.common
-    strawberry_link
-allow_indirect_imports = True
+    strawberry_link.discord
+    strawberry_link.gateway
+    strawberry_link.gateway_types
+    strawberry_link.websocket

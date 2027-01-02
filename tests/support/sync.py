@@ -6,8 +6,7 @@ from pathlib import Path
 
 import av
 import numpy as np
-
-from strawberry.core.media.source.resolved import Located, ResolvedSource
+from strawberry_link.tracks import Media
 
 from .fake_discord import ReceivedFrame
 
@@ -67,8 +66,6 @@ def gaps(pictures: list[float], sounds: list[float], marks: int) -> list[float]:
     return [p - s for p, s in zip(pictures, sounds, strict=True)]
 
 
-def apart(video: Path, audio: Path) -> ResolvedSource:
-    """A source whose picture and sound are separate files, as a lookup gives."""
-    return ResolvedSource(
-        "sync", lambda _url, _height: Located(video=str(video), audio=str(audio))
-    )
+def apart(video: Path, audio: Path, *, start: float = 0.0) -> Media:
+    """Media whose picture and sound are separate files, as a lookup gives."""
+    return Media(url=str(video), audio_url=str(audio), title="sync", start=start)

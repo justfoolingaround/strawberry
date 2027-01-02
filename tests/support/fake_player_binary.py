@@ -1,8 +1,10 @@
 """A stand-in for straw-player (`serve --port <p>`), steered by FAKE_PLAYER_* variables:
 
-RECORD (file of passwords), EXIT_FIRST (seconds), FAIL (exit 3), FULL (whole protocol)."""
+RECORD (file of passwords), ENVIRONMENT (file to write its variables to, as JSON),
+EXIT_FIRST (seconds), FAIL (exit 3)."""
 
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
@@ -20,12 +22,8 @@ async def main() -> None:
     launches = len(record.read_text().splitlines()) if record.exists() else 0
     with record.open("a") as out:
         out.write(password + "\n")
-    if os.environ.get("FAKE_PLAYER_FULL"):
-        sys.path.insert(0, str(Path(__file__).parent))
-        from straw_player import FakePlayer
-
-        async with FakePlayer(port=port, password=password):
-            await asyncio.Event().wait()
+    if seen := os.environ.get("FAKE_PLAYER_ENVIRONMENT"):
+        Path(seen).write_text(json.dumps(dict(os.environ)))
 
     async def info(request: web.Request) -> web.Response:
         if request.headers.get("Authorization") != password:

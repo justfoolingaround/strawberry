@@ -1,5 +1,4 @@
-"""`RemotePlayback`: the app's `Playback`, played by Straw Player.
-
+"""`RemotePlayback`: one player's media, followed and commanded.
 State: the last `playerUpdate`, moved along. Commands answer now, then go by REST."""
 
 import asyncio
@@ -8,15 +7,11 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import final
 
-from strawberry.common.logs import get_logger
-from strawberry.core.media.codecs.specs import VideoCodec, video_codec
-from strawberry.core.media.source import Source
-from strawberry.core.media.source.slate import SlateSource
-from strawberry.core.media.source.types import MediaSource, StreamPlan
-from strawberry.core.playback import PlaybackStats
 from strawberry_link.client import LinkClient, LinkError
 from strawberry_link.constants import PREVIEW_POLL_SECONDS, SLATE_REFRESH_SECONDS
+from strawberry_link.logs import get_logger
 from strawberry_link.models import (
+    CodecName,
     ConnectionLostEvent,
     GuildMessage,
     KeyframeRequestedEvent,
@@ -27,6 +22,7 @@ from strawberry_link.models import (
     PlayerUpdate,
     Ready,
     ResourceReleasedEvent,
+    StreamStats,
     TrackEndEvent,
     TrackExceptionEvent,
     TrackRequest,
@@ -35,11 +31,12 @@ from strawberry_link.models import (
     WebSocketClosedEvent,
 )
 from strawberry_link.tracks import (
+    Media,
+    Picture,
+    Playable,
     SlateImages,
     describe,
     media_request,
-    playable,
-    render_slate,
 )
 
 logger = get_logger("link.playback")
@@ -50,33 +47,11 @@ type Listener = Callable[[bytes], None]
 
 @final
 class RemoteControls:
-    """What the app reads off `Playback.controls`: paused, and why it failed."""
+    """Whether it was paused here, and why it failed."""
 
     def __init__(self) -> None:
         self.paused: bool = False
         self.failure: str | None = None
-
-
-@final
-class RemoteTimeline:
-    """What the app reads off `Playback.timeline`: a watch on `started`."""
-
-    def __init__(self) -> None:
-        self._watchers: list[Callable[[], None]] = []
-
-    def watch_started(self, callback: Callable[[], None]) -> Callable[[], None]:
-        """Call `callback` whenever `started` flips; returns how to stop."""
-        self._watchers.append(callback)
-
-        def stop() -> None:
-            if callback in self._watchers:
-                self._watchers.remove(callback)
-
-        return stop
-
-    def announce(self) -> None:
-        for callback in list(self._watchers):
-            callback()
 
 
 @final
@@ -151,41 +126,42 @@ class RemotePreview:
 
 @final
 class RemotePlayback:
-    """Satisfies what the app uses of `Playback`, over a Straw Player player."""
+    """What one Straw Player player plays, and the commands to change it."""
 
     def __init__(
         self,
         link: LinkClient,
         guild_id: str,
-        source: MediaSource,
+        source: Playable,
         *,
-        codec: VideoCodec,
+        codec: CodecName,
         video: bool,
         repeat: bool = True,
         audio: bool | None = None,
-        lost: asyncio.Event | None = None,
         images: SlateImages | None = None,
     ) -> None:
         self.link: LinkClient = link
         self.guild_id: str = guild_id
         self.controls: RemoteControls = RemoteControls()
-        self.timeline: RemoteTimeline = RemoteTimeline()
-        self.lost: asyncio.Event | None = lost
+        self.lost: asyncio.Event = asyncio.Event()
+        """Set when a Discord connection, or the player itself, is gone for good."""
         self.preview: RemotePreview | None = (
             RemotePreview(lambda: link.preview(guild_id), self._want_previews)
             if video
             else None
         )
-        self._codec = codec
+        self._codec: CodecName = codec
         self._video = video
         self._repeat = repeat
         self._audio = audio
         self._images = images if images is not None else SlateImages()
-        self._current: Source | SlateSource = playable(source)
-        self._state = _fresh_state(self._current, _pending_start(self._current))
+        self._current: Playable = source
+        self._state = _fresh_state(source, _pending_start(source))
         self._received = time.monotonic()
         self._track_id: str | None = None
-        self._stall_slate: SlateSource | None = None
+        self._replacing = False
+        """Until the new track starts, the player's state is the old one's."""
+        self._stall_slate: Picture | None = None
         self._held: float | None = None
         self._finished = False
         self._on_finished: list[Callable[[], None]] = []
@@ -263,7 +239,7 @@ class RemotePlayback:
         return self._state.duration
 
     @property
-    def source(self) -> MediaSource:
+    def source(self) -> Playable:
         """The item being played: during a stall, the held one, not the slate."""
         return self._current
 
@@ -292,33 +268,21 @@ class RemotePlayback:
         return self._finished
 
     @property
-    def codec(self) -> VideoCodec | None:
+    def codec(self) -> CodecName:
         """What the stream is encoded as: what the player says, else what was asked."""
         reported = self._state.codec
-        return video_codec(reported) if reported is not None else self._codec
+        return self._codec if reported is None else reported
 
     @property
-    def retune(self) -> Callable[[StreamPlan], Awaitable[None]] | None:
-        return self._retune if self._video else None
+    def state(self) -> PlayerState:
+        """The player's last word on its state (not moved along)."""
+        return self._state
 
-    def stats(self) -> PlaybackStats:
-        """What the player counts for this guild's stream (no connection detail)."""
+    def stats(self) -> StreamStats | None:
+        """What the player last counted for this guild's stream, if it has said."""
         stats = self.link.stats
-        stream = next(
-            (
-                s
-                for s in (stats.streams if stats else ())
-                if s.guild_id == self.guild_id
-            ),
-            None,
-        )
-        return PlaybackStats(
-            slips=stream.slips if stream else 0,
-            dropped_video=stream.frames_dropped if stream else 0,
-            dropped_audio=0,
-            runs=0,
-            connection=None,
-        )
+        streams = stats.streams if stats else ()
+        return next((s for s in streams if s.guild_id == self.guild_id), None)
 
     # -- commands ----------------------------------------------------------
 
@@ -332,9 +296,9 @@ class RemotePlayback:
         self._received = time.monotonic()
         self._send(PlayerPatch(paused=False))
 
-    def play_source(self, source: MediaSource, *, start: float = 0.0) -> None:
+    def play(self, item: Playable, *, start: float | None = None) -> None:
         """Replace what is playing, keeping the stream open."""
-        item = playable(source)
+        start = _pending_start(item) if start is None else start
         was_stalled = self._held is not None
         self._current, self._held, self._stall_slate = item, None, None
         self._finished = False
@@ -346,6 +310,7 @@ class RemotePlayback:
             )
         )
         self._track_id = None
+        self._replacing = True
 
         async def play() -> None:
             request = await self._request_for(item, start)
@@ -412,11 +377,9 @@ class RemotePlayback:
         self._queue(refresh)
         return at
 
-    def stall(self, slate: MediaSource) -> bool:
+    def stall(self, slate: Picture) -> bool:
         """Show `slate` in place of the item, keeping the item's position."""
         if self._held is not None or not self.seekable or self.buffered_until is None:
-            return False
-        if not isinstance(slate, SlateSource):
             return False
         at = self.position
         self._held, self._stall_slate = at, slate
@@ -444,12 +407,11 @@ class RemotePlayback:
 
     # -- internals ---------------------------------------------------------
 
-    async def _retune(self, plan: StreamPlan) -> None:
-        patch = PlayerPatch(
-            plan=PlanPatch(
-                width=plan.width, height=plan.height, fps=plan.fps, bitrate=plan.bitrate
-            )
-        )
+    async def retune(self, plan: PlanPatch) -> None:
+        """Change the stream's size, rate or bitrate; done once the player took it."""
+        if not self._video:
+            raise ValueError("an audio playback has no picture to retune")
+        patch = PlayerPatch(plan=plan)
         done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
         async def retune() -> None:
@@ -506,17 +468,15 @@ class RemotePlayback:
             finally:
                 self._busy -= 1
 
-    async def _request_for(
-        self, item: Source | SlateSource, start: float
-    ) -> TrackRequest:
-        if isinstance(item, SlateSource):
+    async def _request_for(self, item: Playable, start: float) -> TrackRequest:
+        if not isinstance(item, Media):
             return await self._slate_request(item)
         audio = True if self._audio is None else self._audio
         return media_request(item, start=start, loop=self._repeat, audio=audio)
 
-    async def _slate_request(self, slate: SlateSource) -> TrackRequest:
-        picture = await asyncio.to_thread(render_slate, slate)
-        request, _fresh = self._images.request(slate, picture)
+    async def _slate_request(self, slate: Picture) -> TrackRequest:
+        picture = await asyncio.to_thread(slate.render)
+        request, _fresh = self._images.request(slate.title, picture)
         return request
 
     async def _refresh_slates(self) -> None:
@@ -526,19 +486,19 @@ class RemotePlayback:
             if self._busy == 0 and self._on_wire_slate() is not None:
                 self._queue(self._redraw)
 
-    def _on_wire_slate(self) -> SlateSource | None:
+    def _on_wire_slate(self) -> Picture | None:
         if self._stall_slate is not None:
             return self._stall_slate
-        return self._current if isinstance(self._current, SlateSource) else None
+        return None if isinstance(self._current, Media) else self._current
 
     async def _redraw(self) -> None:
         slate = self._on_wire_slate()
         if slate is None:
             return
-        picture = await asyncio.to_thread(render_slate, slate)
+        picture = await asyncio.to_thread(slate.render)
         if slate is not self._on_wire_slate():
             return
-        request, fresh = self._images.request(slate, picture)
+        request, fresh = self._images.request(slate.title, picture)
         if not fresh:
             return
         if slate is self._stall_slate:
@@ -549,34 +509,30 @@ class RemotePlayback:
         self._apply(await self.link.update_player(self.guild_id, patch))
 
     def _apply(self, reply: Player | PlayerState | None) -> None:
-        """Take the player's word for the state (a command's reply, or an update)."""
-        if reply is None:
+        """Take the player's word for the state (a command's reply, or an update).
+        That a track ended is not taken from it: only its event says which one did."""
+        if reply is None or self._replacing:
             return
         state = reply.state if isinstance(reply, Player) else reply
         if not state.started and state.duration is None:
-            # not opened by the player yet: what the lookup found still holds
-            item = self._current
-            state = state.model_copy(
-                update={"duration": item.duration, "seekable": item.seekable}
-            )
+            # not opened by the player yet: what the caller said still holds
+            state = state.model_copy(update=_known(self._current))
         self._set(state)
-        if state.finished and not isinstance(self._current, SlateSource):
-            self._finish()
 
     def _set(self, state: PlayerState) -> None:
-        was = self.started
         self._state, self._received = state, time.monotonic()
-        if self.started != was:
-            self.timeline.announce()
 
     def _on_message(self, message: GuildMessage) -> None:
         match message:
             case PlayerUpdate(state=state):
                 if self._busy == 0:
                     self._apply(state)
+            case TrackStartEvent(track=track) if track.id == self._track_id:
+                self._replacing = False
             case TrackEndEvent(track=track, reason=reason) if (
                 track.id == self._track_id
             ):
+                self._replacing = False
                 if reason == "loadFailed":
                     self._fail(self.controls.failure or "the player could not load it")
                 elif reason == "finished":
@@ -615,10 +571,8 @@ class RemotePlayback:
 
     def _connection_lost(self, why: str) -> None:
         logger.error("{}", why)
-        if self.lost is not None:
-            self.lost.set()
-        else:
-            self._fail(why)
+        self.controls.failure = why
+        self.lost.set()
 
     def _fail(self, why: str) -> None:
         self.controls.failure = why
@@ -633,21 +587,24 @@ class RemotePlayback:
             callback()
 
 
-def _pending_start(item: Source | SlateSource) -> float:
-    """Where a source was sought to before it plays (`Source.seek`)."""
-    return item.start_at if isinstance(item, Source) else 0.0
+def _pending_start(item: Playable) -> float:
+    """Where an item asks to start."""
+    return item.start if isinstance(item, Media) else 0.0
 
 
-def _fresh_state(item: Source | SlateSource, start: float) -> PlayerState:
+def _known(item: Playable) -> dict[str, float | bool | None]:
+    """What the caller knows of an item before the player reports on it."""
+    if isinstance(item, Media):
+        return {"duration": item.duration, "seekable": item.seekable}
+    return {"duration": None, "seekable": False}
+
+
+def _fresh_state(item: Playable, start: float) -> PlayerState:
     """What is known of an item before the player reports on it."""
-    return PlayerState(
-        position=start,
-        duration=item.duration,
-        seekable=item.seekable,
-        buffer_complete=isinstance(item, SlateSource),
+    return PlayerState.model_validate(
+        {
+            "position": start,
+            "buffer_complete": not isinstance(item, Media),
+            **_known(item),
+        }
     )
-
-
-def codec_for(name: str) -> VideoCodec:
-    """The codec to ask the player for; "auto" is H.264 (nothing negotiates)."""
-    return video_codec("H264" if name.strip().lower() == "auto" else name)
