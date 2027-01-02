@@ -90,6 +90,15 @@ pub async fn transmit(mut input: mpsc::Receiver<Command<Datagram>>) {
             item = input.recv(), if queued < BACKLOG => match item {
                 None => break,
                 Some(Command::ArmOrder) => pacer.arm_order(),
+                Some(Command::Bitrate(bits)) => {
+                    pacer.set_interval(straw_rtp::interval_for(bits));
+                    info!(bits, interval_ms = pacer.interval() * 1000.0, "video pacing follows the peak bitrate");
+                }
+                Some(Command::Flush) => {
+                    debug!(dropped = pacer.len(), "queued media flushed");
+                    pacer.flush();
+                    queued = 0;
+                }
                 Some(Command::Send(kind, datagram)) => match pacer.submit(now(), kind, datagram) {
                     Some(datagram) => out(datagram).await,
                     None => queued += 1,

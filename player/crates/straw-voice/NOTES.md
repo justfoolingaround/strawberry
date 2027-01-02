@@ -50,17 +50,30 @@ Each one is implemented here as evidently intended, and no test pins the Python 
   (`resend_keyframe`). Here the player owns the encoder, so it decides what to do. The Python
   condition is kept: only our video SSRC, and for op 15 only when video becomes newly wanted.
 - **Holding media until the DAVE group is up** (`wait_dave_ready`). The crate sends
-  `Event::MediaReady` once frames can go out as intended: DAVE is off (or downgraded), or its group
-  is up and a transition has been executed (davey 0.4 has no key before that), or nobody else is in
+  `Event::MediaReady` once frames can go out as intended: DAVE is off (or downgraded), or the session
+  can encrypt (davey's own `DaveSession::can_encrypt`: ready with a key ratchet), or nobody else is in
   the session one second after the session description (Python skips the wait when
   `connected_user_ids` is empty at the moment it asks), or 60 s passed (transport-only, with a
   warning). straw-host holds the engine's clock until every connection carrying media is ready
   (`straw_engine::Command::Hold`), then sends speaking and the op 12 announcement, in Python's order.
+  Python latches readiness; here a DAVE session made again (op 24 epoch 1, or a recovery) after
+  `MediaReady` sends `Event::MediaHeld` and the wait starts over under the same rules. The 60 s
+  transport-only fallback and the empty-room release are Python's and stay.
+- **DAVE transition failures.** A transition davey cannot prepare is not acknowledged (op 23): the
+  connection recovers instead (op 31 and a new key package). A failed execute keeps the protocol
+  version and recovers; an execute davey had nothing prepared for keeps the version. The recovery
+  latch clears once a transition goes through, so a later failure is recovered from too.
+- **Resume confirmation.** A RESUME unconfirmed (no op 9) within 10 s drops the websocket, media or
+  not; it counts towards the three unconfirmed resumes. Python has no such deadline.
 - **TLS.** tokio-tungstenite turns on rustls without a crypto provider, so the first `wss://`
   connection would panic. The crate builds its own rustls config on the ring provider (aws-lc-rs is
   not vendored). The UDP send buffer is raised to 4 MiB as in Python (via socket2).
 - **Pacing.** `straw_rtp::Pacer::run` takes in its whole input without limit. `media::transmit`
-  stops reading at 512 queued datagrams, so a stalled socket pushes back on frame submission.
+  stops reading at 512 queued datagrams, so a stalled socket pushes back on frame submission. The
+  video interval follows the stream's peak bitrate (`set_video_bitrate`, Python's
+  `packet_size * 8 / bitrate_max` clamped to 0.5–50 ms; straw-host sends plan bitrate × 1.4).
+  `VoiceConnection::flush` drops what the pacer holds (a seek, stop or new track). Dropped packets
+  stay in the RTX history, so a NACK for one can still resend it.
 - **Repeated READY or SESSION_DESCRIPTION** after the first negotiation is ignored. Python would
   rebuild the senders and DAVE on a second op 4.
 
@@ -93,9 +106,9 @@ Differences that remain, by design or because they cannot apply:
 - **A failed handshake is an event, not an exception.** Python's `go_live` raises; through Straw Link
   the PATCH succeeds and the loss arrives as `WebSocketClosed`/`ConnectionLost`, which sets
   `RemotePlayback.lost`.
-- **PLI/FIR.** Python replays its cached key frame at once. The player forwards `KeyframeRequested`
-  and relies on its encoder's one-second GOP: the engine reads seconds ahead, so a key frame forced
-  at the encoder would only go out after the media already queued. The test allows 1.5 s.
+- **PLI/FIR.** Python replays its cached key frame at once. The player forces the next encoded
+  picture to be a key frame (at most once a second), but the engine reads seconds ahead, so it goes
+  out after the media already queued; the one-second GOP usually comes first. The test allows 1.5 s.
 - **A switch is a request away.** `play_source` reaches the player over REST, so the old item plays on
   for a moment; the sync test measures from the moment the new item started.
 - **Go Live also holds a voice connection.** The Python engine opens only the stream connection for

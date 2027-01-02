@@ -96,7 +96,7 @@ async fn update_session(
         info.resuming = resuming;
     }
     session.set_resume(info);
-    tracing::info!(session = %id, resuming = info.resuming, timeout_s = info.timeout, "resume settings");
+    tracing::info!(session = %crate::session::tag(id.as_str()), resuming = info.resuming, timeout_s = info.timeout, "resume settings");
     Ok(Json(info))
 }
 
@@ -152,11 +152,25 @@ async fn update_player(
     if query.no_replace && matches!(update.track, Some(Some(_))) {
         let current = slot.player.snapshot();
         if current.track.is_some() && !current.state.finished {
-            tracing::debug!(session = %id, %guild, "noReplace: keeping the current track");
+            tracing::debug!(session = %crate::session::tag(id.as_str()), %guild, "noReplace: keeping the current track");
             update.track = None;
         }
     }
-    tracing::info!(session = %id, %guild, ?update, "player update");
+    // Only what was changed, never the Discord session, endpoints, tokens or addresses.
+    tracing::info!(
+        session = %crate::session::tag(id.as_str()),
+        %guild,
+        voice = update.voice.is_some(),
+        stream = update.stream.as_ref().map(|s| s.codec).map(|c| format!("{c:?}")),
+        plan = ?update.plan,
+        track = ?update.track.as_ref().map(|t| t.as_ref().map(|t| t.id.as_str())),
+        source = ?update.track.as_ref().and_then(Option::as_ref).map(|t| straw_protocol::redact_url(&t.url)),
+        position = ?update.position,
+        paused = ?update.paused,
+        stall = ?update.stall.as_ref().map(Option::is_some),
+        preview = ?update.preview,
+        "player update"
+    );
     slot.player.update(update).await?;
     let player = slot.player.snapshot();
     announce(&session, &player);
@@ -168,7 +182,7 @@ async fn delete_player(State(app): App, Path((id, guild)): PlayerPath) -> Result
     // Idempotent: deleting a player that is already gone succeeds.
     if let Some(slot) = session.remove_player(&guild) {
         slot.destroy().await;
-        tracing::info!(session = %id, %guild, "player destroyed");
+        tracing::info!(session = %crate::session::tag(id.as_str()), %guild, "player destroyed");
     }
     Ok(StatusCode::NO_CONTENT)
 }

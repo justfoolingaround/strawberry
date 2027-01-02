@@ -65,6 +65,20 @@ pub fn fixture_bitrate(width: i32, height: i32, fps: i32) -> i64 {
 /// GOP; the other codecs use the stream's own fast setup (their sources rarely
 /// carry B-frames). The container follows the path's extension.
 pub fn make_clip(path: &Path, width: i32, height: i32, fps: i32, seconds: f64, codec: Codec) -> Result<()> {
+    make_clip_from(path, width, height, fps, seconds, codec, 0.0)
+}
+
+/// [`make_clip`] whose clock starts at `start` seconds instead of zero, as streams cut from a
+/// broadcast or a longer recording do.
+pub fn make_clip_from(
+    path: &Path,
+    width: i32,
+    height: i32,
+    fps: i32,
+    seconds: f64,
+    codec: Codec,
+    start: f64,
+) -> Result<()> {
     let frames = pictures(width, height, fps, seconds, usize::MAX)?;
     let url =
         CString::new(path.to_string_lossy().as_bytes()).map_err(|_| AvError::Invalid("a NUL in the path".into()))?;
@@ -90,9 +104,15 @@ pub fn make_clip(path: &Path, width: i32, height: i32, fps: i32, seconds: f64, c
     }
     output.write_header(&mut None).at("clip header")?;
     let stream_base = output.streams()[0].time_base;
+    let offset = (start * f64::from(stream_base.den) / f64::from(stream_base.num)).round() as i64;
     let write = |output: &mut AVFormatContextOutput, packets: &mut Vec<crate::Packet>| -> Result<()> {
         for crate::Packet(mut packet) in packets.drain(..) {
             packet.rescale_ts(time_base.raw(), stream_base);
+            if offset != 0 {
+                let (pts, dts) = (packet.pts, packet.dts);
+                packet.set_pts(pts + offset);
+                packet.set_dts(dts + offset);
+            }
             packet.set_stream_index(0);
             output.interleaved_write_frame(&mut packet).at("write clip")?;
         }

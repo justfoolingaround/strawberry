@@ -7,15 +7,19 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use straw_media::{AccessUnit, Epoch, OpusPacket};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::clock::Clock;
-use crate::produce::{Media, Opened, Preview, Producer, start};
+use crate::produce::{Feeds, Media, Opened, Preview, Producer, TEARDOWN, start};
 use crate::spec::{Output, TrackSpec};
 
-/// Media items held between the producer and the clock, at most.
-const QUEUE: usize = 512;
+/// Pictures held between the producer and the clock, at most (8 s at 30 fps).
+const VIDEO_QUEUE: usize = 240;
+/// Opus packets held between the producer and the clock, at most (8 s).
+const AUDIO_QUEUE: usize = 400;
+/// How long a track may take to open before it fails.
+const OPEN_DEADLINE: Duration = Duration::from_secs(30);
 /// How long without a release (while playing) before a track counts as stuck.
 const STUCK: Duration = Duration::from_secs(10);
 /// How often the state is published even without change.
@@ -27,6 +31,9 @@ pub trait MediaSink: Send + 'static {
     fn video(&mut self, unit: AccessUnit);
     /// An Opus packet, due now.
     fn audio(&mut self, packet: OpusPacket);
+    /// What was released and not sent yet is stale: the track was replaced or stopped, or it
+    /// moved (seek, new output, stall). Not called when a track plays to its end.
+    fn flush(&mut self) {}
 }
 
 /// Why a track ended.
@@ -103,8 +110,15 @@ pub enum Command {
     Stall(Option<TrackSpec>),
     /// Encode differently from now on.
     Output(Output),
+    /// Encode differently from the next track on, leaving the current one alone (a `Play` or
+    /// `Stop` follows, so reopening it now would be wasted).
+    Prepare(Output),
+    /// Code the next picture as a key frame (a viewer is missing one).
+    Keyframe,
     /// Open the track again where it is.
     Refresh,
+    /// Reply with the state once every command sent before this one is applied.
+    Sync(oneshot::Sender<Snapshot>),
 }
 
 /// A running player.
@@ -155,20 +169,60 @@ pub fn spawn(
         epoch: Epoch(0),
         finished: false,
         preview: Preview::clone(&preview),
+        retired: Vec::new(),
     };
     let task = tokio::spawn(player.run(rx, cancel));
     PlayerHandle { commands, state, preview, task }
+}
+
+/// One feed of the current track: what came, and whether it ended.
+struct Feed<T> {
+    rx: Option<mpsc::Receiver<Media<T>>>,
+    queue: VecDeque<T>,
+    ended: Option<Result<(), String>>,
+    cap: usize,
+}
+
+impl<T> Feed<T> {
+    fn new(rx: mpsc::Receiver<Media<T>>, cap: usize) -> Self {
+        Self { rx: Some(rx), queue: VecDeque::new(), ended: None, cap }
+    }
+
+    /// Whether it should take more: not ended, and room left.
+    fn wants(&self) -> bool {
+        self.ended.is_none() && self.queue.len() < self.cap
+    }
+
+    fn full(&self) -> bool {
+        self.queue.len() >= self.cap
+    }
+
+    fn take(&mut self, media: Option<Media<T>>, fresh: impl Fn(&T) -> bool) {
+        match media {
+            Some(Media::Item(item)) if fresh(&item) => self.queue.push_back(item),
+            Some(Media::Item(_)) => {}
+            Some(Media::End(result)) => self.end(result),
+            None => self.end(Ok(())),
+        }
+    }
+
+    fn end(&mut self, result: Result<(), String>) {
+        self.ended.get_or_insert(result);
+        self.rx = None;
+    }
 }
 
 #[allow(clippy::struct_excessive_bools)]
 struct Current {
     spec: TrackSpec,
     producer: Option<Producer>,
-    media: mpsc::Receiver<Media>,
-    opened: Opened,
-    video: VecDeque<AccessUnit>,
-    audio: VecDeque<OpusPacket>,
-    ended: Option<Result<(), String>>,
+    opened_rx: Option<oneshot::Receiver<Result<Opened, String>>>,
+    opened: Option<Opened>,
+    opening_since: Instant,
+    video: Feed<AccessUnit>,
+    audio: Feed<OpusPacket>,
+    /// Why the track as a whole failed (it could not open, or it timed out opening).
+    failed: Option<String>,
     started: bool,
     seeking: bool,
     position: f64,
@@ -178,37 +232,64 @@ struct Current {
 }
 
 impl Current {
-    fn queued(&self) -> usize {
-        self.video.len() + self.audio.len()
+    /// Whether both feeds ended (or the track failed as a whole).
+    fn ended(&self) -> bool {
+        self.failed.is_some() || (self.video.ended.is_some() && self.audio.ended.is_some())
+    }
+
+    /// The track's result: the first failure, else clean.
+    fn result(&self) -> Result<(), String> {
+        if let Some(message) = &self.failed {
+            return Err(message.clone());
+        }
+        for ended in [&self.video.ended, &self.audio.ended] {
+            if let Some(Err(message)) = ended {
+                return Err(message.clone());
+            }
+        }
+        Ok(())
     }
 
     fn drained(&self) -> bool {
-        self.ended.is_some() && self.video.is_empty() && self.audio.is_empty()
+        self.ended() && (self.failed.is_some() || (self.video.queue.is_empty() && self.audio.queue.is_empty()))
     }
 
     fn head(&self) -> Option<f64> {
-        let video = self.video.front().and_then(|u| u.pts).map(straw_media::MediaTime::seconds);
-        let audio = self.audio.front().and_then(|p| p.pts).map(straw_media::MediaTime::seconds);
+        let video = self.video.queue.front().and_then(|u| u.pts).map(straw_media::MediaTime::seconds);
+        let audio = self.audio.queue.front().and_then(|p| p.pts).map(straw_media::MediaTime::seconds);
         match (video, audio) {
             (Some(v), Some(a)) => Some(v.min(a)),
             (v, a) => v.or(a),
         }
     }
 
-    /// Whether the clock may run: every track still producing has an item queued.
-    fn ready(&self, video: bool) -> bool {
-        self.ended.is_some()
-            || ((!video || !self.video.is_empty())
-                && (!self.spec.audio || !self.audio.is_empty() || self.queued() > QUEUE / 2))
+    /// Whether the clock may run: open, and every feed still producing has an item queued.
+    /// Feeds are taken independently, so a full one never keeps the other out; only when one
+    /// demuxer makes both does a full feed let the clock go on without the other (else the
+    /// demuxer, blocked on the full one, would never make the missing one).
+    fn ready(&self) -> bool {
+        if self.failed.is_some() {
+            return true;
+        }
+        let Some(opened) = &self.opened else { return false };
+        let stuck = |other: bool| opened.interleaved && other;
+        let video = self.video.ended.is_some() || !self.video.queue.is_empty() || stuck(self.audio.full());
+        let audio = self.audio.ended.is_some() || !self.audio.queue.is_empty() || stuck(self.video.full());
+        video && audio
     }
 
     fn buffered_until(&self) -> Option<f64> {
-        let video = self.video.back().and_then(|u| u.pts).map(straw_media::MediaTime::seconds);
-        let audio = self.audio.back().and_then(|p| p.pts).map(straw_media::MediaTime::seconds);
+        let video = self.video.queue.back().and_then(|u| u.pts).map(straw_media::MediaTime::seconds);
+        let audio = self.audio.queue.back().and_then(|p| p.pts).map(straw_media::MediaTime::seconds);
         match (video, audio) {
             (Some(v), Some(a)) => Some(v.max(a)),
             (v, a) => v.or(a),
         }
+    }
+
+    /// Whether the track has turned out not to be seekable (unknown while it opens).
+    fn unseekable(&self) -> bool {
+        self.opened.as_ref().is_some_and(|o| !o.seekable)
     }
 }
 
@@ -224,6 +305,8 @@ struct Player {
     epoch: Epoch,
     finished: bool,
     preview: Preview,
+    /// Stopped producers whose workers may still be running; the next track waits for them.
+    retired: Vec<Producer>,
 }
 
 impl Player {
@@ -231,26 +314,50 @@ impl Player {
         let mut tick = tokio::time::interval(TICK);
         loop {
             let wake = self.next_wake();
-            let want_media = self.current.as_ref().is_some_and(|c| c.ended.is_none() && c.queued() < QUEUE);
+            let current = self.current.as_mut();
+            let (want_video, want_audio) =
+                current.as_ref().map_or((false, false), |c| (c.video.wants(), c.audio.wants()));
+            let (video, audio, opened) = match current {
+                Some(c) => (c.video.rx.as_mut(), c.audio.rx.as_mut(), c.opened_rx.as_mut()),
+                None => (None, None, None),
+            };
             tokio::select! {
                 () = cancel.cancelled() => break,
                 command = commands.recv() => match command {
                     Some(command) => self.apply(command),
                     None => break,
                 },
-                media = recv(self.current.as_mut().map(|c| &mut c.media)), if want_media => self.take(media),
+                opened = once(opened) => self.on_opened(opened),
+                media = recv(video), if want_video => self.take_video(media),
+                media = recv(audio), if want_audio => self.take_audio(media),
                 () = sleep_until(wake) => self.release(),
                 _ = tick.tick() => self.check_stuck(),
             }
             self.publish_state();
         }
+        self.end_saved(EndReason::Cleanup);
         self.end_current(EndReason::Cleanup);
+        // The workers end before the player says it has: nothing of it outlives `join`.
+        let retired = std::mem::take(&mut self.retired);
+        drop(
+            tokio::task::spawn_blocking(move || {
+                for producer in retired {
+                    if !producer.join(TEARDOWN) {
+                        tracing::warn!("a track's workers were still running {TEARDOWN:?} after the player closed");
+                    }
+                }
+            })
+            .await,
+        );
     }
 
     fn next_wake(&mut self) -> Option<tokio::time::Instant> {
-        let video = self.output.video;
         let current = self.current.as_ref()?;
-        if !self.clock.running() || !current.ready(video) {
+        if current.failed.is_some() {
+            // A track that cannot play says so at once, paused or held or not.
+            return Some(tokio::time::Instant::now());
+        }
+        if !self.clock.running() || !current.ready() {
             return None;
         }
         let Some(at) = current.head() else {
@@ -259,14 +366,27 @@ impl Player {
         Some(tokio::time::Instant::from_std(self.clock.due(at, Instant::now())))
     }
 
-    fn take(&mut self, media: Option<Media>) {
+    fn on_opened(&mut self, opened: Result<Result<Opened, String>, oneshot::error::RecvError>) {
         let Some(current) = self.current.as_mut() else { return };
-        match media {
-            Some(Media::Video(unit)) if unit.epoch == self.epoch => current.video.push_back(unit),
-            Some(Media::Audio(packet)) if packet.epoch == self.epoch => current.audio.push_back(packet),
-            Some(Media::End(result)) => current.ended = Some(result),
-            None => current.ended = current.ended.take().or(Some(Ok(()))),
-            Some(_) => {}
+        current.opened_rx = None;
+        match opened {
+            Ok(Ok(opened)) => current.opened = Some(opened),
+            Ok(Err(message)) => current.failed = Some(message),
+            Err(_) => current.failed = Some("the track's reader stopped while opening".into()),
+        }
+    }
+
+    fn take_video(&mut self, media: Option<Media<AccessUnit>>) {
+        let epoch = self.epoch;
+        if let Some(current) = self.current.as_mut() {
+            current.video.take(media, |u| u.epoch == epoch);
+        }
+    }
+
+    fn take_audio(&mut self, media: Option<Media<OpusPacket>>) {
+        let epoch = self.epoch;
+        if let Some(current) = self.current.as_mut() {
+            current.audio.take(media, |p| p.epoch == epoch);
         }
     }
 
@@ -279,7 +399,7 @@ impl Player {
                 break;
             }
             self.clock.catch_up(at, due, now);
-            let video_first = match (current.video.front(), current.audio.front()) {
+            let video_first = match (current.video.queue.front(), current.audio.queue.front()) {
                 (Some(v), Some(a)) => {
                     v.pts.map(straw_media::MediaTime::seconds) <= a.pts.map(straw_media::MediaTime::seconds)
                 }
@@ -287,8 +407,8 @@ impl Player {
                 _ => false,
             };
             if video_first {
-                self.sink.video(current.video.pop_front().expect("checked"));
-            } else if let Some(packet) = current.audio.pop_front() {
+                self.sink.video(current.video.queue.pop_front().expect("checked"));
+            } else if let Some(packet) = current.audio.queue.pop_front() {
                 self.sink.audio(packet);
             }
             current.position = at;
@@ -308,16 +428,18 @@ impl Player {
     }
 
     fn finish(&mut self) {
-        let Some(current) = self.current.take() else { return };
-        let result = current.ended.clone().unwrap_or(Ok(()));
-        if let Some(producer) = current.producer {
-            producer.stop();
-        }
+        let Some(mut current) = self.current.take() else { return };
+        let mut result = current.result();
+        self.retire(current.producer.take());
         if current.spec.looped && result.is_ok() {
-            let mut spec = current.spec;
-            spec.start = 0.0;
-            self.open(spec, current.stall);
-            return;
+            if current.started {
+                let mut spec = current.spec;
+                spec.start = 0.0;
+                self.open(spec, current.stall);
+                return;
+            }
+            // Played to its end without sending anything: looping would spin.
+            result = Err("the track ended without anything to send".into());
         }
         let id = current.spec.id.clone();
         match result {
@@ -332,41 +454,59 @@ impl Player {
         }
     }
 
+    /// Stop a producer and keep it until its workers are gone (the next open waits for them).
+    fn retire(&mut self, producer: Option<Producer>) {
+        self.retired.retain(|p| !p.finished());
+        if let Some(producer) = producer {
+            producer.stop();
+            self.retired.push(producer);
+        }
+    }
+
     fn open(&mut self, spec: TrackSpec, stall: bool) {
         self.epoch.advance();
         self.clock.reset();
-        let (tx, media) = mpsc::channel(QUEUE);
+        // The previous track's picture is not this one's preview.
+        if let Ok(mut preview) = self.preview.lock() {
+            *preview = None;
+        }
         let seeking = spec.start > 0.0;
-        let opened = start(&spec, &self.output, self.epoch, tx, &self.preview);
-        let (producer, opened, ended) = match opened {
-            Ok((producer, opened)) => (Some(producer), opened, None),
-            Err(message) => (None, Opened::default(), Some(Err(message))),
-        };
+        let previous = std::mem::take(&mut self.retired);
+        let (producer, Feeds { video, audio, opened }) =
+            start(&spec, &self.output, self.epoch, &self.preview, previous);
         tracing::info!(track = %spec.redacted(), start = spec.start, stall, "opening a track");
         let position = spec.start;
+        let now = Instant::now();
         self.current = Some(Current {
             spec,
-            producer,
-            media,
-            opened,
-            video: VecDeque::new(),
-            audio: VecDeque::new(),
-            ended,
+            producer: Some(producer),
+            opened_rx: Some(opened),
+            opened: None,
+            opening_since: now,
+            video: Feed::new(video, VIDEO_QUEUE),
+            audio: Feed::new(audio, AUDIO_QUEUE),
+            failed: None,
             started: false,
             seeking,
             position,
-            last_release: Instant::now(),
+            last_release: now,
             stuck: false,
             stall,
         });
         self.finished = false;
     }
 
+    /// End the track a stall picture stands in for: it ends once, as if it were playing.
+    fn end_saved(&mut self, reason: EndReason) {
+        if let Some((spec, _)) = self.saved.take() {
+            drop(self.events.send(Event::End(spec.id, reason)));
+        }
+    }
+
     fn end_current(&mut self, reason: EndReason) {
-        if let Some(current) = self.current.take() {
-            if let Some(producer) = current.producer {
-                producer.stop();
-            }
+        if let Some(mut current) = self.current.take() {
+            self.retire(current.producer.take());
+            self.sink.flush();
             if !current.stall {
                 drop(self.events.send(Event::End(current.spec.id, reason)));
             }
@@ -374,11 +514,10 @@ impl Player {
     }
 
     fn restart_at(&mut self, position: f64) {
-        let Some(current) = self.current.take() else { return };
+        let Some(mut current) = self.current.take() else { return };
         let stall = current.stall;
-        if let Some(producer) = current.producer {
-            producer.stop();
-        }
+        self.retire(current.producer.take());
+        self.sink.flush();
         let mut spec = current.spec;
         spec.start = if spec.live { 0.0 } else { position.max(0.0) };
         self.open(spec, stall);
@@ -387,16 +526,17 @@ impl Player {
     fn apply(&mut self, command: Command) {
         match command {
             Command::Play(spec) => {
-                self.saved = None;
+                self.end_saved(EndReason::Replaced);
                 self.end_current(EndReason::Replaced);
                 self.open(spec, false);
             }
             Command::Stop => {
-                self.saved = None;
+                self.end_saved(EndReason::Stopped);
                 self.end_current(EndReason::Stopped);
             }
             Command::Seek(position) => {
-                if self.current.as_ref().is_some_and(|c| c.opened.seekable && !c.stall) {
+                // While it opens, whether it can seek is not known yet: open it again there.
+                if self.current.as_ref().is_some_and(|c| !c.unseekable() && !c.stall) {
                     self.restart_at(position);
                 }
             }
@@ -410,21 +550,30 @@ impl Player {
                 let position = self.current.as_ref().map_or(0.0, |c| c.position);
                 self.restart_at(position);
             }
+            Command::Prepare(output) => self.output = output,
+            Command::Keyframe => {
+                if let Some(producer) = self.current.as_ref().and_then(|c| c.producer.as_ref()) {
+                    producer.keyframe();
+                }
+            }
             Command::Refresh => {
                 let position = self.current.as_ref().map_or(0.0, |c| c.position);
                 self.restart_at(position);
+            }
+            Command::Sync(reply) => {
+                self.publish_state();
+                drop(reply.send(self.publish.borrow().clone()));
             }
         }
     }
 
     fn stall(&mut self, mut picture: TrackSpec) {
-        if let Some(current) = self.current.take() {
+        if let Some(mut current) = self.current.take() {
             if !current.stall {
                 self.saved = Some((current.spec.clone(), current.position));
             }
-            if let Some(producer) = current.producer {
-                producer.stop();
-            }
+            self.retire(current.producer.take());
+            self.sink.flush();
         }
         picture.image = true;
         picture.looped = true;
@@ -432,11 +581,16 @@ impl Player {
     }
 
     fn unstall(&mut self) {
-        let Some((mut spec, position)) = self.saved.take() else { return };
-        if let Some(current) = self.current.take()
-            && let Some(producer) = current.producer
-        {
-            producer.stop();
+        let Some((mut spec, position)) = self.saved.take() else {
+            // A stall with nothing held behind it: the picture just goes.
+            if self.current.as_ref().is_some_and(|c| c.stall) {
+                self.end_current(EndReason::Cleanup);
+            }
+            return;
+        };
+        if let Some(mut current) = self.current.take() {
+            self.retire(current.producer.take());
+            self.sink.flush();
         }
         spec.start = if spec.live { 0.0 } else { position };
         self.open(spec, false);
@@ -450,7 +604,16 @@ impl Player {
             return;
         }
         let Some(current) = self.current.as_mut() else { return };
-        if !current.stuck && current.ended.is_none() && current.last_release.elapsed() > STUCK {
+        if current.opened.is_none() && current.failed.is_none() && current.opening_since.elapsed() > OPEN_DEADLINE {
+            tracing::warn!(track = %current.spec.redacted(), "the track did not open within {OPEN_DEADLINE:?}");
+            if let Some(producer) = &current.producer {
+                producer.stop();
+            }
+            current.opened_rx = None;
+            current.failed = Some(format!("the track did not open within {} s", OPEN_DEADLINE.as_secs()));
+            return;
+        }
+        if !current.stuck && !current.ended() && current.opened.is_some() && current.last_release.elapsed() > STUCK {
             current.stuck = true;
             drop(self.events.send(Event::Stuck(current.spec.id.clone(), STUCK)));
         }
@@ -468,11 +631,11 @@ impl Player {
                 Snapshot {
                     track: track.map(|s| s.id.clone()),
                     position,
-                    duration: if current.stall { None } else { current.opened.duration },
+                    duration: if current.stall { None } else { current.opened.as_ref().and_then(|o| o.duration) },
                     paused: self.clock.paused(),
                     started: current.started,
                     seeking: current.seeking,
-                    seekable: current.opened.seekable && !current.stall,
+                    seekable: current.opened.as_ref().is_some_and(|o| o.seekable) && !current.stall,
                     stalled: current.stall,
                     finished: false,
                     buffered_until: if current.stall { None } else { current.buffered_until() },
@@ -494,9 +657,16 @@ impl Player {
     }
 }
 
-async fn recv(media: Option<&mut mpsc::Receiver<Media>>) -> Option<Media> {
+async fn recv<T>(media: Option<&mut mpsc::Receiver<Media<T>>>) -> Option<Media<T>> {
     match media {
         Some(media) => media.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn once<T>(rx: Option<&mut oneshot::Receiver<T>>) -> Result<T, oneshot::error::RecvError> {
+    match rx {
+        Some(rx) => rx.await,
         None => std::future::pending().await,
     }
 }
@@ -505,5 +675,84 @@ async fn sleep_until(wake: Option<tokio::time::Instant>) {
     match wake {
         Some(wake) => tokio::time::sleep_until(wake).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use straw_media::{Access, AccessUnitFields, Codec, MediaTime};
+
+    use super::*;
+
+    fn current(interleaved: bool) -> Current {
+        let (_, video) = mpsc::channel(1);
+        let (_, audio) = mpsc::channel(1);
+        let now = Instant::now();
+        Current {
+            spec: TrackSpec::default(),
+            producer: None,
+            opened_rx: None,
+            opened: Some(Opened { interleaved, ..Opened::default() }),
+            opening_since: now,
+            video: Feed::new(video, 4),
+            audio: Feed::new(audio, 4),
+            failed: None,
+            started: false,
+            seeking: false,
+            position: 0.0,
+            last_release: now,
+            stuck: false,
+            stall: false,
+        }
+    }
+
+    fn sound(at: i64) -> OpusPacket {
+        OpusPacket { pts: Some(MediaTime(at)), duration: None, epoch: Epoch(0), payload: Bytes::new() }
+    }
+
+    fn picture() -> AccessUnit {
+        AccessUnit::from(AccessUnitFields {
+            codec: Codec::H264,
+            dts: None,
+            config_generation: 0,
+            access: Access::Independent,
+            pts: Some(MediaTime(0)),
+            duration: None,
+            epoch: Epoch(0),
+            payload: Bytes::new(),
+        })
+    }
+
+    #[test]
+    fn a_separate_sound_that_fills_its_feed_never_keeps_the_first_picture_out() {
+        let mut c = current(false);
+        for i in 0..4 {
+            c.audio.take(Some(Media::Item(sound(i * 20_000_000))), |_| true);
+        }
+        assert!(!c.audio.wants(), "the sound's feed is full");
+        assert!(c.video.wants(), "pictures are still taken");
+        assert!(!c.ready(), "the clock waits for the first picture, not running the sound ahead");
+        c.video.take(Some(Media::Item(picture())), |_| true);
+        assert!(c.ready());
+    }
+
+    #[test]
+    fn one_demuxer_making_both_lets_the_clock_go_on_when_a_feed_is_full() {
+        let mut c = current(true);
+        for i in 0..4 {
+            c.audio.take(Some(Media::Item(sound(i * 20_000_000))), |_| true);
+        }
+        assert!(c.ready(), "the demuxer is blocked on the full sound feed: waiting would never end");
+    }
+
+    #[test]
+    fn the_track_ends_when_both_feeds_have_ended_with_the_first_failure() {
+        let mut c = current(false);
+        c.video.take(None, |_| true);
+        assert!(!c.ended(), "the sound is still coming");
+        c.audio.take(Some(Media::End(Err("bad sound".into()))), |_| true);
+        assert!(c.ended() && c.drained());
+        assert_eq!(c.result(), Err("bad sound".into()));
     }
 }

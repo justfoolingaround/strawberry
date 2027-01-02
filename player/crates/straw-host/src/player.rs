@@ -23,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 use crate::forward::{self, Counters, Targets};
 use crate::routes::Routes;
 
+/// The shortest time between two key frames forced for viewers.
+const KEYFRAME_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 /// The stream's shape when the client sets a stream but no plan.
 const DEFAULT_PLAN: Plan = Plan { width: 1280, height: 720, fps: 30, bitrate: 4_000_000 };
 
@@ -40,9 +42,10 @@ struct Health {
 struct Gate {
     commands: mpsc::Sender<Command>,
     state: tokio::sync::Mutex<GateState>,
+    /// When the encoder was last asked for a key frame.
+    last_key: Mutex<Option<std::time::Instant>>,
 }
 
-#[derive(Default)]
 struct GateState {
     /// The connections media goes to now.
     carriers: Vec<Arc<Health>>,
@@ -56,10 +59,25 @@ impl Gate {
         self.refresh().await;
     }
 
-    /// Hold or release the clock as the carriers' readiness says.
+    /// Ask the encoder for a key frame, at most once per [`KEYFRAME_INTERVAL`] however many
+    /// viewers ask (each request would otherwise cost a key frame's bits). Whether it asked.
+    fn keyframe(&self) -> bool {
+        let now = std::time::Instant::now();
+        {
+            let mut last = lock(&self.last_key);
+            if last.is_some_and(|at| now.duration_since(at) < KEYFRAME_INTERVAL) {
+                return false;
+            }
+            *last = Some(now);
+        }
+        self.commands.try_send(Command::Keyframe).is_ok()
+    }
+
+    /// Hold or release the clock as the carriers' readiness says. With no carrier at all the
+    /// media would go nowhere: held too, as a Lavalink player without a connection does not play on.
     async fn refresh(&self) {
         let mut state = self.state.lock().await;
-        let held = state.carriers.iter().any(|h| !h.media_ready.load(Ordering::Relaxed));
+        let held = state.carriers.is_empty() || state.carriers.iter().any(|h| !h.media_ready.load(Ordering::Relaxed));
         if held != state.held {
             state.held = held;
             tracing::info!(held, "media {}", if held { "held until the connection can send it" } else { "released" });
@@ -75,11 +93,11 @@ struct Link {
 }
 
 impl Link {
+    /// Close the connection and wait until its gateway has stopped (targets may still hold
+    /// the handle: they submit into a closed connection and get `Unavailable`).
     async fn close(self) {
+        self.connection.close().await;
         self.cancel.cancel();
-        if let Ok(connection) = Arc::try_unwrap(self.connection) {
-            connection.close().await;
-        }
     }
 }
 
@@ -170,7 +188,14 @@ impl HostPlayer {
         let output = Self::output_for(&routes, None, None);
         let engine = straw_engine::spawn(output, Box::new(sink), engine_events, cancel.child_token());
         let state = engine.state.clone();
-        let gate = Arc::new(Gate { commands: engine.commands.clone(), state: tokio::sync::Mutex::default() });
+        // Nothing carries media yet: held until a connection can send it.
+        drop(engine.commands.try_send(Command::Hold(true)));
+        let state_held = GateState { carriers: Vec::new(), held: true };
+        let gate = Arc::new(Gate {
+            commands: engine.commands.clone(),
+            state: tokio::sync::Mutex::new(state_held),
+            last_key: Mutex::new(None),
+        });
         let tracks = Arc::new(Mutex::new(HashMap::new()));
         tokio::spawn(relay_engine_events(engine_rx, events.clone(), Arc::clone(&tracks), state.clone()));
         Self {
@@ -233,6 +258,7 @@ impl HostPlayer {
             view: Arc::clone(&self.view),
             sink: self.events.clone(),
             gate: Arc::clone(&self.gate),
+            counters: Arc::clone(&self.counters),
             cancel: cancel.clone(),
         };
         tokio::spawn(relay.run(events));
@@ -252,6 +278,13 @@ impl HostPlayer {
         };
         if let Ok(mut slot) = self.targets.write() {
             *slot = targets;
+        }
+    }
+
+    /// Send media nowhere (before closing the connections it goes to).
+    fn clear_targets(&self) {
+        if let Ok(mut slot) = self.targets.write() {
+            *slot = Targets::default();
         }
     }
 
@@ -279,20 +312,24 @@ impl HostPlayer {
         self.validate(&update, voice.is_some())?;
         let mut reroute = false;
         if let Some(server) = update.voice {
+            // Nothing more goes to the old connections, then the stream closes before the voice
+            // connection it belongs to.
+            self.clear_targets();
+            lock(&self.view).stream.take();
+            if let Some(old) = stream.take() {
+                old.close().await;
+            }
             if let Some(old) = voice.take() {
                 old.close().await;
             }
             *voice = Some(self.connect(self.voice_info(&server), Connection::Voice));
             lock(&self.view).voice = voice.as_ref().map(|v| Arc::clone(&v.health));
-            lock(&self.view).stream.take();
-            if let Some(old) = stream.take() {
-                old.close().await;
-            }
             self.voice_server(&server);
             reroute = true;
         }
         if let Some(server) = update.stream {
             if let Some(old) = stream.take() {
+                self.clear_targets();
                 old.close().await;
             }
             let info = self
@@ -313,15 +350,24 @@ impl HostPlayer {
                 (view.stream.as_ref().map(|(s, _)| s.clone()), view.plan)
             };
             let output = Self::output_for(&self.routes, server.as_ref(), plan.as_ref());
-            lock(&self.view).route = output.video.then(|| format!("{} > {}", output.decoder, output.encoder));
+            let route = output.video.then(|| format!("{} > {}", output.decoder, output.encoder));
+            lock(&self.counters.route).clone_from(&route);
+            lock(&self.view).route = route;
             self.retarget(voice.as_ref(), stream.as_ref(), server.as_ref().map(|s| s.codec)).await;
-            if let (Some(link), Some(_)) = (stream.as_ref(), server.as_ref())
-                && link.health.media_ready.load(Ordering::Relaxed)
-            {
+            if let (Some(link), Some(_)) = (stream.as_ref(), server.as_ref()) {
                 let plan = plan.unwrap_or(DEFAULT_PLAN);
-                drop(link.connection.update_video(Some(attributes(plan))).await);
+                // The pacer must carry the encoder's peaks, not only its average.
+                drop(link.connection.set_video_bitrate(peak_bitrate(plan)).await);
+                if link.health.media_ready.load(Ordering::Relaxed) {
+                    drop(link.connection.update_video(Some(attributes(plan))).await);
+                }
             }
-            self.command(Command::Output(output)).await?;
+            // A new track or a stop in the same update: no reopening the old track first.
+            if update.track.is_some() {
+                self.command(Command::Prepare(output)).await?;
+            } else {
+                self.command(Command::Output(output)).await?;
+            }
         }
         drop((voice, stream));
         match update.track {
@@ -362,7 +408,15 @@ impl HostPlayer {
         if let Some(preview) = update.preview {
             self.preview.store(preview, Ordering::Relaxed);
         }
-        Ok(())
+        self.sync().await
+    }
+
+    /// Wait until the engine has applied every command sent so far, so the state read next
+    /// is the committed one (never the previous track's `finished`).
+    async fn sync(&self) -> Result<(), ApiError> {
+        let (reply, committed) = tokio::sync::oneshot::channel();
+        self.command(Command::Sync(reply)).await?;
+        committed.await.map(drop).map_err(|_| ApiError::internal("the player has stopped"))
     }
 
     fn voice_server(&self, server: &VoiceServer) {
@@ -408,6 +462,15 @@ impl HostPlayer {
 static VOICE_SESSIONS: std::sync::LazyLock<Mutex<HashMap<String, (String, String)>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// How far above its target the encoder may go (Python's PEAK_BITRATE_FACTOR, the plan's
+/// `bitrate_max`), which is what video is paced for.
+const PEAK_BITRATE_FACTOR: f64 = 1.4;
+
+/// The peak video bitrate of `plan`, bits per second.
+fn peak_bitrate(plan: Plan) -> u64 {
+    (f64::from(plan.bitrate) * PEAK_BITRATE_FACTOR) as u64
+}
+
 /// The ceiling announced in op 12 whatever the encoder's bitrate (ANNOUNCED_MAX_BITRATE).
 const ANNOUNCED_MAX_BITRATE: u32 = 10_000_000;
 
@@ -437,6 +500,7 @@ impl EnginePlayer for HostPlayer {
             let target = (position + seconds).max(0.0);
             let target = duration.map_or(target, |d| target.min(d));
             self.command(Command::Seek(target)).await?;
+            self.sync().await?;
             Ok(target)
         })
     }
@@ -449,6 +513,7 @@ impl EnginePlayer for HostPlayer {
             };
             if position.is_some() {
                 self.command(Command::Refresh).await?;
+                self.sync().await?;
             }
             Ok(position)
         })
@@ -500,16 +565,19 @@ impl EnginePlayer for HostPlayer {
 
     fn destroy(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            self.cancel.cancel();
-            let engine = lock(&self.engine).take();
-            if let Some(engine) = engine {
-                engine.join().await;
-            }
+            // In order: media goes nowhere, the stream closes, then the voice connection, and
+            // only then the engine and the forwarder stop.
+            self.clear_targets();
             if let Some(link) = self.stream.lock().await.take() {
                 link.close().await;
             }
             if let Some(link) = self.voice.lock().await.take() {
                 link.close().await;
+            }
+            self.cancel.cancel();
+            let engine = lock(&self.engine).take();
+            if let Some(engine) = engine {
+                engine.join().await;
             }
             lock(&VOICE_SESSIONS).remove(&self.guild.to_string());
         })
@@ -569,12 +637,13 @@ struct VoiceRelay {
     view: Arc<Mutex<View>>,
     sink: EventSink,
     gate: Arc<Gate>,
+    counters: Arc<Counters>,
     cancel: CancellationToken,
 }
 
 impl VoiceRelay {
     async fn run(self, mut rx: mpsc::UnboundedReceiver<straw_voice::Event>) {
-        let Self { connection, health, handle, view, sink, gate, cancel } = self;
+        let Self { connection, health, handle, view, sink, gate, counters, cancel } = self;
         while let Some(event) = rx.recv().await {
             match event {
                 straw_voice::Event::Ready(_) => health.connected.store(true, Ordering::Relaxed),
@@ -596,13 +665,28 @@ impl VoiceRelay {
                     }
                     gate.refresh().await;
                 }
+                straw_voice::Event::MediaHeld => {
+                    health.media_ready.store(false, Ordering::Relaxed);
+                    gate.refresh().await;
+                }
                 straw_voice::Event::Stats(rtt) => {
                     health.ping.store(i64::try_from(rtt.as_millis()).unwrap_or(i64::MAX), Ordering::Relaxed);
                 }
-                straw_voice::Event::KeyframeRequested => sink.emit(Event::KeyframeRequested(KeyframeRequested {})),
+                straw_voice::Event::KeyframeRequested => {
+                    if connection == Connection::Stream {
+                        counters.plis.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if connection == Connection::Stream && gate.keyframe() {
+                        tracing::debug!("a viewer asked for a key frame: the next picture is one");
+                    }
+                    sink.emit(Event::KeyframeRequested(KeyframeRequested {}));
+                }
                 straw_voice::Event::Disconnected { code, will_resume } => {
                     health.connected.store(false, Ordering::Relaxed);
                     if !will_resume {
+                        // Gone for good: nothing more can go out on it.
+                        health.media_ready.store(false, Ordering::Relaxed);
+                        gate.refresh().await;
                         sink.emit(Event::WebSocketClosed(WebSocketClosed {
                             code: code.unwrap_or(1006),
                             reason: String::new(),
@@ -613,6 +697,8 @@ impl VoiceRelay {
                 }
                 straw_voice::Event::Closed => {
                     health.connected.store(false, Ordering::Relaxed);
+                    health.media_ready.store(false, Ordering::Relaxed);
+                    gate.refresh().await;
                     if !cancel.is_cancelled() {
                         sink.emit(Event::ConnectionLost(ConnectionLost { connection }));
                     }
@@ -620,5 +706,23 @@ impl VoiceRelay {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn key_frame_requests_reach_the_encoder_at_most_once_a_second() {
+        let (commands, mut engine) = mpsc::channel(8);
+        let state = GateState { carriers: Vec::new(), held: true };
+        let gate = Gate { commands, state: tokio::sync::Mutex::new(state), last_key: Mutex::new(None) };
+        assert!(gate.keyframe());
+        assert!(!gate.keyframe(), "a second viewer at the same time costs no second key frame");
+        assert!(matches!(engine.try_recv(), Ok(Command::Keyframe)));
+        assert!(engine.try_recv().is_err());
+        *lock(&gate.last_key) = std::time::Instant::now().checked_sub(KEYFRAME_INTERVAL);
+        assert!(gate.keyframe(), "a request a second later is answered");
     }
 }

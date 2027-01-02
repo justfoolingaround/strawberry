@@ -70,7 +70,7 @@ async fn run(app: Arc<AppState>, socket: WebSocket, client: Client) {
     let conn_id = app.next_conn.fetch_add(1, Ordering::Relaxed);
     let conn = Conn { id: conn_id, tx, close: close.clone() };
     let (session, resumed) = open_session(&app, conn, &client.user, client.resume.as_ref());
-    tracing::info!(session = %session.id, user = %client.user, client = %client.name, resumed, "client connected");
+    tracing::info!(session = %crate::session::tag(session.id.as_str()), user = %client.user, client = %client.name, resumed, "client connected");
 
     let (mut sink, mut stream) = socket.split();
     let writer = async {
@@ -109,15 +109,17 @@ async fn run(app: Arc<AppState>, socket: WebSocket, client: Client) {
 /// The connection is gone: hold the session for a resume, or end it.
 async fn left(app: &Arc<AppState>, session: &Arc<Session>, conn_id: u64) {
     match session.detach(conn_id) {
-        Detached::Superseded => tracing::debug!(session = %session.id, "replaced connection closed"),
+        Detached::Superseded => {
+            tracing::debug!(session = %crate::session::tag(session.id.as_str()), "replaced connection closed");
+        }
         Detached::Drop => {
-            tracing::info!(session = %session.id, "client disconnected; resuming is off");
+            tracing::info!(session = %crate::session::tag(session.id.as_str()), "client disconnected; resuming is off");
             if app.registry.remove(session) {
                 session.end().await;
             }
         }
         Detached::Hold { generation, timeout } => {
-            tracing::info!(session = %session.id, timeout_s = timeout.as_secs_f64(), "client disconnected; holding");
+            tracing::info!(session = %crate::session::tag(session.id.as_str()), timeout_s = timeout.as_secs_f64(), "client disconnected; holding");
             let (app, session) = (app.clone(), session.clone());
             tokio::spawn(async move {
                 tokio::select! {
@@ -125,7 +127,7 @@ async fn left(app: &Arc<AppState>, session: &Arc<Session>, conn_id: u64) {
                     () = app.cancel.cancelled() => return,
                 }
                 if app.registry.expire(&session, generation) {
-                    tracing::info!(session = %session.id, "session expired unresumed");
+                    tracing::info!(session = %crate::session::tag(session.id.as_str()), "session expired unresumed");
                     session.end().await;
                 }
             });

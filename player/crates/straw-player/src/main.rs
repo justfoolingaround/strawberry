@@ -40,6 +40,9 @@ enum Command {
         /// Listen on this loopback port instead (how Straw Link starts the player).
         #[arg(long)]
         port: Option<u16>,
+        /// Answer other hosts too (plaintext: the password crosses the network).
+        #[arg(long)]
+        allow_remote: bool,
         /// A device survey whose recommended H.264 encoder to use; unset: `$STRAW_SURVEY`.
         #[arg(long)]
         survey: Option<PathBuf>,
@@ -53,7 +56,12 @@ enum Command {
 /// INFO whatever `RUST_LOG` asks for.
 const HEADER_LOGGERS: &str = "hyper=info,hyper_util=info,h2=info,tungstenite=info,tokio_tungstenite=info,axum=info";
 
-fn serve(bind: std::net::SocketAddr, survey: Option<&std::path::Path>, h264_encoder: Option<&str>) -> Result<()> {
+fn serve(
+    bind: std::net::SocketAddr,
+    allow_remote: bool,
+    survey: Option<&std::path::Path>,
+    h264_encoder: Option<&str>,
+) -> Result<()> {
     let password = std::env::var("STRAW_PASSWORD").context("set STRAW_PASSWORD")?;
     straw_av::quiet_logs();
     let mut routes = straw_host::Routes::from_survey(survey);
@@ -67,6 +75,7 @@ fn serve(bind: std::net::SocketAddr, survey: Option<&std::path::Path>, h264_enco
     tracing::info!(h264 = %routes.encoder(straw_media::Codec::H264), decoder = routes.decoder(), "routes");
     let mut config = straw_node::NodeConfig::new(password, env!("CARGO_PKG_VERSION"));
     config.bind = bind;
+    config.allow_remote = allow_remote;
     let runtime = tokio::runtime::Runtime::new().context("start the runtime")?;
     runtime.block_on(async move {
         let cancel = tokio_util::sync::CancellationToken::new();
@@ -348,10 +357,10 @@ fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::new(format!("{wanted},{HEADER_LOGGERS}")))
         .init();
     match cli.command {
-        Command::Serve { bind, port, survey, h264_encoder } => {
+        Command::Serve { bind, port, allow_remote, survey, h264_encoder } => {
             let bind = port.map_or(bind, |port| std::net::SocketAddr::from(([127, 0, 0, 1], port)));
             let survey = survey.or_else(|| std::env::var_os("STRAW_SURVEY").map(PathBuf::from));
-            serve(bind, survey.as_deref(), h264_encoder.as_deref())
+            serve(bind, allow_remote, survey.as_deref(), h264_encoder.as_deref())
         }
         Command::Diag(Diag::Survey { out, bitrates, timeout }) => {
             run_survey(&bar, out.as_deref(), bitrates.as_deref(), Duration::from_secs(timeout))

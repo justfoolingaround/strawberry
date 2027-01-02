@@ -1,5 +1,18 @@
 use std::collections::VecDeque;
 
+/// Shortest steady gap between video packets, seconds (Python's `set_video_bitrate` floor).
+pub const MIN_INTERVAL: f64 = 0.0005;
+/// Longest steady gap between video packets, seconds.
+pub const MAX_INTERVAL: f64 = 0.05;
+
+/// The steady packet spacing for a peak video bitrate (`set_video_bitrate`): one full
+/// [`crate::MTU`] datagram per interval carries `bitrate`.
+#[must_use]
+pub fn interval_for(bitrate: u64) -> f64 {
+    let bits = (crate::MTU * 8) as f64;
+    (bits / bitrate.max(1) as f64).clamp(MIN_INTERVAL, MAX_INTERVAL)
+}
+
 /// Datagram scheduling class.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Media {
@@ -45,6 +58,29 @@ impl<T> Pacer<T> {
             dropped: 0,
         }
     }
+    /// Change the steady packet spacing (a new peak bitrate); queued packets keep their times.
+    pub fn set_interval(&mut self, interval: f64) {
+        self.interval = interval.clamp(MIN_INTERVAL, MAX_INTERVAL);
+    }
+
+    /// The steady packet spacing, seconds.
+    #[must_use]
+    pub fn interval(&self) -> f64 {
+        self.interval
+    }
+
+    /// Datagrams waiting to be sent.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Whether nothing is waiting.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
     /// Restore submit ordering when installing a new frame key.
     pub fn arm_order(&mut self) {
         self.ordered = true;
@@ -92,6 +128,16 @@ impl<T> Pacer<T> {
     /// Discard queued packets on shutdown.
     pub fn clear(&mut self) {
         self.queue.clear();
+    }
+
+    /// Discard queued media and start the schedule afresh: what was queued belongs to a track
+    /// or position that is no longer playing.
+    pub fn flush(&mut self) {
+        self.queue.clear();
+        self.ordered = false;
+        self.last = None;
+        self.next = 0.0;
+        self.credit = self.burst;
     }
 }
 
@@ -147,6 +193,10 @@ pub enum Command<T> {
     Send(Media, T),
     /// Preserve initial ordering under a fresh frame key.
     ArmOrder,
+    /// Pace video for a new peak bitrate, bits per second ([`interval_for`]).
+    Bitrate(u64),
+    /// Drop queued media ([`Pacer::flush`]): a seek, stop or new track.
+    Flush,
 }
 
 impl<T> Pacer<T> {
@@ -181,6 +231,8 @@ impl<T> Pacer<T> {
                         }
                     }
                     Command::ArmOrder => self.arm_order(),
+                    Command::Bitrate(bits) => self.set_interval(interval_for(bits)),
+                    Command::Flush => self.flush(),
                 }
             }
         }

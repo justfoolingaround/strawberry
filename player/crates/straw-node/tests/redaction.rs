@@ -55,7 +55,8 @@ async fn logs_hold_no_secrets() {
     let session = ready["sessionId"].as_str().unwrap().to_owned();
 
     let body = json!({
-        "voice": {"token": "VOICE-TOKEN-SECRET", "endpoint": "voice.example.invalid", "sessionId": "vs", "channelId": "7"},
+        "voice": {"token": "VOICE-TOKEN-SECRET", "endpoint": "voice-endpoint.example.invalid",
+                  "sessionId": "DISCORD-SESSION-SECRET", "channelId": "7"},
         "track": {"kind": "media", "id": "t", "url": "https://media.example.invalid/PATH-SECRET?sig=QUERY-SECRET",
                   "headers": [["Cookie", "HEADER-SECRET"]],
                   "audioUrl": "https://media.example.invalid/AUDIO-SECRET", "audioHeaders": [["X", "AUDIO-HEADER-SECRET"]]}
@@ -89,4 +90,6 @@ async fn logs_hold_no_secrets() {
     assert!(logs.contains("player update"), "the update was logged at all: {logs}");
     assert!(logs.contains("https://media.example.invalid"), "the host is logged");
     assert!(!logs.contains("SECRET"), "a secret leaked into the logs:\n{logs}");
+    assert!(!logs.contains("voice-endpoint"), "the voice endpoint is not logged:\n{logs}");
+    assert!(!logs.contains(&session), "the node session id (it resumes the session) is not logged:\n{logs}");
 }

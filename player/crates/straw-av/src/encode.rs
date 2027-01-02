@@ -52,6 +52,8 @@ pub struct Encoder {
     held: Vec<u8>,
     global_header: bool,
     b_frames: i32,
+    /// The next picture is coded as a key frame (a viewer asked for one).
+    force_key: bool,
 }
 
 impl Encoder {
@@ -76,7 +78,15 @@ impl Encoder {
             held: Vec::new(),
             global_header: false,
             b_frames: 0,
+            force_key: false,
         })
+    }
+
+    /// Code the next picture as a key frame, so a viewer missing one recovers without waiting
+    /// for the next scheduled one. Only encoders that honour a picture's type (libx264, NVENC,
+    /// Quick Sync with `forced_idr`, V4L2) do.
+    pub fn force_key(&mut self) {
+        self.force_key = true;
     }
 
     /// Put parameter sets in extradata rather than in every key frame (for muxers).
@@ -221,7 +231,8 @@ impl Encoder {
         self.next_pts += 1;
         self.last_pts = Some(pts);
         frame.set_pts(Some(pts));
-        frame.0.set_pict_type(ffi::AV_PICTURE_TYPE_NONE);
+        let kind = if std::mem::take(&mut self.force_key) { ffi::AV_PICTURE_TYPE_I } else { ffi::AV_PICTURE_TYPE_NONE };
+        frame.0.set_pict_type(kind);
         Ok(pts)
     }
 
@@ -409,6 +420,22 @@ mod tests {
         let times: Vec<_> = out.iter().map(|p| p.pts().unwrap()).collect();
         assert_eq!(times, [3000, 6000, 9000, 12_000]);
         assert!(out.iter().all(|p| has_picture(Codec::H264, p.data())));
+    }
+
+    #[test]
+    fn a_forced_key_frame_comes_at_once_instead_of_at_the_next_group() {
+        let mut encoder = software(64, 48);
+        let mut out = Vec::new();
+        for n in 0..20 {
+            if n == 10 {
+                encoder.force_key();
+            }
+            encoder.send(Some(&mut picture(64, 48, n)), &mut out).unwrap();
+        }
+        encoder.send(None, &mut out).unwrap();
+        let keys: Vec<_> = out.iter().enumerate().filter(|(_, p)| p.is_key()).map(|(n, _)| n).collect();
+        // A group is a second (30 pictures): without the request only the first is a key.
+        assert_eq!(keys, [0, 10]);
     }
 
     #[test]

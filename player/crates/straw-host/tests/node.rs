@@ -108,25 +108,27 @@ fn wav(dir: &std::path::Path, seconds: u32) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_track_plays_through_the_real_engine_and_releases_its_resource() {
+async fn a_track_waits_for_a_connection_and_releases_its_resource_when_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let url = wav(dir.path(), 1);
     let node = start().await;
     let (mut socket, session) = node.connect().await;
+    // A plan alone reroutes the media: still to nowhere.
+    let plan = json!({"width": 1280, "height": 720, "fps": 30, "bitrate": 4_000_000});
+    assert_eq!(node.update(&session, json!({"plan": plan})).await.0, StatusCode::OK);
     let track = json!({"kind": "media", "id": "t1", "title": "Tone", "url": url, "resourceId": "r1"});
     let (status, body) = node.update(&session, json!({"track": track})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    match next_event(&mut socket).await {
-        Event::TrackStart(start) => {
-            assert_eq!((start.track.id.as_str(), start.track.title.as_deref()), ("t1", Some("Tone")));
-        }
-        other => panic!("expected a start, got {other:?}"),
-    }
+    assert_eq!(body["track"]["id"], "t1", "{body}");
+    // No voice connection: the media would go nowhere, so the track does not play on.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     let (_, player) = node.call(Method::GET, &format!("/v1/sessions/{session}/players/{GUILD}"), None).await;
     assert_eq!(player["track"]["id"], "t1", "{player}");
-    assert_eq!(player["state"]["started"], true, "{player}");
+    assert_eq!(player["state"]["started"], false, "{player}");
+    assert_eq!(player["state"]["finished"], false, "{player}");
+    assert_eq!(node.update(&session, json!({"track": null})).await.0, StatusCode::OK);
     match next_event(&mut socket).await {
-        Event::TrackEnd(end) => assert_eq!((end.track.id.as_str(), end.reason), ("t1", TrackEndReason::Finished)),
+        Event::TrackEnd(end) => assert_eq!((end.track.id.as_str(), end.reason), ("t1", TrackEndReason::Stopped)),
         other => panic!("expected the end, got {other:?}"),
     }
     match next_event(&mut socket).await {
@@ -135,6 +137,22 @@ async fn a_track_plays_through_the_real_engine_and_releases_its_resource() {
     }
     let (status, _) = node.call(Method::DELETE, &format!("/v1/sessions/{session}/players/{GUILD}"), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_update_answers_with_the_state_it_committed() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = wav(dir.path(), 1);
+    let node = start().await;
+    let (_socket, session) = node.connect().await;
+    for n in 0..20 {
+        let id = format!("t{n}");
+        let track = json!({"kind": "media", "id": id, "url": url});
+        let (status, body) = node.update(&session, json!({"track": track})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["track"]["id"], id.as_str(), "the answer shows the track it was asked to play: {body}");
+        assert_eq!(body["state"]["finished"], false, "{body}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

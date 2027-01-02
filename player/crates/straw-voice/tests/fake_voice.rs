@@ -101,6 +101,18 @@ async fn go_live_media_feedback_and_resume() {
         media(&mut client, &udp).await;
         sink_wants(&mut client).await;
         dave_ops(&mut client).await;
+        // The new epoch made the session again: held, then released once the settle time shows
+        // nobody else is there to encrypt for.
+        let mut seen = Vec::new();
+        while seen.last() != Some(&"ready") {
+            match next_event(&mut client.events).await {
+                Event::MediaHeld => seen.push("held"),
+                Event::MediaReady => seen.push("ready"),
+                Event::Stats(_) => {}
+                other => panic!("expected MediaHeld then MediaReady, got {other:?}"),
+            }
+        }
+        assert_eq!(seen, ["held", "ready"]);
 
         drop(client.ws);
         assert!(matches!(next_event(&mut client.events).await, Event::Disconnected { will_resume: true, .. }));
@@ -219,6 +231,22 @@ async fn dave_group_encrypts_media_for_a_viewer() {
         assert_eq!(read(&mut client.ws).await, json!({"op":23,"d":{"transition_id":4}}));
         client.conn.send_audio(opus, 1920).await.unwrap();
         assert_eq!(receive(&udp, AES).await.payload, opus);
+
+        // A new group (epoch 1) makes the session again: no key, so media is held until it is up.
+        write(&mut client.ws, json!({"op":24,"d":{"epoch":1,"protocol_version":1}})).await;
+        assert_eq!(read_binary(&mut client.ws).await.0, 26, "a fresh key package");
+        loop {
+            match next_event(&mut client.events).await {
+                Event::MediaHeld => break,
+                Event::Stats(_) => {}
+                other => panic!("expected MediaHeld, got {other:?}"),
+            }
+        }
+        // The viewer is still there to encrypt for: no release after the settle time.
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        while let Ok(event) = client.events.try_recv() {
+            assert!(!matches!(event, Event::MediaReady), "released without a key: {event:?}");
+        }
         client.conn.close().await;
     })
     .await
@@ -286,4 +314,54 @@ async fn next_close(ws: &mut Socket) -> Option<u16> {
         }
     }
     None
+}
+
+#[tokio::test]
+async fn a_resume_that_is_never_confirmed_is_dropped_even_with_media_flowing() {
+    timeout(LIMIT * 2, async {
+        let (mut client, _) = start(false, false).await;
+        let _ = ready(&mut client.ws, &[AES]).await;
+        let desc = json!({"op":4,"d":{"mode":AES,"secret_key":KEY,"video_codec":"H264","dave_protocol_version":0}});
+        write(&mut client.ws, desc).await;
+        assert_eq!(read(&mut client.ws).await, golden("withdraw"));
+        assert!(matches!(next_event(&mut client.events).await, Event::Stats(_)));
+        assert!(matches!(next_event(&mut client.events).await, Event::Ready(Codec::H264)));
+        assert!(matches!(next_event(&mut client.events).await, Event::MediaReady));
+        drop(client.ws);
+        assert!(matches!(next_event(&mut client.events).await, Event::Disconnected { will_resume: true, .. }));
+        // The websocket reopens and stays open, but RESUMED never comes.
+        let mut silent = accept(&client.tcp).await;
+        assert_eq!(read(&mut silent).await["op"], 7, "a RESUME");
+        let asked = std::time::Instant::now();
+        let event = timeout(LIMIT + std::time::Duration::from_secs(3), client.events.recv()).await;
+        assert!(
+            matches!(event, Ok(Some(Event::Disconnected { will_resume: true, .. }))),
+            "the unconfirmed resume is given up on and tried again: {event:?}"
+        );
+        assert!(asked.elapsed() >= std::time::Duration::from_secs(9), "not before its deadline");
+        client.conn.close().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn close_through_a_shared_handle_waits_for_the_gateway() {
+    timeout(LIMIT, async {
+        let (client, _) = start(false, false).await;
+        let mut events = client.events;
+        let conn = std::sync::Arc::new(client.conn);
+        let kept = std::sync::Arc::clone(&conn);
+        conn.close().await;
+        // Someone else still holds the handle, yet the gateway has already stopped.
+        let mut closed = false;
+        while let Ok(event) = events.try_recv() {
+            closed |= matches!(event, Event::Closed);
+        }
+        assert!(closed, "close returned before the gateway stopped");
+        assert!(matches!(kept.send_audio(OPUS, 0).await, Err(Error::Unavailable)));
+        kept.close().await;
+    })
+    .await
+    .unwrap();
 }

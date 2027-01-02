@@ -67,8 +67,12 @@ pub enum Event {
     /// UDP transport established with the selected video codec.
     Ready(Codec),
     /// Media may go out now: the DAVE group is up with a key (or DAVE is off, nobody else is in
-    /// the session, or the 60 s wait for the group ran out). Sent once, after [Event::Ready].
+    /// the session, or the 60 s wait for the group ran out). Sent after [Event::Ready], and again after
+    /// each [Event::MediaHeld].
     MediaReady,
+    /// Media must not go out any more: the DAVE session was made again (a new group or a
+    /// recovery) and has no key yet. [Event::MediaReady] follows once it may again.
+    MediaHeld,
     /// Server confirmed session continuity.
     Resumed,
     /// Websocket ended. After `will_resume: true`, either [Event::Resumed] or [Event::Closed] follows.
@@ -99,6 +103,8 @@ pub enum Error {
 enum Request {
     Speak(bool),
     Video(Option<VideoAttributes>),
+    Bitrate(u64),
+    Flush,
 }
 struct Encoded {
     data: Vec<u8>,
@@ -114,7 +120,7 @@ pub struct VoiceConnection {
     input: mpsc::Sender<Submission>,
     frames: mpsc::Sender<Submission<Encoded>>,
     cancel: CancellationToken,
-    task: Option<tokio::task::JoinHandle<()>>,
+    task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 impl Drop for VoiceConnection {
     fn drop(&mut self) {
@@ -135,7 +141,7 @@ impl VoiceConnection {
             Box::pin(gateway::run(info, rx, media, &events, &stop)).await;
             let _ = events.send(Event::Closed);
         });
-        (Self { input, frames, cancel, task: Some(task) }, out)
+        (Self { input, frames, cancel, task: std::sync::Mutex::new(Some(task)) }, out)
     }
     async fn submit<T>(input: &mpsc::Sender<Submission<T>>, req: T) -> Result<(), Error> {
         let (tx, rx) = oneshot::channel();
@@ -163,14 +169,26 @@ impl VoiceConnection {
     pub async fn set_speaking(&self, active: bool) -> Result<(), Error> {
         Self::submit(&self.input, Request::Speak(active)).await
     }
+    /// Pace video for this peak bitrate, bits per second (Python's `set_video_bitrate`).
+    /// Takes effect before negotiation too; send it again when the plan changes.
+    pub async fn set_video_bitrate(&self, bits: u64) -> Result<(), Error> {
+        Self::submit(&self.input, Request::Bitrate(bits)).await
+    }
+    /// Drop the media queued for sending and not sent yet: it belongs to a track or position
+    /// that is no longer playing (a seek, stop or new track).
+    pub async fn flush(&self) -> Result<(), Error> {
+        Self::submit(&self.input, Request::Flush).await
+    }
     /// Announce video, or withdraw it with None.
     pub async fn update_video(&self, attrs: Option<VideoAttributes>) -> Result<(), Error> {
         Self::submit(&self.input, Request::Video(attrs)).await
     }
-    /// Cancel and join the entire connection.
-    pub async fn close(mut self) {
+    /// Cancel and join the entire connection, however many others hold this handle; once it
+    /// returns, nothing of the connection runs. Later calls return at once.
+    pub async fn close(&self) {
         self.cancel.cancel();
-        if let Some(task) = self.task.take() {
+        let task = self.task.lock().ok().and_then(|mut task| task.take());
+        if let Some(task) = task {
             let _ = task.await;
         }
     }

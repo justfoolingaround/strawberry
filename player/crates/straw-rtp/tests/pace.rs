@@ -124,3 +124,59 @@ async fn channel_order_and_shutdown() {
     task.await.unwrap();
     assert!(output.recv().await.is_none());
 }
+
+/// Sustained video through the whole sender (packetizer, extension, RTX room, sealing) into the
+/// pacer paced for the plan's peak, with a key frame a second: the backlog never grows.
+#[test]
+fn sustained_4_and_10_mbps_keep_the_backlog_bounded() {
+    use straw_rtp::{Codec, Frame, Mode, Passthrough, Sender, Transport, interval_for};
+    for bitrate in [4_000_000_u64, 10_000_000] {
+        let mut sender = Sender::new(Codec::H264, 105, 11);
+        sender.configure_rtx(106, 12, 1024).unwrap();
+        let mut key = Transport::new(Mode::Aes, &[7; 32], 1);
+        let mut pacer = Pacer::<usize>::default();
+        // The host paces for the plan's peak: 1.4 times its target (PEAK_BITRATE_FACTOR).
+        pacer.set_interval(interval_for(bitrate * 14 / 10));
+        let average = usize::try_from(bitrate / 8 / 30).unwrap();
+        let mut now = 100.0;
+        let mut worst_before_key = 0;
+        for index in 0..300_u32 {
+            // A key frame a second carries four times the average; the rest share what is left.
+            let size = if index % 30 == 0 { average * 4 } else { average * (30 - 4) / 29 };
+            let mut data = vec![0, 0, 0, 1, if index % 30 == 0 { 0x65 } else { 0x41 }];
+            data.resize(size, 0x5a);
+            if index % 30 == 0 && index >= 60 {
+                worst_before_key = worst_before_key.max(pacer.len());
+            }
+            let frame = Frame { data: &data, timestamp: Some(index * 3000), independent: index % 30 == 0 };
+            let batch = sender.send(frame, &mut Passthrough, &mut key, 0, None).unwrap();
+            for _ in batch.media {
+                assert!(pacer.submit(now, Video, 0).is_none());
+            }
+            let next = now + 1.0 / 30.0;
+            while let Some(delay) = pacer.delay(now) {
+                if now + delay > next {
+                    break;
+                }
+                now += delay;
+                pacer.pop(now).unwrap();
+            }
+            now = next;
+        }
+        assert_eq!(worst_before_key, 0, "{bitrate} b/s: the backlog outlived a second");
+    }
+}
+
+#[test]
+fn a_flush_drops_what_is_queued_and_starts_the_schedule_afresh() {
+    let mut pacer = Pacer::<u32>::new(0.01, 0.033, 0.0);
+    for n in 0..5 {
+        assert!(pacer.submit(0.0, Video, n).is_none());
+    }
+    assert_eq!(pacer.len(), 5);
+    pacer.flush();
+    assert!(pacer.is_empty());
+    // The schedule no longer runs 50 ms ahead: the next packet is due now, not after the dropped ones.
+    assert!(pacer.submit(0.001, Video, 9).is_none());
+    assert_eq!(pacer.pop(0.001), Some(9));
+}

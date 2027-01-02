@@ -43,7 +43,7 @@ pub const DEFAULT_PORT: u16 = 2339;
 /// How a node listens and behaves.
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
-    /// Where to listen; 127.0.0.1 by default (anything else is logged as a warning).
+    /// Where to listen; 127.0.0.1 by default (anything else needs `allow_remote`).
     pub bind: SocketAddr,
     /// The shared secret every request must carry in `Authorization`; never logged.
     pub password: SecretString,
@@ -55,6 +55,9 @@ pub struct NodeConfig {
     pub stats_interval: Duration,
     /// Messages a detached session holds for its resume (256 in the protocol).
     pub replay_capacity: usize,
+    /// Serve beyond loopback too. Off by default: the protocol is plaintext HTTP carrying the
+    /// password and Discord credentials, so a node only answers other hosts when told to.
+    pub allow_remote: bool,
 }
 
 impl NodeConfig {
@@ -67,6 +70,7 @@ impl NodeConfig {
             player_update_interval: Duration::from_secs(1),
             stats_interval: Duration::from_secs(10),
             replay_capacity: 256,
+            allow_remote: false,
         }
     }
 }
@@ -85,6 +89,9 @@ pub enum NodeError {
         /// The underlying error.
         source: std::io::Error,
     },
+    /// A non-loopback address without `allow_remote`.
+    #[error("{0} is not a loopback address: the node serves plaintext, so it needs --allow-remote for that")]
+    NotLoopback(SocketAddr),
     /// The server failed while running.
     #[error("server failed: {0}")]
     Serve(#[source] std::io::Error),
@@ -109,7 +116,10 @@ impl Node {
         }
         let addr = self.config.bind;
         if !addr.ip().is_loopback() {
-            tracing::warn!(%addr, "listening beyond loopback: the node is meant for 127.0.0.1 only");
+            if !self.config.allow_remote {
+                return Err(NodeError::NotLoopback(addr));
+            }
+            tracing::warn!(%addr, "listening beyond loopback in plaintext: the password crosses the network");
         }
         let listener = TcpListener::bind(addr).await.map_err(|source| NodeError::Bind { addr, source })?;
         Ok(BoundNode { config: self.config, listener })

@@ -117,9 +117,13 @@ struct State<'a> {
     /// Last sequence number seen, acknowledged in heartbeats and RESUME.
     seq: i64,
     unconfirmed: u8,
+    /// A RESUME was sent on this websocket: unconfirmed by this time, the websocket is dropped
+    /// (and counts towards [`UNCONFIRMED_RESUMES`]), media or not.
+    confirm_by: Option<Instant>,
     wanted: bool,
     latency: Option<Duration>,
-    /// When the session description arrived, until [`Event::MediaReady`] was sent.
+    /// When the wait for media to be allowed began (the session description, or a DAVE reinit
+    /// after [`Event::MediaHeld`]), until [`Event::MediaReady`] was sent.
     described: Option<Instant>,
 }
 
@@ -154,6 +158,7 @@ pub async fn run(
         dave: Dave::new(user, group),
         seq: -1,
         unconfirmed: 0,
+        confirm_by: None,
         wanted: false,
         latency: None,
         described: None,
@@ -218,6 +223,7 @@ impl State<'_> {
             };
             ws = next;
             self.unconfirmed += 1;
+            self.confirm_by = Some(Instant::now() + WAIT);
             info!("voice websocket reopened, resuming");
         }
     }
@@ -306,6 +312,11 @@ impl State<'_> {
                     error!("voice handshake timed out: no session description received");
                     return Exit::Fatal;
                 }
+                () = sleep_until(self.confirm_by.unwrap_or(deadline)), if self.confirm_by.is_some() => {
+                    warn!("the voice resume was not confirmed within {}s; dropping the websocket", WAIT.as_secs());
+                    self.confirm_by = None;
+                    return Exit::Drop(None);
+                }
                 () = sleep_until(beat.next.unwrap_or(deadline)), if beat.next.is_some() => {
                     let missed = beat.sent.is_some();
                     if self.beat(ws, &mut beat).await.is_none() {
@@ -382,6 +393,14 @@ impl State<'_> {
     }
 
     async fn request(&mut self, ws: &mut Ws, req: Request) -> Result<(), Error> {
+        let paced = match req {
+            Request::Bitrate(bits) => Some(straw_rtp::Command::Bitrate(bits)),
+            Request::Flush => Some(straw_rtp::Command::Flush),
+            Request::Speak(_) | Request::Video(_) => None,
+        };
+        if let Some(command) = paced {
+            return self.queue.send(command).await.map_err(|_| Error::Unavailable);
+        }
         let m = self.media.as_mut().ok_or(Error::Unavailable)?;
         let msg = match req {
             Request::Speak(active) => {
@@ -390,6 +409,7 @@ impl State<'_> {
                 packet(5, json!({ "speaking": if active { flag } else { 0 }, "delay": 0, "ssrc": m.audio_id }))
             }
             Request::Video(attrs) => m.video(attrs),
+            Request::Bitrate(_) | Request::Flush => return Ok(()),
         };
         send(ws, msg).await.ok_or(Error::Unavailable)
     }
@@ -411,6 +431,7 @@ impl State<'_> {
             9 => {
                 info!("voice session resumed");
                 self.unconfirmed = 0;
+                self.confirm_by = None;
                 let _ = self.events.send(Event::Resumed);
             }
             2 if self.media.is_none() => out.extend(self.ready(d).await?),
@@ -432,6 +453,13 @@ impl State<'_> {
     /// Send [`Event::MediaReady`] once the DAVE group is up (or DAVE is off, or nobody else is
     /// in the session, or the wait ran out), as Python holds media in `wait_dave_ready`.
     fn check_media_ready(&mut self) {
+        if self.dave.take_reinit() && self.media.is_some() && self.described.is_none() {
+            // It was ready: a new session has no key, so what goes out now would not be
+            // end-to-end encrypted. Hold again, under the same rules as the first wait.
+            warn!("the DAVE session was made again: media held until its group is up");
+            self.described = Some(Instant::now());
+            let _ = self.events.send(Event::MediaHeld);
+        }
         let Some(since) = self.described else { return };
         let waited = since.elapsed();
         if self.dave.media_ready() {

@@ -26,7 +26,6 @@ from strawberry_link.models import (
     StreamServerInfo,
     TrackEndEvent,
     TrackRequest,
-    TrackStartEvent,
     VoiceServerInfo,
 )
 
@@ -116,10 +115,17 @@ async def test_a_track_plays_and_its_events_parse_on_the_python_side(
     )
     player = await link.update_player(GUILD, PlayerPatch(track=track))
     assert player.guild_id == GUILD
-    started = await next_of(messages, TrackStartEvent)
-    assert (started.track.id, started.track.title) == ("t1", "Tone")
+    assert player.track is not None
+    assert (player.track.id, player.track.title) == ("t1", "Tone")
+    # Without a voice connection the media would go nowhere: the track waits for one.
+    await asyncio.sleep(1.5)
+    waiting = await link.player(GUILD)
+    assert waiting is not None
+    assert waiting.track is not None
+    assert (waiting.track.id, waiting.state.started) == ("t1", False)
+    _ = await link.update_player(GUILD, PlayerPatch(track=None))
     ended = await next_of(messages, TrackEndEvent)
-    assert (ended.track.id, ended.reason) == ("t1", "finished")
+    assert (ended.track.id, ended.reason) == ("t1", "stopped")
     released = await next_of(messages, ResourceReleasedEvent)
     assert released.resource_id == "r1"
     info = await link.info()

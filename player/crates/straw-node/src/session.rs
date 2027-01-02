@@ -183,7 +183,7 @@ impl Session {
             }
         });
         let player: Arc<dyn EnginePlayer> = Arc::from(engine.create(guild.clone(), &self.user, sink));
-        tracing::info!(session = %self.id, %guild, "player created");
+        tracing::info!(session = %crate::session::tag(self.id.as_str()), %guild, "player created");
         let slot = Arc::new(PlayerSlot { player, alive: tokio::sync::Mutex::new(true) });
         players.insert(guild.clone(), slot.clone());
         slot
@@ -218,7 +218,7 @@ impl Session {
         for slot in slots {
             slot.destroy().await;
         }
-        tracing::info!(session = %self.id, "session ended");
+        tracing::info!(session = %crate::session::tag(self.id.as_str()), "session ended");
     }
 }
 
@@ -279,4 +279,13 @@ impl Registry {
     pub(crate) fn take_all(&self) -> Vec<Arc<Session>> {
         lock(&self.sessions).drain().map(|(_, s)| s).collect()
     }
+}
+
+/// A session id as logs show it: a stable tag that tells sessions apart without being the id
+/// (which resumes the session).
+pub(crate) fn tag(id: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    id.hash(&mut hasher);
+    format!("{:08x}", hasher.finish() & 0xffff_ffff)
 }

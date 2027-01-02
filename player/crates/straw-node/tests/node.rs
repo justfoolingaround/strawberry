@@ -438,3 +438,13 @@ async fn not_found_and_bad_request_bodies() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn beyond_loopback_only_when_told() {
+    let mut config = NodeConfig::new("pw", "test");
+    config.bind = "0.0.0.0:0".parse().unwrap();
+    let refused = Node::new(config.clone()).bind().await;
+    assert!(matches!(refused, Err(straw_node::NodeError::NotLoopback(_))), "plaintext stays on loopback by default");
+    config.allow_remote = true;
+    assert!(Node::new(config).bind().await.is_ok());
+}

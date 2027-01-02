@@ -82,17 +82,18 @@ impl IntoResponse for ApiError {
 pub(crate) async fn finish_errors(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
+    let logged = loggable(&path);
     let mut response = next.run(request).await;
     let status = response.status();
     if let Some(error) = response.extensions_mut().remove::<ApiError>() {
         if status.is_server_error() {
-            tracing::warn!(%method, %path, %status, message = %error.message, "request failed");
+            tracing::warn!(%method, path = %logged, %status, message = %error.message, "request failed");
         } else {
-            tracing::debug!(%method, %path, %status, "request rejected");
+            tracing::debug!(%method, path = %logged, %status, "request rejected");
         }
         return (status, Json(error.body(&path))).into_response();
     }
-    tracing::debug!(%method, %path, %status, "request");
+    tracing::debug!(%method, path = %logged, %status, "request");
     response
 }
 
@@ -121,5 +122,17 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for QueryArgs<T> {
             Ok(Query(value)) => Ok(Self(value)),
             Err(rejection) => Err(ApiError::bad_request(rejection.body_text())),
         }
+    }
+}
+
+/// A request path as logs show it: a session id (it resumes the session) becomes its tag.
+fn loggable(path: &str) -> String {
+    match path.strip_prefix("/v1/sessions/") {
+        Some(rest) => {
+            let (id, tail) = rest.split_once('/').map_or((rest, ""), |(id, tail)| (id, tail));
+            let tail = if tail.is_empty() { String::new() } else { format!("/{tail}") };
+            format!("/v1/sessions/{}{tail}", crate::session::tag(id))
+        }
+        None => path.to_owned(),
     }
 }

@@ -100,6 +100,8 @@ pub struct Input {
     pub audio: Option<Track>,
     /// Its duration in seconds, when known.
     pub duration: Option<f64>,
+    /// Where its clock starts (its earliest stream), in seconds, when the container says.
+    pub start: Option<f64>,
     // Keeps the interrupt flag alive as long as the context that reads it.
     _cancel: Arc<AtomicBool>,
 }
@@ -163,7 +165,9 @@ impl Input {
             return Err(AvError::Invalid(if options.audio_only { "no audio track" } else { "no video track" }.into()));
         }
         let duration = (context.duration > 0).then(|| context.duration as f64 / f64::from(ffi::AV_TIME_BASE));
-        Ok(Self { context, video, audio, duration, _cancel: cancel })
+        let start = (context.start_time != ffi::AV_NOPTS_VALUE)
+            .then(|| context.start_time as f64 / f64::from(ffi::AV_TIME_BASE));
+        Ok(Self { context, video, audio, duration, start, _cancel: cancel })
     }
 
     /// The video track; an error for an audio-only input.
@@ -198,7 +202,8 @@ impl Input {
         }
     }
 
-    /// Jump to the key frame at or before `seconds` from the start.
+    /// Jump to the key frame at or before `seconds` on the container's clock (add [`Input::start`]
+    /// to go to a time counted from the beginning).
     pub fn seek(&mut self, seconds: f64) -> Result<()> {
         let target = (seconds.max(0.0) * f64::from(ffi::AV_TIME_BASE)) as i64;
         self.context.seek(-1, target, ffi::AVSEEK_FLAG_BACKWARD as i32).at("seek")

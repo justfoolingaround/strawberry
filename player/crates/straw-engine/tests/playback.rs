@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 struct Sent {
     video: Vec<(AccessUnit, Instant)>,
     audio: Vec<(OpusPacket, Instant)>,
+    flushes: usize,
 }
 
 struct Collect(Arc<Mutex<Sent>>);
@@ -22,6 +23,9 @@ impl MediaSink for Collect {
     }
     fn audio(&mut self, packet: OpusPacket) {
         self.0.lock().unwrap().audio.push((packet, Instant::now()));
+    }
+    fn flush(&mut self) {
+        self.0.lock().unwrap().flushes += 1;
     }
 }
 
@@ -43,6 +47,12 @@ fn clip(dir: &std::path::Path, seconds: f64) -> (String, String) {
     let video = dir.join("clip.mp4");
     straw_av::fixture::make_clip(&video, 320, 240, 60, seconds, straw_av::codec::Codec::H264).unwrap();
     let audio = dir.join("tone.wav");
+    wav(&audio, seconds);
+    (video.to_string_lossy().into_owned(), audio.to_string_lossy().into_owned())
+}
+
+/// `seconds` of 44.1 kHz mono silence as a WAV file.
+fn wav(path: &std::path::Path, seconds: f64) {
     let rate = 44_100_u32;
     let samples = (f64::from(rate) * seconds) as u32;
     let mut wav = Vec::new();
@@ -61,8 +71,11 @@ fn clip(dir: &std::path::Path, seconds: f64) -> (String, String) {
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&(samples * 2).to_le_bytes());
     wav.resize(wav.len() + (samples * 2) as usize, 0);
-    std::fs::write(&audio, wav).unwrap();
-    (video.to_string_lossy().into_owned(), audio.to_string_lossy().into_owned())
+    std::fs::write(path, wav).unwrap();
+}
+
+fn voice() -> Output {
+    Output { video: false, ..output() }
 }
 
 async fn next_event(events: &mut mpsc::UnboundedReceiver<Event>) -> Event {
@@ -98,6 +111,24 @@ async fn a_clip_plays_in_real_time_with_its_separate_audio_and_then_ends() {
     assert!(wall > 1.7, "played in {wall:.2} s");
     let span = sent.video.last().unwrap().1 - sent.video[0].1;
     assert!(span.as_secs_f64() > 1.6, "pictures spread over {span:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_encoder_that_cannot_open_says_why_rather_than_that_it_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (video, _) = clip(dir.path(), 1.0);
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let broken = Output { encoder: "no_such_encoder".into(), ..output() };
+    let player = spawn(broken, Box::new(Collect(Arc::default())), events_tx, cancel.clone());
+    let spec = TrackSpec { id: "c".into(), url: video, audio: true, ..TrackSpec::default() };
+    player.commands.send(Command::Play(spec)).await.unwrap();
+    match next_event(&mut events).await {
+        Event::Exception(_, message) => assert!(message.contains("no_such_encoder"), "the cause is lost: {message}"),
+        other => panic!("expected an exception, got {other:?}"),
+    }
+    cancel.cancel();
+    player.join().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -173,4 +204,227 @@ async fn a_held_player_sends_nothing_and_starts_at_the_beginning_once_let_go() {
     player.join().await;
     let first = sent.lock().unwrap().video[0].0.pts.unwrap().seconds();
     assert!(first < 0.05, "the track starts at its beginning, not {first}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_separate_sound_longer_than_the_picture_plays_to_its_own_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let (video, _) = clip(dir.path(), 1.0);
+    let audio = dir.path().join("long.wav");
+    wav(&audio, 2.5);
+    let sent = Arc::new(Mutex::new(Sent::default()));
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let player = spawn(output(), Box::new(Collect(Arc::clone(&sent))), events_tx, cancel.clone());
+    let audio = Some(audio.to_string_lossy().into_owned());
+    let spec = TrackSpec { id: "e".into(), url: video, audio_url: audio, audio: true, ..TrackSpec::default() };
+    player.commands.send(Command::Play(spec)).await.unwrap();
+    assert_eq!(next_event(&mut events).await, Event::Start("e".into()));
+    assert_eq!(next_event(&mut events).await, Event::End("e".into(), EndReason::Finished));
+    cancel.cancel();
+    player.join().await;
+    let sent = sent.lock().unwrap();
+    // 2.5 s of sound is 125 packets: all of it, not only the picture's first second.
+    assert!((120..=128).contains(&sent.audio.len()), "{} audio packets", sent.audio.len());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn voice_with_a_separate_sound_opens_only_the_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("tone.wav");
+    wav(&audio, 1.0);
+    let sent = Arc::new(Mutex::new(Sent::default()));
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let player = spawn(voice(), Box::new(Collect(Arc::clone(&sent))), events_tx, cancel.clone());
+    // The picture's address is never opened: it does not even exist.
+    let spec = TrackSpec {
+        id: "f".into(),
+        url: dir.path().join("missing.mp4").to_string_lossy().into_owned(),
+        audio_url: Some(audio.to_string_lossy().into_owned()),
+        audio: true,
+        ..TrackSpec::default()
+    };
+    player.commands.send(Command::Play(spec)).await.unwrap();
+    assert_eq!(next_event(&mut events).await, Event::Start("f".into()));
+    assert_eq!(next_event(&mut events).await, Event::End("f".into(), EndReason::Finished));
+    cancel.cancel();
+    player.join().await;
+    let sent = sent.lock().unwrap();
+    assert!(sent.video.is_empty());
+    assert!((45..=52).contains(&sent.audio.len()), "{} audio packets", sent.audio.len());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn voice_refuses_a_track_without_sound_instead_of_looping_on_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let silent = dir.path().join("silent.mp4");
+    straw_av::fixture::make_clip(&silent, 160, 120, 30, 0.5, straw_av::codec::Codec::H264).unwrap();
+    let sent = Arc::new(Mutex::new(Sent::default()));
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let player = spawn(voice(), Box::new(Collect(sent)), events_tx, cancel.clone());
+    let url = silent.to_string_lossy().into_owned();
+    let spec = TrackSpec { id: "g".into(), url, audio: true, looped: true, ..TrackSpec::default() };
+    player.commands.send(Command::Play(spec)).await.unwrap();
+    assert!(matches!(next_event(&mut events).await, Event::Exception(id, _) if id == "g"));
+    assert_eq!(next_event(&mut events).await, Event::End("g".into(), EndReason::LoadFailed));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(events.try_recv().is_err(), "it did not open again");
+    cancel.cancel();
+    player.join().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hanging_open_does_not_hold_up_the_player() {
+    // A server that takes the connection and never answers.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/stream.ts", server.local_addr().unwrap());
+    let sent = Arc::new(Mutex::new(Sent::default()));
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let player = spawn(output(), Box::new(Collect(sent)), events_tx, cancel.clone());
+    player.commands.send(Command::Play(TrackSpec { id: "h".into(), url, ..TrackSpec::default() })).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let asked = Instant::now();
+    player.commands.send(Command::Stop).await.unwrap();
+    assert_eq!(next_event(&mut events).await, Event::End("h".into(), EndReason::Stopped));
+    assert!(asked.elapsed() < Duration::from_secs(1), "the stop waited {:?}", asked.elapsed());
+    cancel.cancel();
+    let closing = Instant::now();
+    player.join().await;
+    assert!(closing.elapsed() < Duration::from_secs(3), "the open was interrupted, not waited out");
+    drop(server);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn times_count_from_the_start_of_the_media_not_of_its_container_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    // A clip cut from a longer recording: its clock starts at 90 s.
+    let cut = dir.path().join("clip.mkv");
+    straw_av::fixture::make_clip_from(&cut, 320, 240, 30, 3.0, straw_av::codec::Codec::H264, 90.0).unwrap();
+    let opened = straw_av::input::Input::open(&cut.to_string_lossy()).unwrap().start.unwrap();
+    assert!(opened > 89.0, "the fixture's clock starts at {opened}");
+    for start in [0.0, 1.5] {
+        let sent = Arc::new(Mutex::new(Sent::default()));
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let player = spawn(output(), Box::new(Collect(Arc::clone(&sent))), events_tx, cancel.clone());
+        let url = cut.to_string_lossy().into_owned();
+        player
+            .commands
+            .send(Command::Play(TrackSpec { id: "i".into(), url, start, ..TrackSpec::default() }))
+            .await
+            .unwrap();
+        assert_eq!(next_event(&mut events).await, Event::Start("i".into()));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let position = player.state.borrow().position;
+        cancel.cancel();
+        player.join().await;
+        let first = sent.lock().unwrap().video[0].0.pts.unwrap().seconds();
+        assert!((first - start).abs() < 0.1, "asked for {start}, the first picture is at {first}");
+        assert!(position < start + 1.0, "asked for {start}, reported {position}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn released_media_is_flushed_on_a_seek_replace_or_stop_but_not_at_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let (video, audio) = clip(dir.path(), 0.5);
+    let sent = Arc::new(Mutex::new(Sent::default()));
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let player = spawn(output(), Box::new(Collect(Arc::clone(&sent))), events_tx, cancel.clone());
+    let track = |id: &str| TrackSpec {
+        id: id.into(),
+        url: video.clone(),
+        audio_url: Some(audio.clone()),
+        audio: true,
+        ..TrackSpec::default()
+    };
+    player.commands.send(Command::Play(track("a"))).await.unwrap();
+    assert_eq!(next_event(&mut events).await, Event::Start("a".into()));
+    assert_eq!(next_event(&mut events).await, Event::End("a".into(), EndReason::Finished));
+    assert_eq!(sent.lock().unwrap().flushes, 0, "the end of a track keeps its last media going out");
+    player.commands.send(Command::Play(track("b"))).await.unwrap();
+    assert_eq!(next_event(&mut events).await, Event::Start("b".into()));
+    player.commands.send(Command::Seek(0.1)).await.unwrap();
+    player.commands.send(Command::Play(track("c"))).await.unwrap();
+    assert_eq!(next_event(&mut events).await, Event::End("b".into(), EndReason::Replaced));
+    player.commands.send(Command::Stop).await.unwrap();
+    loop {
+        if next_event(&mut events).await == Event::End("c".into(), EndReason::Stopped) {
+            break;
+        }
+    }
+    assert_eq!(sent.lock().unwrap().flushes, 3, "the seek, the replacement and the stop");
+    cancel.cancel();
+    player.join().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_track_never_previews_the_previous_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (video, _) = clip(dir.path(), 0.5);
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let player = spawn(output(), Box::new(Collect(Arc::default())), events_tx, cancel.clone());
+    player
+        .commands
+        .send(Command::Play(TrackSpec { id: "a".into(), url: video, ..TrackSpec::default() }))
+        .await
+        .unwrap();
+    assert_eq!(next_event(&mut events).await, Event::Start("a".into()));
+    assert_eq!(next_event(&mut events).await, Event::End("a".into(), EndReason::Finished));
+    assert!(player.preview_jpeg(160).is_some(), "the track left a preview");
+    let missing = dir.path().join("missing.mp4").to_string_lossy().into_owned();
+    player
+        .commands
+        .send(Command::Play(TrackSpec { id: "b".into(), url: missing, ..TrackSpec::default() }))
+        .await
+        .unwrap();
+    assert!(matches!(next_event(&mut events).await, Event::Exception(id, _) if id == "b"));
+    assert!(player.preview_jpeg(160).is_none(), "the next track shows nothing of the previous one");
+    cancel.cancel();
+    player.join().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_track_behind_a_stall_still_ends_once_when_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let (video, _) = clip(dir.path(), 4.0);
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let player = spawn(output(), Box::new(Collect(Arc::default())), events_tx, cancel.clone());
+    let track = |id: &str| TrackSpec { id: id.into(), url: video.clone(), ..TrackSpec::default() };
+    player.commands.send(Command::Play(track("held"))).await.unwrap();
+    assert_eq!(next_event(&mut events).await, Event::Start("held".into()));
+    player.commands.send(Command::Stall(Some(track("slate")))).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    player.commands.send(Command::Play(track("next"))).await.unwrap();
+    assert_eq!(next_event(&mut events).await, Event::End("held".into(), EndReason::Replaced));
+    assert_eq!(next_event(&mut events).await, Event::Start("next".into()));
+    cancel.cancel();
+    player.join().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stall_with_nothing_behind_it_can_be_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let (video, _) = clip(dir.path(), 1.0);
+    let (events_tx, _events) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let player = spawn(output(), Box::new(Collect(Arc::default())), events_tx, cancel.clone());
+    player
+        .commands
+        .send(Command::Stall(Some(TrackSpec { id: "slate".into(), url: video, ..TrackSpec::default() })))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(player.state.borrow().stalled);
+    player.commands.send(Command::Stall(None)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!player.state.borrow().stalled, "the picture went");
+    cancel.cancel();
+    player.join().await;
 }
