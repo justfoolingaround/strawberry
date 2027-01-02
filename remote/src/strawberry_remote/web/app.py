@@ -54,7 +54,7 @@ def create_app(
             await finder.close()
 
     app = FastAPI(
-        title="strawberry-webui",
+        title="strawberry-remote",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,

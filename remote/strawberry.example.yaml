@@ -12,7 +12,7 @@ web:
   # on first start, shown once on a terminal (elsewhere left in login-password.txt
   # in the state folder), and remembered across restarts. Otherwise:
   # password_file: /run/secrets/strawberry_password
-  # password_hash: scrypt$...   (from `strawberry-webui hash-password`)
+  # password_hash: scrypt$...   (from `strawberry-remote hash-password`)
   # password: plain             (works, but the hash or file is better)
   secure_cookies: false         # true behind HTTPS
   session_days: 30
@@ -41,15 +41,8 @@ tuning:
 wire:
   rtx: false                    # resend video packets a viewer reports lost
   video_extension: true
-  rich_extension: true
   # region: rotterdam           # unset: the region Discord marks optimal
-  # payload_types: {av1: 96}
-  engine: strawlink             # strawlink (Straw Player sends the media) | python
   # straw_player: /usr/local/bin/straw-player   # unset: $STRAW_PLAYER, then PATH
-
-voice:                          # only `strawberry-cli` uses these
-  # channel_id: "123456789012345678"
-  # guild_id: "123456789012345678"
 
 logging:
   level: info                   # error | warning | info | debug | trace

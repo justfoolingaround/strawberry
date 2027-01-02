@@ -8,11 +8,11 @@ RELEASE_GRACE_SECONDS = 0.5
 
 IDLE_CHECK_SECONDS = 3.0
 
-FADE_SECONDS = 0.45
-
-SPIN_SECONDS = 1.2
-
 SPIN_ARC_DEGREES = 100
+
+SPIN_START_DEGREES = 0
+
+SWEEP_SHARE = 0.22
 
 TITLES_LISTED = 3
 
@@ -32,3 +32,6 @@ SPINNING = frozenset({"loading", "buffering"})
 SECONDS_PER_MINUTE = 60
 
 SECONDS_PER_HOUR = 3600
+
+PNG_EFFORT = 1
+"""Little compression: the picture goes to a player on this machine, often."""

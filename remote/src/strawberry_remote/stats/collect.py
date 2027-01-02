@@ -5,15 +5,15 @@ import time
 from collections.abc import Callable
 from typing import Literal
 
-from strawberry_remote.core.media.source import VideoPlan
-from strawberry_remote.core.transport.state import ConnectionSnapshot
-from strawberry_remote.engine import AnyPlayback
+from strawberry_cord import Plan, Playback, StreamStats
+
 from strawberry_remote.stats.constants import BITS_PER_BYTE, KILOBIT
 from strawberry_remote.stats.models import (
     BufferOut,
     DropsOut,
     FeedbackOut,
     LatencyOut,
+    MediaOut,
     StatsOut,
     StreamOut,
 )
@@ -24,37 +24,22 @@ type MediaKind = Literal["stream", "voice"]
 
 
 def _latency(
-    gateway_ms: float | None, link: ConnectionSnapshot | None, kind: MediaKind | None
+    gateway_ms: float | None, media_ms: float | None, kind: MediaKind | None
 ) -> LatencyOut:
-    if link is None:
-        return LatencyOut(gateway_ms=gateway_ms)
-    beat = link.heartbeat
     return LatencyOut(
         gateway_ms=gateway_ms,
-        media_ms=beat.last_ms,
-        media_average_ms=beat.average_ms,
-        media_worst_ms=beat.worst_ms,
-        media_kind=kind,
-        heartbeats_sent=beat.sent,
-        heartbeats_acked=beat.acked,
+        media_ms=media_ms,
+        media_kind=None if media_ms is None else kind,
     )
 
 
-def _feedback(link: ConnectionSnapshot) -> FeedbackOut:
-    totals = link.feedback
+def _feedback(counted: StreamStats) -> FeedbackOut:
     return FeedbackOut(
-        nack_messages=totals.nack_messages,
-        nack_requested=totals.nack_requested,
-        nack_answered=totals.nack_answered,
-        pli=totals.pli,
-        fir=totals.fir,
-        other=totals.other,
-        rtx_resent=link.rtx_resent,
-        rtx_cached=link.rtx_cached,
+        nack_messages=counted.nacks, pli=counted.plis, rtx_resent=counted.rtx
     )
 
 
-def _buffer(playback: AnyPlayback) -> BufferOut:
+def _buffer(playback: Playback) -> BufferOut:
     until = playback.buffered_until
     counted = playback.buffer_bytes
     return BufferOut(
@@ -81,7 +66,6 @@ class StatsCollector:
         self._clock: Callable[[], float] = clock
         self._lag: LoopLag = LoopLag()
         self._process: ProcessMeter = ProcessMeter(self._lag, clock)
-        self._video: RateMeter = RateMeter(clock)
         self._audio: RateMeter = RateMeter(clock)
 
     def start(self) -> None:
@@ -90,18 +74,13 @@ class StatsCollector:
     def stop(self) -> None:
         self._lag.stop()
 
-    def forget_rates(self) -> None:
-        """A new connection starts its totals again from nothing."""
-        self._video.reset()
-        self._audio.reset()
-
     def collect(
         self,
         *,
         connected: bool,
         gateway_ms: float | None,
-        playback: AnyPlayback | None,
-        plan: VideoPlan | None,
+        playback: Playback | None,
+        plan: Plan | None,
         kind: MediaKind | None,
         stalls: int,
     ) -> StatsOut:
@@ -116,38 +95,36 @@ class StatsCollector:
         )
         if playback is None:
             return base
-        measured = playback.stats()
-        link = measured.connection
+        counted = playback.stats() or StreamStats(guild_id="")
         stream = (
             StreamOut(
                 width=plan.width,
                 height=plan.height,
                 fps=plan.fps,
                 bitrate_kbps=plan.bitrate // int(KILOBIT),
-                codec=playback.codec.name if playback.codec is not None else None,
+                codec=playback.codec,
             )
             if plan is not None
             else None
         )
-        update: dict[str, object] = {
-            "stream": stream,
-            "drops": DropsOut(
-                source_video=measured.dropped_video,
-                source_audio=measured.dropped_audio,
-                slips=measured.slips,
-                stalls=stalls,
-            ),
-            "buffer": _buffer(playback),
-        }
-        if link is not None:
-            update.update(
-                latency=_latency(gateway_ms, link, kind),
-                video=self._video.read(
-                    Totals(link.video.frames, link.video.packets, link.video.bytes)
+        ping = playback.state.ping
+        sound = Totals(counted.audio_sent, counted.audio_sent, 0)
+        return base.model_copy(
+            update={
+                "stream": stream,
+                "latency": _latency(gateway_ms, None if ping < 0 else ping, kind),
+                "video": MediaOut(
+                    frames=counted.frames_sent,
+                    fps=round(counted.fps, 1),
+                    kbps=round(counted.bitrate / KILOBIT, 1),
                 ),
-                audio=self._audio.read(
-                    Totals(link.audio.frames, link.audio.packets, link.audio.bytes)
+                "audio": self._audio.read(sound),
+                "feedback": _feedback(counted),
+                "drops": DropsOut(
+                    source_video=counted.frames_dropped,
+                    slips=counted.slips,
+                    stalls=stalls,
                 ),
-                feedback=_feedback(link),
-            )
-        return base.model_copy(update=update)
+                "buffer": _buffer(playback),
+            }
+        )

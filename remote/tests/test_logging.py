@@ -18,7 +18,6 @@ from strawberry_remote.common.logs import (
     LogSettings,
     configure_logging,
     context,
-    context_thread,
     get_logger,
     level_for_verbosity,
     playing,
@@ -145,24 +144,6 @@ def test_context_fields_ride_on_every_line_inside_the_block(configured):
     outside = next(line for line in lines if "outside" in line)
     assert "item='Song'" in inside and "channel='42'" in inside
     assert "item=" not in outside
-
-
-def test_a_thread_started_with_context_logs_with_it(configured):
-    file = configured("DEBUG")
-
-    def work():
-        get_logger("sender").info("from the thread")
-
-    with context(item="Song"):
-        thread = context_thread(work, name="send-video")
-    thread.start()
-    thread.join()
-    plain = threading.Thread(target=work)
-    plain.start()
-    plain.join()
-    lines = [line for line in written(file).splitlines() if "from the thread" in line]
-    assert len(lines) == 2
-    assert "item='Song'" in lines[0] and "item=" not in lines[1]
 
 
 @pytest.mark.parametrize(

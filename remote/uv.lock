@@ -509,15 +509,6 @@ wheels = [
 ]
 
 [[package]]
-name = "chardet"
-version = "6.0.0.post1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/7f/42/fb9436c103a881a377e34b9f58d77b5f503461c702ff654ebe86151bcfe9/chardet-6.0.0.post1.tar.gz", hash = "sha256:6b78048c3c97c7b2ed1fbad7a18f76f5a6547f7d34dbab536cc13887c9a92fa4", size = 12521798, upload-time = "2026-02-22T15:09:17.925Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/66/42/5de54f632c2de53cd3415b3703383d5fff43a94cbc0567ef362515261a21/chardet-6.0.0.post1-py3-none-any.whl", hash = "sha256:c894a36800549adf7bb5f2af47033281b75fdfcd2aa0f0243be0ad22a52e2dcb", size = 627245, upload-time = "2026-02-22T15:09:15.876Z" },
-]
-
-[[package]]
 name = "charset-normalizer"
 version = "3.5.3"
 source = { registry = "https://pypi.org/simple" }
@@ -973,26 +964,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/56/4f/f7c30a73127e0a8bbffe788369b8359e530b01ae06e2757936fa35bc5e6d/fastapi-0.142.2.tar.gz", hash = "sha256:06366626f2e70576367714d9ab2fe8472e6c8456dba69b399f9f797ab5e92570", size = 466721, upload-time = "2026-09-30T09:51:11.277Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a0/b6/78aaf9141fb46742928c113f3cf6ef2259d538cb02b604b7656c1dc9883c/fastapi-0.142.2-py3-none-any.whl", hash = "sha256:bd5f4d81f1e93a88bcd77caf4dfe3c2dbffc3805407a0007e9a114c18b3a670b", size = 144409, upload-time = "2026-09-30T09:51:09.8Z" },
-]
-
-[[package]]
-name = "fontpkg"
-version = "0.2.2"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/6a/6f/5842ce5789ac3486d3cd1b52ab32bcd34f2da478bbae6fe3bc18dbd39856/fontpkg-0.2.2.tar.gz", hash = "sha256:feca3d345f1f3c700a0c86de52b5d1de6f41cc703ae92fa5428ebc88c3246bba", size = 8965, upload-time = "2026-08-19T16:52:50.793Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/53/9d/ee4223909fe6ed696b0cd528d63c7c4c1ae410fa91c59fb6c2c8ffc8f811/fontpkg-0.2.2-py3-none-any.whl", hash = "sha256:18891ee877139922f5be6ea421df630376fab2440b7dba2754652f7daf809dea", size = 8793, upload-time = "2026-08-19T16:52:50.032Z" },
-]
-
-[[package]]
-name = "fontpkg-noto-sans"
-version = "2.15"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "fontpkg" },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/13/2f/baf7d97862ce4ca0103dfe5428665a32c5f98baa3ce3df8d28ec9ac5a549/fontpkg_noto_sans-2.15-py3-none-any.whl", hash = "sha256:54016cb4dfbfdd8f0cae3d71a9401a73e786a473debd12f1d79067e349c9a4a3", size = 2592256, upload-time = "2026-08-15T18:30:41.769Z" },
 ]
 
 [[package]]
@@ -2679,25 +2650,18 @@ dependencies = [
     { name = "aiohttp" },
     { name = "anitopy" },
     { name = "argon2-cffi" },
-    { name = "av" },
     { name = "cachetools" },
-    { name = "certifi" },
-    { name = "chardet" },
     { name = "click" },
-    { name = "davey" },
     { name = "fastapi" },
-    { name = "fontpkg-noto-sans" },
     { name = "itsdangerous" },
     { name = "loguru" },
     { name = "m3u8" },
     { name = "natsort" },
-    { name = "numpy" },
     { name = "pillow" },
     { name = "psutil" },
     { name = "pycountry" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
-    { name = "pynacl" },
     { name = "pyyaml" },
     { name = "selectolax" },
     { name = "skia-python" },
@@ -2736,25 +2700,18 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.13.3" },
     { name = "anitopy", specifier = ">=2.1.1" },
     { name = "argon2-cffi", specifier = ">=25.1.0" },
-    { name = "av", specifier = ">=19.0.2,<19.1" },
     { name = "cachetools", specifier = ">=8.0.5" },
-    { name = "certifi", specifier = ">=2024.2.2" },
-    { name = "chardet", specifier = ">=5.2" },
     { name = "click", specifier = ">=8.5.0" },
-    { name = "davey", specifier = ">=0.1.6" },
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "fontpkg-noto-sans", specifier = ">=2.15" },
     { name = "itsdangerous", specifier = ">=2.2.0" },
     { name = "loguru", specifier = ">=0.8.0" },
     { name = "m3u8", specifier = ">=6.0.0" },
     { name = "natsort", specifier = ">=8.4.0" },
-    { name = "numpy", specifier = ">=2.0" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "psutil", specifier = ">=7.2.2" },
     { name = "pycountry", specifier = ">=26.2.16" },
     { name = "pydantic", specifier = ">=2.13.5" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
-    { name = "pynacl", specifier = ">=1.5.0" },
     { name = "pyyaml", specifier = ">=6.0.5" },
     { name = "selectolax", specifier = ">=1.0.2" },
     { name = "skia-python", specifier = ">=144.1" },

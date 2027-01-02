@@ -3,13 +3,8 @@
 Pure policy: sizes, rates and bitrates, and how "auto" grows to fit an item.
 """
 
-from strawberry_remote.core.media.accel import SOFTWARE
-from strawberry_remote.core.media.codecs.specs import VIDEO_CODECS
-from strawberry_remote.core.media.encode.constants import PEAK_BITRATE_FACTOR
-from strawberry_remote.core.media.probe import Qualified, Recommendation
-from strawberry_remote.core.media.source import ProbedVideo, VideoPlan
-from strawberry_remote.core.media.source.constants import REMUX_RATE_TOLERANCE
-from strawberry_remote.core.media.source.passthrough import passes_through
+from strawberry_cord import CODECS, Plan, Qualified, Recommendation
+
 from strawberry_remote.models import Settings
 from strawberry_remote.quality.constants import (
     AUTO_LIMIT,
@@ -28,7 +23,7 @@ from strawberry_remote.quality.constants import (
 
 
 def codec_names() -> list[str]:
-    return sorted(VIDEO_CODECS)
+    return sorted(CODECS)
 
 
 def _fps_bitrate_factor(fps: int) -> float:
@@ -84,13 +79,9 @@ def stream_plan(
     settings: Settings,
     floor: tuple[int, int, int] | None = None,
     caps: Recommendation | None = None,
-    through: tuple[int, int, int] | None = None,
-) -> VideoPlan:
+) -> Plan:
     """What the stream is announced and encoded as, from the settings and
-    what the device keeps up with (`caps`); `through` is an item passed through."""
-    if through is not None and settings.resolution == settings.fps == "auto":
-        rate = point_bitrate(*through)
-        return VideoPlan(*through, rate, int(rate * PEAK_BITRATE_FACTOR))
+    what the device keeps up with (`caps`)."""
     start_w, start_h, start_fps = floor or AUTO_START
     if settings.resolution == "auto":
         width, height = start_w, start_h
@@ -99,29 +90,7 @@ def stream_plan(
     fps = start_fps if settings.fps == "auto" else int(settings.fps)
     width, height, fps = _auto_within(settings, caps, (width, height, fps))
     bitrate = point_bitrate(width, height, fps)
-    return VideoPlan(width, height, fps, bitrate, int(bitrate * PEAK_BITRATE_FACTOR))
-
-
-def passthrough_point(
-    settings: Settings, video: ProbedVideo, codec: str
-) -> tuple[int, int, int] | None:
-    """The stream's size and rate for sending `video`'s pictures as they are (no
-    decode, no encode, whatever the device), or None if they cannot be."""
-    if settings.resolution != "auto" or settings.fps != "auto":
-        return None
-    low, high = GROWN_LOW_FPS, GROWN_HIGH_FPS
-    fps = next((f for f in (low, high) if video.fps <= f * REMUX_RATE_TOLERANCE), 0)
-    limit_w, limit_h, _ = AUTO_LIMIT
-    if not (video.fps > 0 and fps and video.width <= limit_w):
-        return None
-    if video.height > limit_h:
-        return None
-    budget = point_bitrate(video.width, video.height, fps)
-    if not passes_through(
-        video.codec, video.b_frames, video.bit_rate, codec, budget, video.pixel_format
-    ):
-        return None
-    return video.width, video.height, fps
+    return Plan(width=width, height=height, fps=fps, bitrate=bitrate)
 
 
 def point_bitrate(width: int, height: int, fps: int) -> int:
@@ -204,30 +173,6 @@ def measured_move(
     )
 
 
-def measured_pair(
-    caps: Recommendation | None,
-    native: tuple[int, int, float] | None,
-    size: tuple[int, int, int],
-) -> tuple[str, str] | None:
-    """The pair qualified at `size` itself, for an item no measured conversion
-    covers; a bigger one decodes in software, as nothing says hardware keeps up."""
-    if caps is None:
-        return None
-    measured = next(
-        (
-            q
-            for q in caps.qualified
-            if (q.point.width, q.point.height, q.point.fps) == size
-        ),
-        None,
-    )
-    if measured is None:
-        return None
-    if native is not None and not _sent_whole(native, size):
-        return SOFTWARE, measured.encoder
-    return measured.decoder, measured.encoder
-
-
 def _from_source(
     caps: Recommendation | None,
     native: tuple[int, int, float],
@@ -264,7 +209,6 @@ def stage_key(settings: Settings) -> tuple[object, ...]:
     return (
         settings.mode,
         settings.codec,
-        settings.profile,
         settings.hardware,
     )
 

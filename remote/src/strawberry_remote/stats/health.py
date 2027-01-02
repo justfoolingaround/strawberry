@@ -8,7 +8,6 @@ from strawberry_remote.stats.constants import (
     DROPS_BEFORE_CATCHING_UP,
     HEALTH_SAMPLE_SECONDS,
     HEALTH_WINDOW_SECONDS,
-    MISSED_HEARTBEATS,
     SLOW_HEARTBEAT_MS,
 )
 
@@ -41,11 +40,10 @@ class HealthWatch:
         buffering: bool,
         drops: int,
         heartbeat_ms: float | None,
-        missed_heartbeats: int,
     ) -> Health:
         recent = self._recent_drops(drops)
         slow = heartbeat_ms is not None and heartbeat_ms > SLOW_HEARTBEAT_MS
-        if not ready or slow or missed_heartbeats > MISSED_HEARTBEATS:
+        if not ready or slow:
             return "poor"
         if buffering or recent >= DROPS_BEFORE_CATCHING_UP:
             return "catching_up"

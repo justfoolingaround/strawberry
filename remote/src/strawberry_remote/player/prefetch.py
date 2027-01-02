@@ -6,15 +6,10 @@ from collections.abc import Callable
 from typing import Annotated, final
 
 from strawberry_remote.common.logs import context, get_logger, hidden
-from strawberry_remote.core.facade import open_source
-from strawberry_remote.core.media.accel import Acceleration
-from strawberry_remote.core.media.source import Resolver, Source
-from strawberry_remote.core.playback import Playback
 from strawberry_remote.ext.registry import Extensions
-from strawberry_remote.models import Settings
-from strawberry_remote.player.stage import Stage
+from strawberry_remote.media import MediaReader, Source
 from strawberry_remote.queue.playlist import Entry
-from strawberry_remote.sources import LinkHolds, extension_resolver
+from strawberry_remote.sources import LinkHolds, extension_lookup
 
 logger = get_logger("webui.controller")
 
@@ -23,13 +18,16 @@ logger = get_logger("webui.controller")
 class Prefetch:
     def __init__(
         self,
-        max_height: Callable[[], int],
+        reader: MediaReader,
         extensions: Extensions,
-        accel: Callable[[], Acceleration],
+        *,
+        max_height: Callable[[], int],
+        picture: Callable[[], bool],
     ) -> None:
-        self._max_height = max_height
+        self._reader = reader
         self._extensions = extensions
-        self._accel = accel
+        self._max_height = max_height
+        self._picture = picture
         self._holds = LinkHolds(extensions)
         self._ahead: Annotated[
             tuple[str, asyncio.Task[Source]] | None,
@@ -44,33 +42,23 @@ class Prefetch:
             if item_id == entry.item.id:
                 return await task
             discard_when_done(task)
+        return await self._open(entry)
+
+    async def _open(self, entry: Entry) -> Source:
+        """Open the item. What its extension keeps for the link (a torrent, say) lasts
+        as long as the source, and goes at once if it would not open."""
+        if not entry.resolve:
+            return await self._reader.open(entry.target, picture=self._picture())
+        lookup = extension_lookup(self._extensions, entry.target, self._max_height())
         try:
-            source = await asyncio.to_thread(
-                open_source,
-                entry.target,
-                resolver=self._resolver(entry),
-                max_height=self._max_height(),
+            source = await self._reader.open(
+                entry.target, lookup, picture=self._picture()
             )
-        except Exception:
-            self._failed(entry)
-            raise
-        self._tie(entry, source)
-        return source
-
-    def _tie(self, entry: Entry, source: Source) -> None:
-        """What the extension keeps for the item's link lasts as long as its source."""
-        if entry.resolve:
-            self._holds.tie(source, entry.target)
-
-    def _failed(self, entry: Entry) -> None:
-        """The link was looked up (a torrent held, say) but would not open."""
-        if entry.resolve:
+        except BaseException:
             self._holds.failed(entry.target)
-
-    def _resolver(self, entry: Entry) -> Resolver | None:
-        """How to look the item's link up, if it is a link to look up. Built on
-        the event loop's thread: the lookups run there."""
-        return extension_resolver(self._extensions) if entry.resolve else None
+            raise
+        self._holds.tie(source, entry.target)
+        return source
 
     def ready(self, item_id: str) -> bool:
         """The item is already opened and waiting for its turn."""
@@ -88,9 +76,7 @@ class Prefetch:
         if ahead is not None:
             discard_when_done(ahead[1])
 
-    def start(
-        self, next_entry: Entry | None, stage: Stage | None, settings: Settings
-    ) -> None:
+    def start(self, next_entry: Entry | None) -> None:
         """Begin opening whatever is next."""
         if next_entry is None:
             return
@@ -100,49 +86,21 @@ class Prefetch:
             self.drop()
         logger.info("opening the next item ahead: {}", hidden(next_entry.item.title))
         with context(item=next_entry.item.title, item_id=next_entry.item.id):
-            opening = asyncio.ensure_future(
-                asyncio.to_thread(
-                    self._open, next_entry, self._resolver(next_entry), stage, settings
-                )
-            )
-        opening.add_done_callback(lambda done: self._tie_opened(next_entry, done))
+            opening = asyncio.create_task(self._open(next_entry), name="prefetch")
         self._ahead = (next_entry.item.id, opening)
 
-    def _tie_opened(self, entry: Entry, done: "asyncio.Future[Source]") -> None:
-        if done.cancelled() or done.exception() is not None:
-            self._failed(entry)
-        else:
-            self._tie(entry, done.result())
 
-    def _open(
-        self,
-        entry: Entry,
-        resolver: Resolver | None,
-        stage: Stage | None,
-        settings: Settings,
-    ) -> Source:
-        """Open the item and, when the stream it will play on is known, start."""
-        source = open_source(
-            entry.target, resolver=resolver, max_height=self._max_height()
-        )
-        # Warmed only for a playback of this process: Straw Player reads its own.
-        local = stage is not None and isinstance(stage.playback, Playback)
-        if local and stage is not None and stage.playback.codec is not None:
-            _ = source.configure(
-                stage.playback.codec,
-                profile=settings.profile,
-                plan=stage.plan,
-                accel=self._accel(),
-            )
-            source.warm()
-        return source
+def discard_when_done(task: "asyncio.Future[Source]") -> None:
+    """A source that nothing wants any more: close it when it arrives."""
 
-
-def discard_when_done(task: "asyncio.Task[Source]") -> None:
-    """A source opened ahead that nothing wants: close it when it arrives."""
-
-    def close(done: "asyncio.Task[Source]") -> None:
-        if not done.cancelled() and done.exception() is None:
-            done.result().discard()
+    def close(done: "asyncio.Future[Source]") -> None:
+        if done.cancelled():
+            return
+        failure = done.exception()
+        if failure is not None:
+            logger.info("an unwanted item could not be opened either: {}", failure)
+            return
+        logger.debug("discarding a source that opened after its item moved on")
+        done.result().discard()
 
     task.add_done_callback(close)

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from pathlib import Path
 
 import pytest
+from strawberry_cord import Cord, Discord, GatewayClosed
 
-from strawberry_remote.core.signaling.gateway import GatewayClosed
+from strawberry_remote.errors import CommandError
 from strawberry_remote.library.files import MediaFolder, OutsideMediaRoot
 from strawberry_remote.models import Item, Settings
 from strawberry_remote.player.controller import Controller
@@ -15,6 +17,9 @@ from strawberry_remote.quality.plan import grow_floor, stream_plan
 from strawberry_remote.queue.playlist import Entry
 from strawberry_remote.web.auth import Authenticator
 from strawberry_remote.web.constants import MAX_FAILURES
+
+NO_PLAYER = Cord(Path("/nowhere/straw-player"))
+"""A player that does not start: logging in to Discord goes on without one."""
 
 
 @pytest.fixture
@@ -155,7 +160,7 @@ async def test_a_login_discord_refuses_is_explained():
         raise GatewayClosed(4004)
         yield
 
-    controller = Controller(refused)
+    controller = Controller(refused, NO_PLAYER)
     await controller.start()
     await asyncio.sleep(0.5)
     error = controller.state().error
@@ -177,7 +182,7 @@ async def test_a_login_discord_refuses_is_not_tried_again(monkeypatch):
         raise GatewayClosed(4004)
         yield
 
-    controller = Controller(refused)
+    controller = Controller(refused, NO_PLAYER)
     await controller.start()
     await asyncio.sleep(0.5)
     await controller.close()
@@ -194,12 +199,9 @@ async def test_a_session_that_worked_is_tried_once_more_after_a_refusal(
     monkeypatch.setattr(controller_module, "RECONNECT_BACKOFF", (0.01,))
     attempts: list[int] = []
 
-    class _Gateway:
+    class _Client:
         async def wait(self) -> None:
             raise GatewayClosed(4004)
-
-    class _Client:
-        gateway = _Gateway()
 
     @contextlib.asynccontextmanager
     async def once_then_refused():
@@ -208,7 +210,7 @@ async def test_a_session_that_worked_is_tried_once_more_after_a_refusal(
             raise GatewayClosed(4004)
         yield _Client()
 
-    controller = Controller(once_then_refused)
+    controller = Controller(once_then_refused, NO_PLAYER)
     monkeypatch.setattr(controller._channels, "load", _nothing)
     await controller.start()
     await asyncio.sleep(0.5)
@@ -227,24 +229,41 @@ async def test_sessions_that_keep_being_refused_after_working_stop_at_last(
     monkeypatch.setattr(controller_module, "RECONNECT_BACKOFF", (0.01,))
     attempts: list[int] = []
 
-    class _Gateway:
+    class _Client:
         async def wait(self) -> None:
             raise GatewayClosed(4004)
-
-    class _Client:
-        gateway = _Gateway()
 
     @contextlib.asynccontextmanager
     async def logs_in_then_refused():
         attempts.append(1)
         yield _Client()
 
-    controller = Controller(logs_in_then_refused)
+    controller = Controller(logs_in_then_refused, NO_PLAYER)
     monkeypatch.setattr(controller._channels, "load", _nothing)
     await controller.start()
     await asyncio.sleep(0.5)
     await controller.close()
     assert len(attempts) == FATAL_CLOSES_ALLOWED
+
+
+async def test_a_player_that_does_not_start_is_said_and_the_rest_goes_on(fake, library):
+    controller = Controller(
+        lambda: Discord(fake.token), NO_PLAYER, MediaFolder(library)
+    )
+    told = controller.subscribe()
+    await controller.start()
+    try:
+        await controller.wait_ready(10)
+        seen = [told.get_nowait() for _ in range(told.qsize())]
+        assert any(
+            m["type"] == "notice" and m["message"].startswith("Nothing can play")
+            for m in seen
+        )
+        assert controller.directory().guilds, "channels are listed all the same"
+        with pytest.raises(CommandError, match="could not join"):
+            await controller.join(fake.channel_id, fake.guild_id)
+    finally:
+        await controller.close()
 
 
 async def _nothing(*_args: object) -> None:

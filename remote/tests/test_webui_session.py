@@ -7,9 +7,10 @@ import contextlib
 
 import httpx
 import pytest
+from strawberry_cord import Cord, Discord
+from strawberry_cord_testing.binary import BINARY
 
 from strawberry_remote.common.logs import is_private, set_private
-from strawberry_remote.core.facade import Strawberry
 from strawberry_remote.library.files import MediaFolder
 from strawberry_remote.player.controller import Controller
 from strawberry_remote.resume.ledger import Ledger
@@ -21,15 +22,13 @@ from .support.webui import LIGHT, PASSWORD, join, until
 
 SETTLE = 1.5
 
-pytestmark = pytest.mark.usefixtures("fast_time")
-
 
 @contextlib.asynccontextmanager
 async def started(fake, library, ledger):
     """One run of the web server, as after a restart: a new controller on the
     same ledger."""
     controller = Controller(
-        lambda: Strawberry(fake.token), MediaFolder(library), ledger=ledger
+        lambda: Discord(fake.token), Cord(BINARY), MediaFolder(library), ledger=ledger
     )
     controller.settings = LIGHT.model_copy()
     app = create_app(controller, Authenticator(PASSWORD), start_controller=False)
@@ -344,7 +343,6 @@ async def test_switching_channels_while_paused_stays_paused(web, fake):
     assert controller.state().status == "paused"
 
 
-@pytest.mark.real_time
 async def test_a_lost_discord_connection_does_not_lose_or_double_the_item(
     fake, library, tmp_path
 ):
@@ -460,7 +458,8 @@ async def test_a_restored_session_never_turns_incognito_off(fake, library, tmp_p
     await _stopped_mid_song(fake, library, path)
     fake.voice_states = [{"channel_id": fake.channel_id, "user_id": "555"}]
     controller = Controller(
-        lambda: Strawberry(fake.token),
+        lambda: Discord(fake.token),
+        Cord(BINARY),
         MediaFolder(library),
         settings=LIGHT.model_copy(update={"incognito": True}),
         ledger=Ledger(path),

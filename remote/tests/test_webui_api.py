@@ -12,9 +12,10 @@ import pytest
 from PIL import Image
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
+from strawberry_cord import Cord, Discord
+from strawberry_cord_testing.binary import BINARY
 from strawberry_cord_testing.media import make_clip
 
-from strawberry_remote.core.facade import Strawberry
 from strawberry_remote.ext.api import (
     Capability,
     ListedVideo,
@@ -27,6 +28,7 @@ from strawberry_remote.ext.registry import Extensions
 from strawberry_remote.ext.youtube.innertube import VideoFacts
 from strawberry_remote.ext.yt_dlp.engine import ResolveFailed
 from strawberry_remote.library.files import MediaFolder
+from strawberry_remote.media import MediaReader
 from strawberry_remote.player.controller import Controller
 from strawberry_remote.web.app import create_app
 from strawberry_remote.web.auth import Authenticator
@@ -34,8 +36,6 @@ from strawberry_remote.web.constants import COOKIE_NAME
 
 from .support.extensions import of
 from .support.webui import LIGHT, PASSWORD, join, until
-
-pytestmark = pytest.mark.usefixtures("fast_time")
 
 
 def _listing(count=3, title="Road trip", truncated=False):
@@ -50,7 +50,9 @@ def _listing(count=3, title="Road trip", truncated=False):
 
 
 async def test_the_api_is_closed_until_a_login_that_sets_a_strict_cookie(fake, library):
-    controller = Controller(lambda: Strawberry(fake.token), MediaFolder(library))
+    controller = Controller(
+        lambda: Discord(fake.token), Cord(BINARY), MediaFolder(library)
+    )
     app = create_app(controller, Authenticator(PASSWORD), start_controller=False)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
@@ -175,7 +177,9 @@ async def test_subscribers_see_state_changes(web, fake):
 def test_the_websocket_pushes_state_and_requires_a_session(library):
     """Starlette's client drives the socket; no Discord is involved."""
 
-    controller = Controller(lambda: Strawberry("x.y.z"), MediaFolder(library))
+    controller = Controller(
+        lambda: Discord("x.y.z"), Cord(BINARY), MediaFolder(library)
+    )
     auth = Authenticator(PASSWORD)
     app = create_app(controller, auth, start_controller=False)
     with TestClient(app) as client:
@@ -195,18 +199,14 @@ def test_the_websocket_pushes_state_and_requires_a_session(library):
 
 
 async def test_the_source_names_an_untitled_item(web, fake, monkeypatch):
-    from dataclasses import replace
+    real = MediaReader.open
 
-    import strawberry_remote.player.prefetch as module
-
-    real = module.open_source
-
-    def titled(target, **kwargs):
-        source = real(target, **kwargs)
-        source.opened = replace(source.opened, title="What It Is Really Called")
+    async def titled(self, *args, **kwargs):
+        source = await real(self, *args, **kwargs)
+        source.title = "What It Is Really Called"
         return source
 
-    monkeypatch.setattr(module, "open_source", titled)
+    monkeypatch.setattr(MediaReader, "open", titled)
     http, controller = web
     await join(http, fake)
     await http.post("/api/queue", json={"file": "first.mp4"})
@@ -227,14 +227,12 @@ async def test_the_source_names_an_untitled_item(web, fake, monkeypatch):
 async def test_a_refusal_from_the_resolver_is_shown_as_it_was_said(
     web, fake, monkeypatch
 ):
-    import strawberry_remote.ext.yt_dlp.parsing as intake_module
-    import strawberry_remote.player.prefetch as module
+    from strawberry_remote.ext.yt_dlp import engine
 
-    def refuse(target, **kwargs):
+    def refuse(*args, **kwargs):
         raise ResolveFailed("Video unavailable. This video is private")
 
-    monkeypatch.setattr(module, "open_source", refuse)
-    monkeypatch.setattr(intake_module, "list_videos", lambda *a, **k: refuse(a))
+    monkeypatch.setattr(engine, "extract", refuse)
     http, controller = web
     await join(http, fake)
     queue = controller.subscribe()
@@ -420,19 +418,18 @@ async def test_audio_only_artwork_comes_from_the_file_itself(web, fake):
     assert reply.status_code == 200 and reply.content[:2] == b"\xff\xd8"
 
 
-def test_a_still_from_a_file_is_a_jpeg_at_the_width_asked(tmp_path):
-    from strawberry_remote.library.still import still
-
+async def test_a_still_from_a_file_is_a_jpeg_at_the_width_asked(cord, tmp_path):
+    reader = MediaReader(cord)
     clip = make_clip(tmp_path / "c.mp4", seconds=2.0, width=640, height=360)
-    picture = still(str(clip), at=1.0, width=320)
+    picture = await reader.still(str(clip), 1.0, width=320)
     assert picture is not None
     image = Image.open(io.BytesIO(picture))
     assert image.format == "JPEG" and image.size == (320, 180)
-    assert still(str(tmp_path / "missing.mp4")) is None
+    assert await reader.still(str(tmp_path / "missing.mp4"), 0.0, width=320) is None
 
 
 async def test_it_works_behind_a_proxy_whether_or_not_the_prefix_is_stripped():
-    controller = Controller(lambda: Strawberry("unused"))
+    controller = Controller(lambda: Discord("unused"), Cord(BINARY))
     app = create_app(
         controller,
         Authenticator(PASSWORD),
@@ -512,7 +509,7 @@ async def test_search_needs_a_login_and_lists_what_the_extension_found(
 
     transport = httpx.ASGITransport(
         app=create_app(
-            Controller(lambda: Strawberry(fake.token), MediaFolder(library)),
+            Controller(lambda: Discord(fake.token), Cord(BINARY), MediaFolder(library)),
             Authenticator(PASSWORD),
             start_controller=False,
         )
@@ -544,7 +541,10 @@ class Crate(SourceExtension):
 @contextlib.asynccontextmanager
 async def _serving(fake, library, extensions):
     controller = Controller(
-        lambda: Strawberry(fake.token), MediaFolder(library), extensions=extensions
+        lambda: Discord(fake.token),
+        Cord(BINARY),
+        MediaFolder(library),
+        extensions=extensions,
     )
     controller.settings = LIGHT.model_copy()
     app = create_app(controller, Authenticator(PASSWORD), start_controller=False)

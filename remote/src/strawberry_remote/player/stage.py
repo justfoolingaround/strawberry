@@ -6,15 +6,15 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Annotated, final
 
+from strawberry_cord import Plan, Playback, VoiceSession
+
 from strawberry_remote.common.asyncx.quietly import quietly
 from strawberry_remote.common.logs import get_logger
-from strawberry_remote.core.media.source import VideoPlan
-from strawberry_remote.core.media.source.slate import SlateSource
 from strawberry_remote.diagnostics import DeviceProfile
-from strawberry_remote.engine import AnyPlayback, AnyVoice
 from strawberry_remote.models import Settings
 from strawberry_remote.player.constants import CLOSE_SECONDS
 from strawberry_remote.quality.plan import stage_key, stream_plan
+from strawberry_remote.screens.slate import Slate
 from strawberry_remote.screens.slate_art import Message, SlateArt
 from strawberry_remote.settings.schema import Wire
 
@@ -26,10 +26,10 @@ class Stage:
     """The open stream: it outlives the items played on it."""
 
     stack: AsyncExitStack
-    playback: AnyPlayback
-    slate: SlateSource
+    playback: Playback
+    slate: Slate
     art: SlateArt
-    plan: VideoPlan
+    plan: Plan
     key: Annotated[
         tuple[object, ...],
         "the settings it was opened with; a change to any of them reopens it",
@@ -52,9 +52,8 @@ class StageManager:
         *,
         settings: Callable[[], Settings],
         floor: Callable[[], Floor | None],
-        through: Callable[[], Floor | None],
         status_message: Callable[[], Message],
-        retune_message: Callable[[VideoPlan], Message],
+        retune_message: Callable[[Plan], Message],
         changed: Callable[[], None],
         closing: Callable[[], None],
         wire: Wire,
@@ -64,7 +63,6 @@ class StageManager:
         self._device = device
         self._settings = settings
         self._floor = floor
-        self._through = through
         self._status_message = status_message
         self._retune_message = retune_message
         self._changed = changed
@@ -72,7 +70,7 @@ class StageManager:
         self.stage: Stage | None = None
         self._lock = asyncio.Lock()
 
-    async def ensure(self, voice: AnyVoice) -> Stage:
+    async def ensure(self, voice: VoiceSession) -> Stage:
         """The stream, opened if it is not (or is not what the settings say)."""
         if self._settings().mode == "audio":
             raise StageRefused("voice only: nothing is streamed")
@@ -93,14 +91,12 @@ class StageManager:
         async with self._lock:
             await self._close_locked()
 
-    async def _open(self, voice: AnyVoice) -> Stage:
+    async def _open(self, voice: VoiceSession) -> Stage:
         settings = self._settings()
         plan = self._plan(settings)
         art = SlateArt()
         art.show(self._status_message())
-        slate = SlateSource(
-            art.draw, plan, accel=self._device.acceleration(settings.hardware)
-        )
+        slate = Slate(art, plan)
         stack = AsyncExitStack()
         try:
             opened = (
@@ -121,7 +117,6 @@ class StageManager:
                     repeat=False,
                     audio=True,
                     plan=plan,
-                    profile=settings.profile if settings.mode == "go_live" else None,
                 )
             )
             playback = await stack.enter_async_context(opened)
@@ -134,8 +129,7 @@ class StageManager:
         """Change an open stream's size and rate in place, if they need it."""
         settings = self._settings()
         plan = self._plan(settings)
-        retune = stage.playback.retune
-        if plan == stage.plan or retune is None:
+        if plan == stage.plan:
             return
         logger.info(
             "the stream changes to {}x{}@{} in place",
@@ -144,20 +138,16 @@ class StageManager:
             plan.fps,
         )
         stage.art.show(self._retune_message(plan))
-        await retune(plan)
-        slate = SlateSource(
-            stage.art.draw, plan, accel=self._device.acceleration(settings.hardware)
-        )
-        assert stage.playback.codec is not None
-        _ = slate.configure(stage.playback.codec, profile=settings.profile, plan=plan)
-        stage.playback.play_source(slate)
+        await stage.playback.retune(plan)
+        slate = Slate(stage.art, plan)
+        stage.playback.play(slate)
         stage.slate, stage.plan = slate, plan
         self._changed()
 
-    def _plan(self, settings: Settings) -> VideoPlan:
+    def _plan(self, settings: Settings) -> Plan:
         """The stream's size and rate: the settings, within what the device makes."""
         caps = self._device.recommendation(settings.hardware)
-        return stream_plan(settings, self._floor(), caps, self._through())
+        return stream_plan(settings, self._floor(), caps)
 
     async def _close_locked(self) -> None:
         stage, self.stage = self.stage, None

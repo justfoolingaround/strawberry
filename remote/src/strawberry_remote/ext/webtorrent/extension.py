@@ -8,11 +8,6 @@ from typing import final, override
 from natsort import natsorted
 
 from strawberry_remote.common.logs import get_logger
-from strawberry_remote.core.media.subtitles.tracks import (
-    is_forced,
-    language_of,
-    match_sidecars,
-)
 from strawberry_remote.ext.api import (
     ExtensionError,
     Host,
@@ -38,6 +33,11 @@ from strawberry_remote.ext.webtorrent.engines import (
 )
 from strawberry_remote.ext.webtorrent.engines.webtorrent import WebTorrentEngine
 from strawberry_remote.ext.webtorrent.privacy import scrub
+from strawberry_remote.subtitles.tracks import (
+    is_forced,
+    language_of,
+    match_sidecars,
+)
 
 logger = get_logger("ext.webtorrent")
 

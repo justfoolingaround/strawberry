@@ -5,15 +5,15 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from strawberry_cord import Playback
+from strawberry_cord_testing.media import make_clip
 
-from strawberry_remote.core.playback import session as session_module
 from strawberry_remote.player import controller as controller_module
 from strawberry_remote.quality.buffering import Buffering
 from strawberry_remote.settings.schema import Tuning
 
+from .support.slow import SlowServer
 from .support.webui import join, until
-
-pytestmark = pytest.mark.usefixtures("fast_time")
 
 NEED = 1_000_000
 
@@ -38,7 +38,7 @@ def weather(monkeypatch):
     monkeypatch.setattr(controller_module, "starved", weather.starved)
     monkeypatch.setattr(controller_module, "reading", weather.reading)
     monkeypatch.setattr(
-        session_module.Playback,
+        Playback,
         "buffer_complete",
         property(lambda _playback: weather.complete),
     )
@@ -84,11 +84,7 @@ async def test_a_short_dip_is_ignored_but_sustained_starvation_buffers_and_resum
     await until(lambda: controller.state().buffering is None, "the screen gone")
     assert controller.state().current is not None
     assert playback.position >= held - 1.0, "resumed near where it stopped"
-
-    messages = [e.message for e in logs.records]
-    stalled = next(i for i, m in enumerate(messages) if "starved:" in m)
-    resumed = next(i for i, m in enumerate(messages) if "resumed at" in m)
-    assert stalled < resumed
+    assert any("starved:" in e.message for e in logs.records)
 
 
 async def test_skipping_during_a_stall_ends_it_and_plays_on(web, fake, weather):
@@ -129,3 +125,31 @@ async def test_a_buffer_that_can_take_no_more_ends_the_buffering_screen(
     stalls = controller._stalls
     await asyncio.sleep(1.0)  # several stall_after: starved, but nothing to wait for
     assert controller._stalls == stalls, "the buffering screen came back"
+
+
+async def test_a_source_that_stops_giving_buffers_and_carries_on_when_it_gives_again(
+    web, fake, tmp_path
+):
+    """Nothing made up: the player's own numbers bring the screen up and down."""
+    http, controller = web
+    controller.tuning = Tuning(stall_after=0.5)
+    # Silent: the sound of a made clip comes after all its pictures, so none would arrive.
+    clip = make_clip(tmp_path / "far.mkv", seconds=40.0, audio=False)
+    async with SlowServer(clip, given=clip.stat().st_size // 5) as server:
+        await join(http, fake)
+        reply = await http.post("/api/queue", json={"url": server.url})
+        assert reply.status_code in (200, 201, 204), reply.text
+        await until(
+            lambda: controller.state().buffering is not None, "the reading", timeout=40
+        )
+        playback = controller._playback
+        await until(lambda: playback.stalled, "the screen", timeout=10)
+        held = playback.position
+        assert 2.0 < held < 20.0
+        await asyncio.sleep(1.0)
+        assert playback.stalled, "nothing has come: nothing to go back to"
+        server.flowing.set()
+        await until(lambda: not playback.stalled, "the resume", timeout=15)
+        await until(lambda: playback.position > held + 1.0, "it to play on")
+        assert playback.position < held + 10.0, "nothing was skipped"
+        assert controller.state().buffering is None

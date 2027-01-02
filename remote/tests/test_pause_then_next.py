@@ -1,10 +1,6 @@
 """A stream left paused by a stop must not hold the next item."""
 
-import pytest
-
 from .support.webui import join, until
-
-pytestmark = pytest.mark.usefixtures("fast_time")
 
 
 async def test_an_item_started_after_stopping_while_paused_plays(web, fake):

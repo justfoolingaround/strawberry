@@ -7,6 +7,7 @@ from strawberry_remote.diagnostics.service import (
     DiagnosticsState,
     DiagnosticsStatus,
     survey_now,
+    surveyor,
 )
 from strawberry_remote.diagnostics.store import DeviceStore
 
@@ -19,4 +20,5 @@ __all__ = [
     "report",
     "result_line",
     "survey_now",
+    "surveyor",
 ]

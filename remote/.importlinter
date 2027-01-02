@@ -1,0 +1,49 @@
+[importlinter]
+root_packages =
+    strawberry_remote
+    strawberry_remote.ext
+    strawberry_cord
+include_external_packages = False
+
+[importlinter:contract:cord-by-its-front-door]
+name = Cord is used through what it exports, never its modules
+type = forbidden
+source_modules =
+    strawberry_remote
+forbidden_modules =
+    strawberry_cord.base
+    strawberry_cord.cli
+    strawberry_cord.client
+    strawberry_cord.constants
+    strawberry_cord.directory
+    strawberry_cord.discord
+    strawberry_cord.facade
+    strawberry_cord.gateway
+    strawberry_cord.gateway_types
+    strawberry_cord.logs
+    strawberry_cord.models
+    strawberry_cord.playback
+    strawberry_cord.process
+    strawberry_cord.survey
+    strawberry_cord.tracks
+    strawberry_cord.websocket
+allow_indirect_imports = True
+
+[importlinter:contract:cord-knows-no-remote]
+name = Cord knows nothing of the remote
+type = forbidden
+source_modules =
+    strawberry_cord
+forbidden_modules =
+    strawberry_remote
+
+[importlinter:contract:layers]
+name = web -> player -> extensions -> subtitles -> media -> shared values
+type = layers
+layers =
+    strawberry_remote.web
+    strawberry_remote.player
+    strawberry_remote.ext.api : strawberry_remote.ext.constants : strawberry_remote.ext.registry : strawberry_remote.ext.settings : strawberry_remote.ext.streamproxy : strawberry_remote.ext.twitch : strawberry_remote.ext.web : strawberry_remote.ext.webtorrent : strawberry_remote.ext.youtube : strawberry_remote.ext.yt_dlp
+    strawberry_remote.subtitles
+    strawberry_remote.media
+    strawberry_remote.common

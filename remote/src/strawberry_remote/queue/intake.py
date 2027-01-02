@@ -10,12 +10,12 @@ from typing import final
 from urllib.parse import urlparse
 
 from strawberry_remote.common.privacy import shareable
-from strawberry_remote.core.media.source import container_seconds
-from strawberry_remote.core.media.source.resolve.constants import PLAYLIST_LIMIT
 from strawberry_remote.errors import CommandError
 from strawberry_remote.ext.api import ExtensionError, Listing, MediaInfo
 from strawberry_remote.ext.registry import Extensions
 from strawberry_remote.library.files import MediaFolder, OutsideMediaRoot
+from strawberry_remote.media import MediaReader
+from strawberry_remote.media.constants import PLAYLIST_LIMIT
 from strawberry_remote.models import Item
 from strawberry_remote.queue.constants import (
     DIRECT_SUFFIXES,
@@ -29,8 +29,13 @@ from strawberry_remote.queue.playlist import Entry, Playlist
 @final
 class Intake:
     def __init__(
-        self, playlist: Playlist, media: MediaFolder | None, extensions: Extensions
+        self,
+        playlist: Playlist,
+        media: MediaFolder | None,
+        extensions: Extensions,
+        reader: MediaReader,
     ) -> None:
+        self._reader = reader
         self._playlist = playlist
         self._media = media
         self._extensions = extensions
@@ -99,7 +104,7 @@ class Intake:
 
     async def measured(self, entry: Entry) -> Entry:
         """A file's length, read from the file."""
-        seconds = await asyncio.to_thread(container_seconds, entry.target)
+        seconds = await self._reader.duration(entry.target)
         if seconds is None:
             return entry
         item = entry.item.model_copy(update={"duration": seconds})

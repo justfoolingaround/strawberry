@@ -9,8 +9,7 @@ from typing import Protocol, Self, cast, final, runtime_checkable
 
 import yt_dlp
 from strawberry_remote.common.logs import get_logger
-from strawberry_remote.core.media.source.resolved import brief
-from strawberry_remote.core.media.source.source import NoSuchStream
+from strawberry_remote.media.errors import NoSuchStream, brief
 from yt_dlp.utils import YoutubeDLError
 
 logger = get_logger("sources.ytdlp")

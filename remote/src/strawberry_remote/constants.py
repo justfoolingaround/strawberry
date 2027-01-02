@@ -1,10 +1,8 @@
 """Constants of strawberry_remote."""
 
 TRACKED_PACKAGES = (
-    "strawberry",
-    "av",
-    "davey",
-    "pynacl",
+    "strawberry-remote",
+    "strawberry-cord",
     "aiohttp",
     "pydantic",
     "loguru",

@@ -1,6 +1,5 @@
 """Logging for the whole project, built on loguru."""
 
-import contextvars
 import hashlib
 import logging
 import re
@@ -9,7 +8,7 @@ import sys
 import threading
 import traceback
 import types
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, cast, override
@@ -222,15 +221,6 @@ def playing(**fields: str | int | float) -> Generator[None]:
             yield
     finally:
         _playing = before
-
-
-def context_thread(
-    target: Callable[..., object], *args: object, name: str | None = None
-) -> threading.Thread:
-    snapshot = contextvars.copy_context()
-    return threading.Thread(
-        target=snapshot.run, args=(target, *args), name=name, daemon=True
-    )
 
 
 class _Quiet:

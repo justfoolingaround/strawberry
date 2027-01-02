@@ -71,13 +71,6 @@ class Review:
         self._queued = True
         _ = self._loop.call_soon(self._run)
 
-    def nudge_from_thread(self) -> None:
-        try:
-            _ = self._loop.call_soon_threadsafe(self.nudge)
-        except RuntimeError as exc:
-            logger.debug("no more reviews: the loop has closed ({})", exc)
-            self._stopped = True
-
     def stop(self) -> None:
         self._stopped = True
         if self._timer is not None:

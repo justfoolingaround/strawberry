@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from strawberry_remote.core.media.subtitles import is_forced
 from strawberry_remote.ext.api import ExtensionError
 from strawberry_remote.ext.registry import Extensions, load_extensions
 from strawberry_remote.ext.webtorrent import links
@@ -21,6 +20,7 @@ from strawberry_remote.ext.webtorrent.engines import (
 )
 from strawberry_remote.ext.webtorrent.engines.webtorrent import WebTorrentEngine
 from strawberry_remote.ext.webtorrent.extension import TorrentExtension
+from strawberry_remote.subtitles.tracks import is_forced
 
 from .support.extensions import discovered_one, of
 

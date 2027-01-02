@@ -1,6 +1,6 @@
 """The survey as text, for a terminal or a support request."""
 
-from strawberry_remote.core.media.probe import ProbeResult, Survey
+from strawberry_cord import ProbeResult, Survey
 
 
 def result_line(result: ProbeResult) -> str:
@@ -23,7 +23,7 @@ def report(survey: Survey) -> list[str]:
     """Every probe, then the advice, with nothing private in it."""
     advice = survey.recommendation
     lines = [
-        f"device: {survey.machine}, {survey.cpus} cores; PyAV {survey.pyav}, "
+        f"device: {survey.machine}, {survey.cpus} cores; by {survey.pyav}, "
         + f"libavcodec {survey.libavcodec}",
         "",
         *(result_line(r) for r in survey.results if r.job.kind != "fixture"),

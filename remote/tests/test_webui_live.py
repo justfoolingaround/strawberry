@@ -11,10 +11,11 @@ from pathlib import Path
 
 import httpx
 import pytest
+from strawberry_cord import Cord, Discord
+from strawberry_cord_testing.binary import BINARY
 from strawberry_cord_testing.fake_discord import FakeDiscord
 from strawberry_cord_testing.media import make_clip, remux_to_ts
 
-from strawberry_remote.core.facade import Strawberry
 from strawberry_remote.ext.api import SourceExtension, Streams
 from strawberry_remote.ext.registry import Extensions
 from strawberry_remote.library.files import MediaFolder
@@ -24,8 +25,6 @@ from strawberry_remote.web.auth import Authenticator
 
 from .support.extensions import of
 from .support.webui import LIGHT, PASSWORD, join, until
-
-pytestmark = pytest.mark.usefixtures("fast_time")
 
 
 @contextlib.contextmanager
@@ -80,7 +79,8 @@ async def tuned_in(
 ) -> AsyncIterator[tuple[httpx.AsyncClient, Controller]]:
     extensions = Extensions([of(channel, "channel", hosts=(), schemes=("tv",))])
     controller = Controller(
-        lambda: Strawberry(fake.token),
+        lambda: Discord(fake.token),
+        Cord(BINARY),
         MediaFolder(library),
         extensions=extensions,
     )

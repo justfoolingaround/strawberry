@@ -2,8 +2,8 @@
 
 from typing import Annotated
 
-from strawberry_remote.core.facade import Strawberry
-from strawberry_remote.core.signaling.directory import DirectInfo, GuildInfo
+from strawberry_cord import DirectInfo, Discord, GuildInfo
+
 from strawberry_remote.models import ChannelOut, Directory, DirectOut, GuildOut
 from strawberry_remote.session.constants import DIRECT_MESSAGE, GROUP_CHAT
 
@@ -19,7 +19,7 @@ class Channels:
             "who is in each voice channel READY described (missing: cannot tell)",
         ] = {}
 
-    async def load(self, client: Strawberry) -> None:
+    async def load(self, client: Discord) -> None:
         self._guilds = await client.guilds()
         self._direct = await client.direct_channels()
         self._occupants = await client.voice_occupants()

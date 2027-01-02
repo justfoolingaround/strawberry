@@ -18,7 +18,6 @@ from strawberry_remote.common.jsontree import (
 from strawberry_remote.common.logs import get_logger
 from strawberry_remote.common.models import Frozen
 from strawberry_remote.common.tolerant import text_or_none, whole_number_or_none
-from strawberry_remote.core.media.source.resolve.constants import PLAYLIST_LIMIT
 from strawberry_remote.ext.api import ListedVideo, Listing
 from strawberry_remote.ext.youtube.constants import (
     API_KEY,
@@ -40,6 +39,7 @@ from strawberry_remote.ext.youtube.constants import (
     WATCH_URL,
     WEB_CLIENT,
 )
+from strawberry_remote.media.constants import PLAYLIST_LIMIT
 
 logger = get_logger("sources.innertube")
 

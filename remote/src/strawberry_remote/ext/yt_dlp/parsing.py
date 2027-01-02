@@ -12,11 +12,6 @@ from strawberry_remote.common.tolerant import (
     list_or_none,
     number_or_none,
 )
-from strawberry_remote.core.media.source.resolve.constants import (
-    HIGHEST,
-    PLAYLIST_LIMIT,
-)
-from strawberry_remote.core.media.source.resolved import Located
 from strawberry_remote.ext.api import ListedVideo, Listing, SourcePreference
 from strawberry_remote.ext.yt_dlp import engine
 from strawberry_remote.ext.yt_dlp.constants import (
@@ -26,6 +21,11 @@ from strawberry_remote.ext.yt_dlp.constants import (
     WATCH_URL,
     format_for,
 )
+from strawberry_remote.media.constants import (
+    HIGHEST,
+    PLAYLIST_LIMIT,
+)
+from strawberry_remote.media.source import Located
 
 
 class FlatEntry(BaseModel):

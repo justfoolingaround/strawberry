@@ -1,5 +1,5 @@
 """The device survey from the web remote and the command line: start, watch,
-cancel, the hardware setting, and `strawberry-webui diagnose`."""
+cancel, the hardware setting, and `strawberry-remote diagnose`."""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ import json
 import httpx
 import pytest
 from click.testing import CliRunner
+from strawberry_cord import Cord, Discord
+from strawberry_cord_testing.binary import BINARY
 
-from strawberry_remote.core.facade import Strawberry
 from strawberry_remote.diagnostics import DEVICE_FILE_NAME, DeviceProfile, DeviceStore
-from strawberry_remote.diagnostics import service as diagnostics_service
 from strawberry_remote.ext.api import SourcePreference
 from strawberry_remote.ext.registry import Extensions
 from strawberry_remote.library.files import MediaFolder
@@ -35,18 +35,11 @@ from .support.device import (
 from .support.extensions import of
 from .support.webui import LIGHT, PASSWORD, join, until
 
-pytestmark = pytest.mark.usefixtures("fast_time")
-
 FOUND = survey_of(
     advice(P1080_30, P720_60, decoders=(("h264", V4L2),), codecs=("avc1",)),
     tuple(measured(j) for j in JOBS),
 )
 PREFERRED = SourcePreference(points=((1080, 30), (720, 60)), codecs=("avc1",))
-
-
-@pytest.fixture(autouse=True)
-def _no_real_probes(monkeypatch):
-    monkeypatch.setattr(diagnostics_service, "run_job", measured)
 
 
 class Remote:
@@ -74,7 +67,8 @@ async def _remote(fake, library, store: DeviceStore):
     extensions = Extensions([of(source, "told")])
     await extensions.load("told")
     controller = Controller(
-        lambda: Strawberry(fake.token),
+        lambda: Discord(fake.token),
+        Cord(BINARY),
         MediaFolder(library),
         extensions=extensions,
         device=DeviceProfile(store, surveyor),
@@ -125,7 +119,9 @@ async def test_before_any_survey_the_status_is_idle_and_empty(remote):
 
 
 async def test_the_survey_needs_a_login(fake, library):
-    controller = Controller(lambda: Strawberry(fake.token), MediaFolder(library))
+    controller = Controller(
+        lambda: Discord(fake.token), Cord(BINARY), MediaFolder(library)
+    )
     app = create_app(controller, Authenticator(PASSWORD), start_controller=False)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
@@ -146,7 +142,9 @@ async def test_a_survey_started_from_the_remote_runs_and_is_applied(remote):
     done = (await remote.http.get("/api/diagnostics")).json()
     assert len(done["results"]) == len(JOBS) and done["error"] is None
     assert done["survey"]["recommendation"]["prefer_codecs"] == ["avc1"]
-    assert remote.source.told[-1] == PREFERRED, "sources hear what it found"
+    await until(
+        lambda: remote.source.told[-1] == PREFERRED, "sources to hear what it found"
+    )
 
 
 async def test_a_second_survey_is_refused_while_one_runs(remote):
@@ -243,7 +241,7 @@ async def test_hardware_can_be_switched_off_and_on_again(surveyed):
     assert bad.status_code == 422
 
 
-# -- strawberry-webui diagnose ----------------------------------------------
+# -- strawberry-remote diagnose ----------------------------------------------
 
 
 @pytest.fixture
@@ -253,7 +251,7 @@ def diagnose(tmp_path, monkeypatch):
     monkeypatch.delenv("STRAWBERRY_CONFIG", raising=False)
     stores: list[DeviceStore] = []
 
-    def survey_now(store, progress):
+    async def survey_now(store, survey, progress):
         stores.append(store)
         for result in FOUND.results:
             progress(result)
@@ -305,30 +303,41 @@ async def test_a_survey_in_voice_only_mode_never_goes_live(remote, fake):
     assert not [k for k, _ in fake.stream_events if k == "create"], "no Go Live"
 
 
-async def test_every_policy_for_an_item_looks_at_the_stream_it_decodes(web):
-    """The bug this catches: the size the stream grew to came from the biggest
-    video stream, while playback decoded the first one."""
-    from types import SimpleNamespace
-    from typing import cast
+async def test_the_player_reads_a_finished_survey_before_anything_plays(
+    remote, fake, monkeypatch
+):
+    """It reads the survey as it starts: kept running, it would go on as if it
+    had never been surveyed. What is queued meanwhile waits for it."""
+    reloading, go_on = asyncio.Event(), asyncio.Event()
+    reload = Cord.reload
 
-    from strawberry_remote.core.media.source import ProbedVideo, Source
-    from strawberry_remote.models import Settings
+    async def slow_reload(self) -> None:
+        reloading.set()
+        await go_on.wait()
+        await reload(self)
 
-    _http, controller = web
-    controller.settings = Settings()
-    small = ProbedVideo(
-        codec="h264",
-        width=640,
-        height=360,
-        fps=30.0,
-        frame_rate="30/1",
-        duration=None,
-        bit_rate=None,
-    )
-    big = small.model_copy(
-        update={"width": 1920, "height": 1080, "fps": 60.0, "frame_rate": "60/1"}
-    )
-    two = cast("Source", SimpleNamespace(probe=SimpleNamespace(video=(small, big))))
-    assert not controller._grow_for(two), "it decodes the small one"
-    swapped = cast("Source", SimpleNamespace(probe=SimpleNamespace(video=(big, small))))
-    assert controller._grow_for(swapped)
+    monkeypatch.setattr(Cord, "reload", slow_reload)
+    controller = remote.controller
+    await join(remote.http, fake)
+    _ = await remote.http.post("/api/diagnostics")
+    remote.surveyor.gate.set()
+    await until(reloading.is_set, "the player started again")
+    _ = await remote.http.post("/api/queue", json={"file": "long.mp4"})
+    await asyncio.sleep(0.3)
+    assert controller.state().status == "idle", "it waits for the player"
+    go_on.set()
+    await until(lambda: controller.state().status == "playing", "playing")
+
+
+async def test_a_cancelled_survey_leaves_the_player_alone(remote, monkeypatch):
+    reloads: list[Cord] = []
+
+    async def reload(self) -> None:
+        reloads.append(self)
+
+    monkeypatch.setattr(Cord, "reload", reload)
+    _ = await remote.http.post("/api/diagnostics")
+    await until(lambda: remote.controller.diagnostics().results, "the first probe")
+    _ = await remote.http.delete("/api/diagnostics")
+    await until(lambda: remote.controller.diagnostics().state == "cancelled", "stop")
+    assert not reloads

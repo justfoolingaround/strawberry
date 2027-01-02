@@ -1,19 +1,16 @@
 """Finding the subtitle tracks that go with an item, wherever they are kept."""
 
-import asyncio
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
-import av
-from av.error import FFmpegError
+from strawberry_cord import SubtitleInfo
 
-import strawberry_remote.core.media.subtitles.constants as c
+import strawberry_remote.subtitles.constants as c
 from strawberry_remote.common.logs import get_logger
-from strawberry_remote.core.media.source import SubtitleFile
-from strawberry_remote.core.media.subtitles import (
+from strawberry_remote.media import SubtitleFile
+from strawberry_remote.subtitles.tracks import (
     SubtitleTrack,
-    embedded_tracks,
     is_forced,
     language_of,
     match_sidecars,
@@ -75,15 +72,30 @@ def beside(media: Path) -> list[SubtitleTrack]:
     ]
 
 
-async def inside_file(media: Path) -> list[SubtitleTrack]:
-    """The text subtitle streams of a media file, read off the event loop."""
+def inside(streams: Sequence[SubtitleInfo]) -> list[SubtitleTrack]:
+    """The text subtitle streams of the media itself (bitmap ones have no text)."""
+    return [
+        SubtitleTrack(
+            id=f"embedded-{stream.index}",
+            label=_label(stream, number),
+            language=stream.language,
+            format=stream.codec,
+            forced=stream.forced,
+            default=stream.default,
+            source="embedded",
+            location=f"{c.STREAM}{stream.index}",
+        )
+        for number, stream in enumerate(streams, start=1)
+        if stream.text
+    ]
 
-    def read() -> list[SubtitleTrack]:
-        with av.open(str(media)) as container:
-            return embedded_tracks(container)
 
-    try:
-        return await asyncio.to_thread(read)
-    except (FFmpegError, OSError) as exc:
-        logger.warning("could not read subtitle streams of {}: {}", media.name, exc)
-        return []
+def _label(stream: SubtitleInfo, number: int) -> str:
+    """The language's name, with the stream's own title when that tells more."""
+    title = stream.title
+    named = track_label(
+        stream.language, title or f"Track {number}", forced=stream.forced
+    )
+    if stream.language and title and title.lower() not in named.lower():
+        return f"{named} - {title}"
+    return named

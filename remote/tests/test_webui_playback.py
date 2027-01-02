@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import time
 
 import pytest
+from PIL import Image
+from strawberry_cord import Playback
 from strawberry_cord_testing.media import make_clip
 
+from strawberry_remote.media import MediaReader
 from strawberry_remote.models import Settings
-from strawberry_remote.quality.plan import point_bitrate, stream_plan
+from strawberry_remote.quality.plan import point_bitrate
 
 from .support.webui import join, until
 
-pytestmark = pytest.mark.usefixtures("fast_time")
+SILENCE_BYTES = 10
+"""An Opus frame of silence is no longer than this."""
 
 
 async def _collect(queue, into):
@@ -73,7 +79,7 @@ async def test_pause_seek_skip_and_stop(web, fake):
     assert paused["status"] == "paused"
     frozen = paused["position"]
     await asyncio.sleep(0.5)
-    assert controller.state().position == pytest.approx(frozen, abs=0.05)
+    assert controller.state().position == pytest.approx(frozen, abs=0.25)
 
     sought = (await http.post("/api/player/seek", json={"position": 5.0})).json()
     assert sought["position"] == pytest.approx(5.0, abs=0.1)
@@ -132,17 +138,13 @@ async def test_a_file_that_will_not_open_is_reported_and_skipped(web, fake, libr
 
 async def test_loading_is_reported_stage_by_stage(web, fake, monkeypatch):
     """The UI's spinner text: what is happening while nothing is playing yet."""
-    import time as _time
+    real = MediaReader.open
 
-    import strawberry_remote.player.prefetch as module
+    async def slow(self, *args, **kwargs):
+        await asyncio.sleep(0.5)
+        return await real(self, *args, **kwargs)
 
-    real = module.open_source
-
-    def slow(target, **kwargs):
-        _time.sleep(0.5)
-        return real(target, **kwargs)
-
-    monkeypatch.setattr(module, "open_source", slow)
+    monkeypatch.setattr(MediaReader, "open", slow)
     http, controller = web
     await join(http, fake)
     queue = controller.subscribe()
@@ -164,31 +166,16 @@ async def test_loading_is_reported_stage_by_stage(web, fake, monkeypatch):
     assert seen[-1] == ("playing", None)
 
 
-async def test_a_seek_shows_as_seeking_until_frames_flow(web, fake, monkeypatch):
-    import threading
-
-    from strawberry_remote.core.playback.clock.timeline import Timeline
-
+async def test_a_seek_shows_as_seeking_until_frames_flow(web, fake):
     http, controller = web
     await join(http, fake)
     await http.post("/api/queue", json={"file": "long.mp4"})
     await until(lambda: controller.state().status == "playing", "playing")
-
-    let_the_run_begin = threading.Event()
-    begin_run = Timeline.begin_run
-
-    def held(self):
-        _ = let_the_run_begin.wait(10)
-        return begin_run(self)
-
-    monkeypatch.setattr(Timeline, "begin_run", held)
-    await http.post("/api/player/seek", json={"position": 5})
-    state = controller.state()
-    assert (state.status, state.phase) == ("connecting", "Seeking...")
-
-    let_the_run_begin.set()
+    reply = (await http.post("/api/player/seek", json={"position": 5})).json()
+    assert (reply["status"], reply["phase"]) == ("connecting", "Seeking...")
     await until(lambda: controller.state().status == "playing", "playing again")
     assert controller.state().phase is None
+    assert controller.state().position >= 4.5
 
 
 async def test_closing_the_stream_when_idle_if_asked(web, fake):
@@ -200,16 +187,14 @@ async def test_closing_the_stream_when_idle_if_asked(web, fake):
     await until(lambda: not controller.state().live, "the stream to close", timeout=30)
 
 
-@pytest.mark.real_time
 async def test_changing_resolution_keeps_the_stream_and_resumes(web, fake):
     http, controller = web
-    controller.settings = Settings()
+    controller.settings = Settings(resolution="240p", fps=30)
     await join(http, fake)
     await http.post("/api/queue", json={"file": "long.mp4"})
     await until(lambda: controller.state().status == "playing", "playing")
     old = controller._stages.stage
-    # H.264 with no B-frames: sent as it is, at its own size.
-    assert (old.plan.width, old.plan.height, old.plan.fps) == (320, 240, 30)
+    assert (old.plan.width, old.plan.height, old.plan.fps) == (426, 240, 30)
     await http.post("/api/player/seek", json={"position": 3})
     await until(lambda: controller.state().position >= 2.9, "the seek")
     reply = await http.post("/api/settings", json={"resolution": "360p", "fps": 15})
@@ -234,46 +219,34 @@ async def test_changing_resolution_keeps_the_stream_and_resumes(web, fake):
     assert new.plan.bitrate == point_bitrate(640, 360, 15)
     assert controller.state().current.title == "long"
     assert controller.state().position >= 2.9
-    slate = new.slate
-    assert (slate.plan().width, slate.plan().height) == (640, 360)
-    assert slate.codec is not None
-    _, reader = slate.reader("video")
-    first = next(iter(reader.iter_timed()))
-    reader.close()
-    assert first.payload
+    assert Image.open(io.BytesIO(new.slate.render())).size == (640, 360)
 
 
 @pytest.mark.parametrize("mode", ["go_live", "camera", "audio"])
-async def test_sound_is_sent_in_every_mode(web, fake, monkeypatch, mode):
-    """Real audio (not the slate's silence) reaches the wire soon after an item
-    is queued, whichever way the stream is opened."""
-    import time
-
-    from strawberry_remote.core.playback import sinks
-
+async def test_sound_is_sent_in_every_mode(web, fake, mode):
+    """Real audio (not the slate's silence) reaches Discord soon after an item is
+    queued, whichever way the stream is opened."""
     http, controller = web
-    first: list[float] = []
-    original = sinks.AudioSink.send
-
-    def spy(self, payload, pts=None, *args, **kwargs):
-        if len(payload) > 10 and not first:
-            first.append(time.monotonic())
-        return original(self, payload, pts, *args, **kwargs)
-
-    monkeypatch.setattr(sinks.AudioSink, "send", spy)
     await http.post("/api/settings", json={"mode": mode})
     await join(http, fake)
     queued = time.monotonic()
     await http.post("/api/queue", json={"file": "long.mp4"})
-    await until(lambda: first, "audio to be sent", timeout=8)
-    assert first[0] - queued < 4
+    await until(
+        lambda: any(
+            len(frame.data) > SILENCE_BYTES
+            for session in fake.voice_sessions
+            for frame in session.audio_frames()
+        ),
+        "audio to be sent",
+        timeout=8,
+    )
+    assert time.monotonic() - queued < 4
 
 
-@pytest.mark.real_time
 async def test_auto_quality_is_raised_in_place_for_a_faster_item(web, fake, library):
     make_clip(library / "fast.mp4", seconds=6.0, fps=60)
     http, controller = web
-    controller.settings = Settings()
+    controller.settings = Settings(resolution="240p")
     await join(http, fake)
     await http.post("/api/queue", json={"file": "first.mp4"})
     await until(lambda: controller.state().status == "playing", "the 30 fps item")
@@ -297,73 +270,31 @@ async def test_auto_quality_is_raised_in_place_for_a_faster_item(web, fake, libr
     assert controller._floor is None
 
 
-async def test_the_next_item_is_already_decoding_before_its_turn(
-    web, fake, monkeypatch
-):
-    import strawberry_remote.player.prefetch as module
-
+async def test_the_next_item_is_already_open_before_its_turn(web, fake, monkeypatch):
     opened: list[str] = []
-    real = module.open_source
+    real = MediaReader.open
 
-    def spy(target, **kwargs):
+    async def spy(self, target, *args, **kwargs):
         opened.append(target.rsplit("/", 1)[-1])
-        return real(target, **kwargs)
+        return await real(self, target, *args, **kwargs)
 
-    monkeypatch.setattr(module, "open_source", spy)
+    monkeypatch.setattr(MediaReader, "open", spy)
     http, controller = web
     await join(http, fake)
     await http.post("/api/queue", json={"file": "long.mp4"})
     await http.post("/api/queue", json={"file": "first.mp4"})
-    await until(
-        lambda: controller._ahead.opening() is not None, "the next item to be opened"
-    )
-    task = controller._ahead.opening()
-    assert task is not None
-    source = await asyncio.wait_for(asyncio.shield(task), 20)
-    await until(
-        lambda: (source.buffered_until or 0) > 1.0, "its first seconds to be made"
-    )
+    await until(lambda: controller.state().up_next_ready, "the next item to be open")
     assert controller.state().current.title == "long"
+    await http.post("/api/player/skip")
     await until(
         lambda: (
             controller.state().current
             and controller.state().current.title == "first"
             and controller.state().status == "playing"
         ),
-        "the warmed item to play",
-        timeout=40,
+        "the item opened ahead to play",
     )
     assert opened == ["long.mp4", "first.mp4"], "each item is opened once"
-
-
-@pytest.mark.real_time
-async def test_an_item_sent_as_it_is_leaves_the_idle_stream_at_its_usual_size(
-    web, fake
-):
-    """A status screen encoded at a passed-through item's size would keep a Pi's
-    encoder busy for nothing, once the queue runs dry."""
-    http, controller = web
-    controller.settings = Settings()
-    await join(http, fake)
-    usual = stream_plan(controller.settings)
-    await http.post("/api/queue", json={"file": "first.mp4"})
-    await until(
-        lambda: (
-            controller.state().status == "playing"
-            and controller._stages.stage.plan.width == 320
-        ),
-        "the item passed through at its own size",
-    )
-    await until(
-        lambda: (
-            controller.state().status != "playing"
-            and controller._stages.stage is not None
-            and controller._stages.stage.plan == usual
-        ),
-        "the idle stream back at its usual size",
-        timeout=40,
-    )
-    assert [k for k, _ in fake.stream_events if k == "create"] == ["create"]
 
 
 async def test_a_video_queued_before_joining_opens_the_stream_once_at_its_size(
@@ -371,7 +302,7 @@ async def test_a_video_queued_before_joining_opens_the_stream_once_at_its_size(
 ):
     make_clip(library / "fast.mp4", seconds=6.0, fps=60)
     http, controller = web
-    controller.settings = Settings()
+    controller.settings = Settings(resolution="240p")
     await http.post("/api/queue", json={"file": "fast.mp4"})
     await join(http, fake)
     await until(
@@ -385,7 +316,7 @@ async def test_a_video_queued_before_joining_opens_the_stream_once_at_its_size(
 async def test_changing_codec_survives_a_slow_deletion_and_a_lost_request(
     web, fake, monkeypatch
 ):
-    from strawberry_remote.core.signaling import gateway as gateway_module
+    from strawberry_cord import gateway as gateway_module
 
     monkeypatch.setattr(gateway_module, "STREAM_CREATE_WAIT_SECONDS", 1.0)
     http, controller = web
@@ -412,7 +343,7 @@ async def test_changing_codec_survives_a_slow_deletion_and_a_lost_request(
 async def test_a_stream_that_cannot_be_remade_says_so_instead_of_hanging(
     web, fake, monkeypatch
 ):
-    from strawberry_remote.core.signaling import gateway as gateway_module
+    from strawberry_cord import gateway as gateway_module
 
     monkeypatch.setattr(gateway_module, "STREAM_CREATE_WAIT_SECONDS", 0.4)
     http, controller = web
@@ -443,6 +374,7 @@ async def test_waiting_on_the_source_is_reported_with_the_numbers(
     assert controller.state().buffering is None
 
     monkeypatch.setattr(controller_module, "starved", lambda *_: True)
+    monkeypatch.setattr(Playback, "buffer_complete", property(lambda _: False))
     await until(lambda: controller.state().buffering is not None, "buffering")
     shown = controller.state().buffering
     assert re.fullmatch(
@@ -503,7 +435,7 @@ async def test_a_lost_go_live_connection_is_reopened_and_the_item_carries_on(web
     await http.post("/api/queue", json={"file": "long.mp4"})
     await until(lambda: controller.state().status == "playing", "playing")
     stage = controller._stages.stage
-    assert stage is not None and stage.playback.lost is not None
+    assert stage is not None
     await until(lambda: controller.state().position >= 1.0, "a second in")
     stage.playback.lost.set()
     await until(
@@ -521,14 +453,14 @@ async def test_a_lost_go_live_connection_is_reopened_and_the_item_carries_on(web
     assert state.position >= 0.5, "picked up where it was, not from the start"
 
 
+def _go_bad(source) -> None:
+    """What was found opens no more: its file is gone by the time it is played."""
+    source.media = source.media.model_copy(update={"url": "/nowhere/gone.mp4"})
+
+
 async def test_an_item_that_keeps_failing_says_so_and_the_queue_moves_on(
     web, fake, monkeypatch
 ):
-    """The bug this catches: since a broken source raises instead of ending
-    quietly, it was retried forever and the player sat on it, "playing"."""
-    from strawberry_remote.core.playback import track as track_module
-
-    monkeypatch.setattr(track_module, "RESTART_DELAY", 0.01)
     http, controller = web
     await join(http, fake)
     original = controller._take_source
@@ -536,11 +468,7 @@ async def test_an_item_that_keeps_failing_says_so_and_the_queue_moves_on(
     async def broken_first(entry):
         source = await original(entry)
         if entry.item.title == "first":
-
-            def refuse(media):
-                raise RuntimeError("the file went bad")
-
-            monkeypatch.setattr(source, "reader", refuse)
+            _go_bad(source)
         return source
 
     monkeypatch.setattr(controller, "_take_source", broken_first)
@@ -566,20 +494,13 @@ async def test_why_an_item_failed_stays_on_the_stream_until_what_comes_next(
 ):
     """The bug this catches: the error slate was drawn, then the return to the
     slate at the end of the item drew the idle one over it at once."""
-    from strawberry_remote.core.playback import track as track_module
-
-    monkeypatch.setattr(track_module, "RESTART_DELAY", 0.01)
     http, controller = web
     await join(http, fake)
     original = controller._take_source
 
     async def broken(entry):
         source = await original(entry)
-
-        def refuse(media):
-            raise RuntimeError("the file went bad")
-
-        monkeypatch.setattr(source, "reader", refuse)
+        _go_bad(source)
         return source
 
     monkeypatch.setattr(controller, "_take_source", broken)

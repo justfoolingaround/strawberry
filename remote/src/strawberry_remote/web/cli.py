@@ -1,12 +1,19 @@
-"""`strawberry-webui`: run the server, or look after its password."""
+"""`strawberry-remote`: run the server, or look after its password."""
 
+import asyncio
 import sys
 from pathlib import Path
 
 import click
 import uvicorn
+from strawberry_cord import (
+    Cord,
+    Discord,
+    PlayerUnavailable,
+    ProbeResult,
+    SurveyFailed,
+)
 
-from strawberry_remote.core.facade import Strawberry
 from strawberry_remote.diagnostics import (
     DEVICE_FILE_NAME,
     DeviceProfile,
@@ -14,6 +21,7 @@ from strawberry_remote.diagnostics import (
     report,
     result_line,
     survey_now,
+    surveyor,
 )
 from strawberry_remote.library.files import MediaFolder
 from strawberry_remote.log import get_logger
@@ -36,7 +44,6 @@ from strawberry_remote.web.credentials import (
     revocations_in,
     write_private,
 )
-from strawberry_remote.wire import UnknownCodec, apply_wire
 
 logger = get_logger("webui")
 
@@ -120,7 +127,7 @@ def _show_once(password: str, configuration: Configuration) -> None:
         click.echo(f"a login password was made: it is in {kept}, readable only")
         click.echo("by you. Delete that file once noted: only its hash is kept.")
     click.echo("To choose your own: set `web.password_file`, or make a hash with")
-    click.echo("`strawberry-webui hash-password`.")
+    click.echo("`strawberry-remote hash-password`.")
     click.echo("=" * 60)
 
 
@@ -133,10 +140,6 @@ def serve(configuration: Configuration, *, reset_password: bool) -> None:
         token = require_token(configuration)
     except ConfigError as exc:
         raise click.ClickException(str(exc)) from exc
-    try:
-        apply_wire(configuration.wire)
-    except UnknownCodec as exc:
-        raise click.ClickException(str(exc)) from exc
     state = state_directory(configuration)
     credential = _password(configuration, reset=reset_password)
     auth = Authenticator(
@@ -147,14 +150,17 @@ def serve(configuration: Configuration, *, reset_password: bool) -> None:
         max_failures=web.max_failures,
         lockout_seconds=web.lockout_seconds,
     )
+    survey = state / DEVICE_FILE_NAME
+    cord = Cord(configuration.wire.straw_player, survey=survey)
     controller = Controller(
-        lambda: Strawberry(token),
+        lambda: Discord(token),
+        cord,
         MediaFolder(media.expanduser()) if media else None,
         ledger=Ledger(ledger_path(configuration)),
         settings=configuration.stream,
         tuning=configuration.tuning,
         wire=configuration.wire,
-        device=DeviceProfile(DeviceStore(state / DEVICE_FILE_NAME)),
+        device=DeviceProfile(DeviceStore(survey), surveyor(cord)),
     )
     app = create_app(
         controller,
@@ -274,10 +280,17 @@ def hash_password_command() -> None:
 @click.option("--json", "as_json", is_flag=True, help="Print the survey as JSON.")
 @click.pass_obj
 def diagnose(configuration: Configuration, as_json: bool) -> None:
-    """Survey this machine's encoders and decoders, keep the advice, and print it;
-    each probe has its own process and deadline, so a hung driver cannot hang it."""
+    """Survey this machine's encoders and decoders, keep the advice, and print it."""
     store = DeviceStore(state_directory(configuration) / DEVICE_FILE_NAME)
-    made = survey_now(store, lambda r: click.echo(result_line(r), err=True))
+    survey = surveyor(Cord(configuration.wire.straw_player))
+
+    def progress(result: ProbeResult) -> None:
+        click.echo(result_line(result), err=True)
+
+    try:
+        made = asyncio.run(survey_now(store, survey, progress))
+    except (PlayerUnavailable, SurveyFailed) as exc:
+        raise click.ClickException(str(exc)) from exc
     click.echo(made.model_dump_json(indent=1) if as_json else "\n".join(report(made)))
 
 

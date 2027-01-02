@@ -9,7 +9,3 @@ MEDIA_SUFFIXES = frozenset(
 )  # fmt: skip
 
 WIDTH = 480
-
-QUALITY = 80
-
-OPEN_TIMEOUT = 10.0

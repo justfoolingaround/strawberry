@@ -8,9 +8,10 @@ from pathlib import Path
 
 import httpx
 import pytest
+from strawberry_cord import Cord, Discord
+from strawberry_cord_testing.binary import BINARY
 from strawberry_cord_testing.fake_discord import FakeDiscord
 
-from strawberry_remote.core.facade import Strawberry
 from strawberry_remote.ext.api import SourceExtension
 from strawberry_remote.ext.registry import Extensions
 from strawberry_remote.library.files import MediaFolder
@@ -21,8 +22,6 @@ from strawberry_remote.web.auth import Authenticator
 
 from .support.extensions import TOY_SETTINGS, found
 from .support.webui import LIGHT, PASSWORD
-
-pytestmark = pytest.mark.usefixtures("fast_time")
 
 
 @contextlib.asynccontextmanager
@@ -38,7 +37,8 @@ async def serving(
         ]
     )
     controller = Controller(
-        lambda: Strawberry(fake.token),
+        lambda: Discord(fake.token),
+        Cord(BINARY),
         MediaFolder(library),
         ledger=ledger,
         extensions=extensions,

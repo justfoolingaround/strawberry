@@ -10,8 +10,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, final
 
-from strawberry_remote.engine import AnyPreview
-from strawberry_remote.library.still import still
+from strawberry_cord import Preview
+
+from strawberry_remote.library.constants import WIDTH
+from strawberry_remote.media import MediaReader
 from strawberry_remote.queue.playlist import Entry
 from strawberry_remote.screens.constants import (
     KEEP_DECODING_SECONDS,
@@ -25,9 +27,7 @@ class NowPlaying:
     item_id: str
     position: float
     entry: Entry | None
-    preview: Annotated[
-        AnyPreview | None, "the open stream's preview, when there is one"
-    ]
+    preview: Annotated[Preview | None, "the open stream's preview, when there is one"]
     picture_on_wire: Annotated[
         bool, "whether the stream is carrying the item's picture, not a status screen"
     ]
@@ -35,7 +35,8 @@ class NowPlaying:
 
 @final
 class Artwork:
-    def __init__(self) -> None:
+    def __init__(self, reader: MediaReader) -> None:
+        self._reader = reader
         self._taken_for: tuple[str, int] | None = None
         self._picture: bytes | None = None
         self._stop_listening: Callable[[], None] | None = None
@@ -55,11 +56,11 @@ class Artwork:
             source = file_to_take_it_from(playing.entry)
             if source is None:
                 return None
-            picture = await asyncio.to_thread(still, source, playing.position)
+            picture = await self._reader.still(source, playing.position, width=WIDTH)
             self._taken_for, self._picture = moment, picture
         return self._picture
 
-    def _keep_decoding(self, preview: AnyPreview) -> None:
+    def _keep_decoding(self, preview: Preview) -> None:
         """The preview decodes only while someone listens; asking for artwork
         is a reason to, for a little while."""
         loop = asyncio.get_running_loop()

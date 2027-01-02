@@ -4,12 +4,9 @@ from __future__ import annotations
 
 import asyncio
 
-import pytest
 from strawberry_cord_testing.media import make_clip
 
 from .support.webui import join, until
-
-pytestmark = pytest.mark.usefixtures("fast_time")
 
 
 async def test_a_silent_video_sought_far_in_shows_its_picture_at_once(
@@ -25,7 +22,7 @@ async def test_a_silent_video_sought_far_in_shows_its_picture_at_once(
     await join(http, fake)
     await http.post("/api/queue", json={"file": "silent.mp4"})
     await until(lambda: controller.state().status == "playing", "playing")
-    session = fake.voice_sessions[-1]
+    session = await fake.wait_for_session("stream")
     await until(lambda: len(session.video_frames()) > 5, "pictures")
     await http.post("/api/player/seek", json={"position": 60.0})
     await asyncio.sleep(0.5)

@@ -4,8 +4,9 @@ import asyncio
 
 import httpx
 import pytest
+from strawberry_cord import Cord, Discord
+from strawberry_cord_testing.binary import BINARY
 
-from strawberry_remote.core.facade import Strawberry
 from strawberry_remote.ext.api import (
     Capability,
     ExtensionError,
@@ -14,6 +15,7 @@ from strawberry_remote.ext.api import (
 )
 from strawberry_remote.ext.registry import Extensions
 from strawberry_remote.library.files import MediaFolder
+from strawberry_remote.media import MediaReader
 from strawberry_remote.models import Item
 from strawberry_remote.player.controller import Controller
 from strawberry_remote.queue import autoplay as autoplay_module
@@ -88,7 +90,7 @@ def series():
 def parts(series):
     playlist = Playlist()
     extensions = extensions_of(series)
-    intake = Intake(playlist, None, extensions)
+    intake = Intake(playlist, None, extensions, MediaReader(Cord(BINARY)))
     return playlist, Autoplay(extensions, intake), series
 
 
@@ -170,7 +172,8 @@ def test_many_added_at_once_replace_the_guess_too_even_at_the_front():
 @pytest.fixture
 async def player(fake, library, series):
     controller = Controller(
-        lambda: Strawberry(fake.token),
+        lambda: Discord(fake.token),
+        Cord(BINARY),
         MediaFolder(library),
         extensions=extensions_of(series),
     )

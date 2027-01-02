@@ -1,11 +1,14 @@
-"""The screen viewers see between items: it must draw text, fade, and resize."""
+"""The screen viewers see between items: it must draw text, and at any size."""
 
 import gc
+import io
 import unicodedata
 from dataclasses import replace
 
+import numpy as np
 import pytest
 import skia
+from PIL import Image
 
 from strawberry_remote.screens.slate_art import BACKGROUND, Message, SlateArt
 
@@ -17,82 +20,61 @@ NO_FONT = skia.FontMgr.RefDefault().matchFamilyStyleCharacter(
 )
 
 
-def pixels(art: SlateArt, at: float, width: int = WIDTH, height: int = HEIGHT):
-    return art.draw(at, width, height).to_ndarray()
+def pixels(art: SlateArt, width: int = WIDTH, height: int = HEIGHT):
+    return np.asarray(Image.open(io.BytesIO(art.png(width, height))))
 
 
 def ink(frame, rows: slice, cols: slice = slice(None)) -> int:
     """How many pixels in the area differ from the background."""
     area = frame[rows, cols, :3].astype(int)
-    background = BACKGROUND
-    differs = (abs(area - background) > 30).any(axis=2)
+    differs = (abs(area - BACKGROUND) > 30).any(axis=2)
     return int(differs.sum())
 
 
-def settled(art: SlateArt, message: Message) -> None:
+def showing(message: Message) -> SlateArt:
+    art = SlateArt()
     art.show(message)
-    _ = art.draw(0.0, WIDTH, HEIGHT)
+    return art
 
 
-def test_a_frame_is_the_size_asked_for():
-    frame = SlateArt().draw(0.0, WIDTH, HEIGHT)
-    assert (frame.width, frame.height) == (WIDTH, HEIGHT)
+@pytest.mark.parametrize("size", [(320, 180), (1920, 1080)])
+def test_a_picture_is_the_size_asked_for(size: tuple[int, int]):
+    art = showing(Message(kind="loading", headline="Loading"))
+    _ = art.png(WIDTH, HEIGHT)
+    assert Image.open(io.BytesIO(art.png(*size))).size == size
+
+
+def test_the_same_screen_is_the_same_bytes_so_it_is_sent_once():
+    art = showing(BUFFERING)
+    first = art.png(WIDTH, HEIGHT)
+    art.show(replace(BUFFERING))
+    assert art.png(WIDTH, HEIGHT) == first
+    art.show(replace(BUFFERING, detail="3.0MiB/10MiB (for approx. 2 seconds)"))
+    assert art.png(WIDTH, HEIGHT) != first
 
 
 def test_the_text_survives_the_font_data_being_collected():
     art = SlateArt()
     gc.collect()
-    settled(art, Message(headline="Getting ready here"))
+    art.show(Message(headline="Getting ready here"))
     gc.collect()
-    frame = pixels(art, 1.0)
+    frame = pixels(art)
     headline = slice(100, 140)
     assert ink(frame, headline, slice(60, 400)) > 1500
 
 
 def test_a_longer_line_draws_more_than_a_shorter_one():
-    short, long = SlateArt(), SlateArt()
-    settled(short, Message(headline="Hi"))
-    settled(long, Message(headline="Hi there, this is longer"))
+    short = showing(Message(headline="Hi"))
+    long = showing(Message(headline="Hi there, this is longer"))
     rows = slice(100, 140)
-    assert ink(pixels(long, 1.0), rows) > 2 * ink(pixels(short, 1.0), rows)
+    assert ink(pixels(long), rows) > 2 * ink(pixels(short), rows)
 
 
 def test_a_title_too_long_to_fit_is_cut_not_overrun():
-    art = SlateArt()
-    settled(art, Message(kind="error", headline="x" * 400))
-    frame = pixels(art, 1.0)
+    art = showing(Message(kind="error", headline="x" * 400))
+    frame = pixels(art)
     margin = WIDTH - 45
     assert ink(frame, slice(100, 140), slice(margin, WIDTH)) == 0
-
-
-def test_loading_moves_and_idle_does_not():
-    moving, still = SlateArt(), SlateArt()
-    settled(moving, Message(kind="loading", headline="Loading"))
-    settled(still, Message(kind="idle"))
-    assert (pixels(moving, 1.0) != pixels(moving, 1.3)).any()
-    assert (pixels(still, 1.0) == pixels(still, 1.3)).all()
-
-
-def test_a_new_message_fades_in_from_the_old_one():
-    art = SlateArt()
-    settled(art, Message(headline="First"))
-    _ = pixels(art, 5.0)
-    art.show(Message(headline="Second"))
-    start = pixels(art, 6.0)
-    middle = pixels(art, 6.0 + 0.2)
-    end = pixels(art, 7.0)
-    assert (start != end).any()
-    assert (middle != start).any() and (middle != end).any()
-
-
-@pytest.mark.parametrize("size", [(320, 180), (1920, 1080)])
-def test_a_size_change_during_a_fade_is_fine(size: tuple[int, int]):
-    art = SlateArt()
-    settled(art, Message(headline="First"))
-    art.show(Message(kind="loading", headline="Second"))
-    _ = art.draw(1.0, WIDTH, HEIGHT)
-    frame = art.draw(1.1, *size)
-    assert (frame.width, frame.height) == size
 
 
 BUFFERING = Message(
@@ -105,52 +87,33 @@ BUFFERING = Message(
 
 
 def test_the_buffering_screen_shows_its_facts_and_numbers():
-    art = SlateArt()
-    settled(art, BUFFERING)
-    frame = pixels(art, 1.0)
+    art = showing(BUFFERING)
+    frame = pixels(art)
     assert ink(frame, slice(100, 150)) > 200, "the headline"
     assert ink(frame, slice(150, 200)) > 200, "the numbers"
     assert ink(frame, slice(205, 300)) > 400, "the facts under them"
 
 
 def test_the_buffering_bar_fills_as_the_progress_grows():
-    art = SlateArt()
-    settled(art, BUFFERING)
+    art = showing(BUFFERING)
     bar = slice(int(HEIGHT * 0.84), int(HEIGHT * 0.90))
-    before = ink(pixels(art, 1.0), bar)
-    art.update(replace(BUFFERING, progress=0.9))
-    after = ink(pixels(art, 1.0), bar)
+    before = ink(pixels(art), bar)
+    art.show(replace(BUFFERING, progress=0.9))
+    after = ink(pixels(art), bar)
     assert after > before * 2
-
-
-def test_updating_the_numbers_does_not_crossfade():
-    art = SlateArt()
-    settled(art, BUFFERING)
-    _ = art.draw(1.0, WIDTH, HEIGHT)
-    art.update(
-        Message(
-            kind="buffering",
-            headline="Buffering",
-            detail="3.0MiB/10MiB (for approx. 2 seconds)",
-            facts=BUFFERING.facts,
-            progress=0.3,
-        )
-    )
-    assert art._previous is None
 
 
 @pytest.mark.skipif(NO_FONT is None, reason="no installed font has Devanagari")
 def test_a_script_the_bundled_font_lacks_is_drawn_with_a_font_that_has_it():
-    real, missing = SlateArt(), SlateArt()
-    settled(real, Message(headline=NEPALI))
+    real = showing(Message(headline=NEPALI))
     unknown = "".join(" " if c == " " else "\ue000" for c in NEPALI)
-    settled(missing, Message(headline=unknown))
+    missing = showing(Message(headline=unknown))
     rows = slice(100, 150)
-    assert ink(pixels(real, 1.0), rows) > 0
-    assert (pixels(real, 1.0)[rows] != pixels(missing, 1.0)[rows]).any(), (
+    assert ink(pixels(real), rows) > 0
+    assert (pixels(real)[rows] != pixels(missing)[rows]).any(), (
         "letters, not the empty boxes drawn for characters no font has"
     )
-    area = pixels(real, 1.0)[rows, :, :3].astype(int)
+    area = pixels(real)[rows, :, :3].astype(int)
     columns = (abs(area - BACKGROUND) > 30).any(axis=2).any(axis=0).nonzero()[0]
     drawn = int(columns.max() - columns.min())
     measured = real._lettering.width(NEPALI, round(58 * HEIGHT / 720))

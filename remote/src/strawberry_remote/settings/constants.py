@@ -35,3 +35,9 @@ STATE_FOLDER_NAME = "strawberry"
 LEDGER_FILE_NAME = "webui.sqlite3"
 
 BASE_PATH_PATTERN = re.compile(r"[A-Za-z0-9._~\-]+(?:/[A-Za-z0-9._~\-]+)*")
+
+OLD_KEYS = frozenset({"voice"})
+"""Sections nothing reads any more: accepted, so that older files still load."""
+
+OLD_WIRE_KEYS = frozenset({"engine", "payload_types", "rich_extension"})
+"""The same, of `wire`: they were the Python engine's."""

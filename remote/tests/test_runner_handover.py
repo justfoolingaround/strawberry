@@ -4,11 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-import pytest
-
 from .support.webui import join, until
-
-pytestmark = pytest.mark.usefixtures("fast_time")
 
 
 def _queue_now(controller, name: str) -> None:

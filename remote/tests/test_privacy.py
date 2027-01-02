@@ -8,9 +8,13 @@ import asyncio
 import pytest
 
 from strawberry_remote.common.privacy import loggable, shareable
-from strawberry_remote.core.media.source.errors import NoSuchStream, SourceUnavailable
-from strawberry_remote.core.media.source.resolved import Located, ResolvedSource
 from strawberry_remote.ext.yt_dlp.engine import ResolveFailed
+from strawberry_remote.media import (
+    Located,
+    MediaReader,
+    NoSuchStream,
+    SourceUnavailable,
+)
 
 from .support.webui import join, until
 
@@ -49,20 +53,28 @@ def test_a_malformed_link_is_made_safe_without_raising():
     assert loggable("http://u:p@h:notaport/x?sig=1") == "http://h:notaport/x"
 
 
-def test_a_source_that_cannot_be_found_or_opened_names_no_secret():
+async def test_a_source_that_cannot_be_found_or_opened_names_no_secret(
+    cord, monkeypatch
+):
+    async def nothing() -> None:
+        return None
+
+    reader = MediaReader(cord)
     with pytest.raises(NoSuchStream) as missing:
-        ResolvedSource(SIGNED, lambda _url, _height: None).acquire()
+        await reader.open(SIGNED, nothing)
     assert clean(str(missing.value)) and "cdn.example.com" in str(missing.value)
 
-    class Quick(ResolvedSource):
-        RETRY_SECONDS = 0.0
-
-    # Nothing listens there: PyAV's error names the link it could not open.
+    # Nothing listens there: the player's error names the link it could not open.
     broken = f"http://viewer:{PASSWORD}@127.0.0.1:9/v.mp4?sig={SIGNATURE}"
+
+    async def gone() -> Located:
+        return Located(video=broken)
+
+    monkeypatch.setattr(MediaReader, "RETRY_SECONDS", 0.0)
     with pytest.raises(SourceUnavailable) as failed:
-        Quick(MAGNET, lambda _url, _height: Located(video=broken)).acquire()
+        await reader.open(MAGNET, gone)
     assert clean(str(failed.value)), str(failed.value)
-    assert "<127.0.0.1>" in str(failed.value), "the host is kept, to act on"
+    assert "magnet:01234567..." in str(failed.value), "what was asked for, to act on"
 
 
 async def test_a_failing_item_shows_no_secret_on_the_stream_or_the_remote(
@@ -70,17 +82,15 @@ async def test_a_failing_item_shows_no_secret_on_the_stream_or_the_remote(
 ):
     """The status screen is drawn into the stream: everyone in the call sees it.
     The title here is the client's own, a link pasted as the name."""
-    import strawberry_remote.player.prefetch as module
-
     http, controller = web
-    opened = module.open_source
+    opened = MediaReader.open
 
-    def refuse(target, *args, **kwargs):
+    async def refuse(self, target, *args, **kwargs):
         if "cdn.example.com" not in str(target):
-            return opened(target, *args, **kwargs)
+            return await opened(self, target, *args, **kwargs)
         raise ResolveFailed(f"gave up on {SIGNED} after {MAGNET}")
 
-    monkeypatch.setattr(module, "open_source", refuse)
+    monkeypatch.setattr(MediaReader, "open", refuse)
     drawn: list[str] = []
     show = controller._show_slate
 
@@ -127,15 +137,18 @@ async def test_a_link_queued_with_no_name_is_not_named_by_its_password(web):
 def test_incognito_set_from_the_start_hides_what_is_watched(fake, library):
     """The bug this catches: incognito in the configuration was applied only once
     switched on later, so the log named what played and the history kept it."""
+    from strawberry_cord import Cord, Discord
+    from strawberry_cord_testing.binary import BINARY
+
     from strawberry_remote.common.logs import is_private, set_private
-    from strawberry_remote.core.facade import Strawberry
     from strawberry_remote.library.files import MediaFolder
     from strawberry_remote.models import Settings
     from strawberry_remote.player.controller import Controller
 
     try:
         controller = Controller(
-            lambda: Strawberry(fake.token),
+            lambda: Discord(fake.token),
+            Cord(BINARY),
             MediaFolder(library),
             settings=Settings(incognito=True),
         )

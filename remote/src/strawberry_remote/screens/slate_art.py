@@ -1,7 +1,6 @@
 """What viewers see while nothing is playing."""
 
 import io
-import math
 import os
 import threading
 import unicodedata
@@ -9,20 +8,20 @@ from dataclasses import dataclass, field, replace
 from typing import Annotated, Literal, final
 
 import skia
-from av import VideoFrame
-from PIL import ImageFont
+from PIL import Image, ImageFont
 from skia import textlayout
 
 from strawberry_remote.screens.constants import (
     ACCENT,
     BACKGROUND,
     DANGER,
-    FADE_SECONDS,
     MUTED,
     PANEL,
+    PNG_EFFORT,
     SPIN_ARC_DEGREES,
-    SPIN_SECONDS,
+    SPIN_START_DEGREES,
     SPINNING,
+    SWEEP_SHARE,
     TEXT,
     Colour,
 )
@@ -163,51 +162,29 @@ class _Lettering:
 
 @dataclass
 class SlateArt:
-    """Thread-safe: `show` runs on the event loop, `draw` on the sender thread."""
+    """`show` runs on the event loop, `png` on a worker thread."""
 
     message: Message = field(default_factory=Message)
     _lock: threading.Lock = field(default_factory=threading.Lock)
-    _changed_at: float | None = None
-    _previous: skia.Image | None = None
     _base: _Cache = field(default_factory=_Cache)
     _lettering: _Lettering = field(default_factory=lambda: _Lettering(_typeface()))
 
     def show(self, message: Message) -> None:
-        with self._lock:
-            if message == self.message:
-                return
-            self._previous = self._base.image
-            self.message = message
-            self._changed_at = None
+        self.message = message
 
-    def update(self, message: Message) -> None:
-        """Change the message in place, with no crossfade: for numbers that move."""
-        with self._lock:
-            self.message = message
-
-    def draw(self, elapsed: float, width: int, height: int) -> VideoFrame:
-        with self._lock:
-            message = self.message
-            if self._changed_at is None:
-                self._changed_at = elapsed
-            fade = min(1.0, (elapsed - self._changed_at) / FADE_SECONDS)
-            base = self._render_base(message, width, height)
-            previous = self._previous
-            if fade >= 1.0:
-                self._previous = None
+    def png(self, width: int, height: int) -> bytes:
+        """The screen as it is now."""
+        message = self.message
         surface = _surface(width, height)
         canvas = surface.getCanvas()
-        same_size = previous is not None and (
-            previous.width(),
-            previous.height(),
-        ) == (width, height)
-        if previous is not None and same_size and fade < 1.0:
-            canvas.drawImage(previous, 0, 0)
-            canvas.drawImage(base, 0, 0, skia.SamplingOptions(), _fade(_ease(fade)))
-        else:
-            canvas.drawImage(base, 0, 0)
-        _animate(canvas, message, elapsed, width, height)
-        return _frame(surface, width, height)
+        with self._lock:
+            canvas.drawImage(self._render_base(message, width, height), 0, 0)
+        _draw_progress(canvas, message, width, height)
+        pixels = surface.makeImageSnapshot().tobytes()
+        out = io.BytesIO()
+        picture = Image.frombytes("RGBA", (width, height), pixels)
+        picture.convert("RGB").save(out, "PNG", compress_level=PNG_EFFORT)
+        return out.getvalue()
 
     def _render_base(self, message: Message, width: int, height: int) -> skia.Image:
         key = (replace(message, progress=None), width, height)
@@ -284,26 +261,11 @@ def _surface(width: int, height: int) -> skia.Surface:
     return surface
 
 
-def _frame(surface: skia.Surface, width: int, height: int) -> VideoFrame:
-    pixels = surface.makeImageSnapshot().tobytes()
-    return VideoFrame.from_bytes(pixels, width, height, format="rgba")
-
-
-def _fade(alpha: float) -> skia.Paint:
-    paint = skia.Paint()
-    paint.setAlphaf(alpha)
-    return paint
-
-
-def _ease(t: float) -> float:
-    return t * t * (3 - 2 * t)
-
-
-def _animate(
-    canvas: skia.Canvas, message: Message, elapsed: float, width: int, height: int
+def _draw_progress(
+    canvas: skia.Canvas, message: Message, width: int, height: int
 ) -> None:
-    """The moving part: a spinner while loading or buffering, and under it a
-    bar that sweeps (loading) or fills (buffering)."""
+    """A ring while loading or buffering, and under it a bar: part of it (loading)
+    or as much as has come in (buffering)."""
     if message.kind not in SPINNING:
         return
     scale = height / 720
@@ -311,9 +273,12 @@ def _animate(
     thickness = max(3, round(8 * scale))
     box = skia.Rect.MakeLTRB(cx - r, cy - r, cx + r, cy + r)
     canvas.drawOval(box, _paint(PANEL, stroke=thickness))
-    start = (elapsed / SPIN_SECONDS) * 360 % 360
     canvas.drawArc(
-        box, start, SPIN_ARC_DEGREES, False, _paint(ACCENT, stroke=thickness)
+        box,
+        SPIN_START_DEGREES,
+        SPIN_ARC_DEGREES,
+        False,
+        _paint(ACCENT, stroke=thickness),
     )
     left, right = 130 * scale, width - 130 * scale
     top, bottom = height - 120 * scale, height - 112 * scale
@@ -331,9 +296,8 @@ def _animate(
             _paint(ACCENT),
         )
         return
-    phase = (math.sin(elapsed * 2.2) + 1) / 2
-    length = span * 0.22
-    x0 = left + (span - length) * phase
+    length = span * SWEEP_SHARE
+    x0 = left + (span - length) / 2
     canvas.drawRoundRect(
         skia.Rect.MakeLTRB(x0, top, x0 + length, bottom), radius, radius, _paint(ACCENT)
     )

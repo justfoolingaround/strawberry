@@ -51,19 +51,8 @@ def dict_or_none(value: JsonValue) -> JsonValue:
     return value if isinstance(value, dict) else None
 
 
-def snowflake_as_int(value: object) -> int:
-    """A Discord id as a number (ids sort by time), 0 when it is not one."""
-    try:
-        return int(str(value))
-    except ValueError:
-        logger.debug("not a snowflake: {!r}", value)
-        return 0
-
-
 type OptionalText = Annotated[str | None, BeforeValidator(text_or_none)]
 type OptionalNonBlankText = Annotated[
     str | None, BeforeValidator(nonblank_text_or_none)
 ]
 type OptionalCount = Annotated[int | None, BeforeValidator(count_or_none)]
-type OptionalNumber = Annotated[float | None, BeforeValidator(number_or_none)]
-type OptionalWholeNumber = Annotated[int | None, BeforeValidator(whole_number_or_none)]

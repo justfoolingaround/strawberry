@@ -6,14 +6,12 @@ a stream Discord kept closing was created and torn down in a tight loop forever.
 
 from __future__ import annotations
 
-import pytest
+from strawberry_cord import Playback
 
-from strawberry_remote.core.media.source import Source
 from strawberry_remote.player import controller as controller_module
+from strawberry_remote.screens.slate import Slate
 
 from .support.webui import join, until
-
-pytestmark = pytest.mark.usefixtures("fast_time")
 
 
 def _creates(fake) -> int:
@@ -22,7 +20,7 @@ def _creates(fake) -> int:
 
 async def _drop(controller) -> None:
     stage = controller._stages.stage
-    assert stage is not None and stage.playback.lost is not None
+    assert stage is not None
     stage.playback.lost.set()
     await until(
         lambda: controller._stages.stage is not stage, "the dropped stream to close"
@@ -96,15 +94,16 @@ async def test_a_paused_item_stays_paused_when_its_stream_is_reopened(
 async def test_a_live_stream_reopened_is_not_repositioned(web, fake, monkeypatch):
     """Its position means nothing to a new connection: it rejoins where it is."""
     monkeypatch.setattr(controller_module, "REOPEN_BACKOFF_SECONDS", 0.05)
-    monkeypatch.setattr(Source, "seekable", property(lambda self: False))
-    seeks: list[float] = []
-    real_seek = Source.seek
+    monkeypatch.setattr(Playback, "seekable", property(lambda _: False))
+    starts: list[float | None] = []
+    real_play = Playback.play
 
-    def seek(self: Source, seconds: float) -> float:
-        seeks.append(seconds)
-        return real_seek(self, seconds)
+    def play(self, item, *, start=None):
+        if not isinstance(item, Slate):
+            starts.append(start)
+        real_play(self, item, start=start)
 
-    monkeypatch.setattr(Source, "seek", seek)
+    monkeypatch.setattr(Playback, "play", play)
     http, controller = web
     await join(http, fake)
     await http.post("/api/queue", json={"file": "long.mp4"})
@@ -113,4 +112,4 @@ async def test_a_live_stream_reopened_is_not_repositioned(web, fake, monkeypatch
     await _drop(controller)
     await until(lambda: _creates(fake) == 2, "the stream reopened")
     await until(lambda: controller.state().status == "playing", "playing again")
-    assert seeks == [], "a live stream is not seeked"
+    assert starts == [0.0, 0.0], "a live stream rejoins where it is now"

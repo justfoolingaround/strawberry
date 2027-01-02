@@ -1,4 +1,4 @@
-# strawberry-webui frontend
+# strawberry-remote frontend
 
 Vite + Preact + TypeScript (strict) + `@preact/signals`. Talks to the API in `../API.md`.
 
@@ -7,7 +7,7 @@ npm install
 npm run dev      # http://localhost:5173, proxies /api (and the WebSocket) to 127.0.0.1:8080
 npm run check    # the standard below: types, lint + format, dead code, tests
 npm run format   # apply the formatter and the safe lint fixes
-npm run build    # typechecks, then writes ../src/strawberry_webui/static (emptied first)
+npm run build    # typechecks, then writes ../src/strawberry_remote/web/static (emptied first)
 npm run tokens   # regenerate the colour/size tokens and the theme-colour table
 npm run icons    # regenerate the icon table from the icons the code names
 ```

@@ -6,38 +6,19 @@ import tempfile
 from pathlib import Path
 from typing import final
 
-import av
 from pydantic import ValidationError
+from strawberry_cord import Survey
 
 from strawberry_remote.common.logs import get_logger
-from strawberry_remote.core.media.probe import Survey
-from strawberry_remote.core.media.probe.constants import SURVEY_VERSION
+from strawberry_remote.diagnostics.constants import SURVEY_VERSION
 
 logger = get_logger("diagnostics")
 
 
-def _here() -> tuple[int, str, int, str, str]:
-    """What a survey depends on: the probes, the cores, PyAV and its FFmpeg."""
-    version = av.library_versions.get("libavcodec", (0, 0, 0))
-    return (
-        SURVEY_VERSION,
-        platform.machine(),
-        os.cpu_count() or 1,
-        av.__version__,
-        ".".join(str(part) for part in version),
-    )
-
-
 def fits_here(survey: Survey) -> bool:
-    """Whether `survey` was made here, as things are now."""
-    made = (
-        survey.version,
-        survey.machine,
-        survey.cpus,
-        survey.pyav,
-        survey.libavcodec,
-    )
-    return made == _here()
+    """Whether `survey` was made on this machine, by probes like today's."""
+    made = (survey.version, survey.machine, survey.cpus)
+    return made == (SURVEY_VERSION, platform.machine(), os.cpu_count() or 1)
 
 
 @final

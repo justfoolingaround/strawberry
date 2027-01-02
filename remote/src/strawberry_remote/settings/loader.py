@@ -12,9 +12,9 @@ from typing import Never, cast
 
 import yaml
 from pydantic import SecretStr, ValidationError
+from strawberry_cord import InvalidToken, user_id_of
 
 from strawberry_remote.common.logs import get_logger
-from strawberry_remote.core.signaling.gateway import InvalidToken, user_id_of
 from strawberry_remote.settings.constants import CONFIG_ENV, DEFAULT_CONFIG_FILES
 from strawberry_remote.settings.schema import Configuration
 

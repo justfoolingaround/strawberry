@@ -1,25 +1,21 @@
 """Playing a link: looking it up through the extension that owns it."""
 
 import asyncio
-import concurrent.futures
-import threading
 from collections import Counter
 from typing import final
 
 from strawberry_remote.common.logs import get_logger
-from strawberry_remote.core.media.source import (
+from strawberry_remote.ext.api import ExtensionError
+from strawberry_remote.ext.registry import Extensions
+from strawberry_remote.media import (
     Located,
+    Lookup,
     NoSuchStream,
-    Resolver,
     Source,
     SourceUnavailable,
     SubtitleFile,
 )
-from strawberry_remote.core.media.source.resolve.constants import (
-    RESOLVE_TIMEOUT_SECONDS,
-)
-from strawberry_remote.ext.api import ExtensionError
-from strawberry_remote.ext.registry import Extensions
+from strawberry_remote.media.constants import RESOLVE_TIMEOUT_SECONDS
 
 logger = get_logger("sources")
 
@@ -32,64 +28,47 @@ class LinkHolds:
     def __init__(self, extensions: Extensions) -> None:
         self._extensions = extensions
         self._playing: Counter[str] = Counter()
-        self._lock = threading.Lock()
+        self._releasing: set[asyncio.Task[None]] = set()
 
     def tie(self, source: Source, url: str) -> None:
-        """`source` plays `url`: let go of it when the last such source is discarded.
-        Called on the event loop; the discard may come from any thread."""
-        loop = asyncio.get_running_loop()
-        with self._lock:
-            self._playing[url] += 1
+        """`source` plays `url`: let go of it when the last such source is discarded."""
+        self._playing[url] += 1
 
         def discarded() -> None:
-            with self._lock:
-                self._playing[url] -= 1
-                if self._playing[url] > 0:
-                    return
-                del self._playing[url]
-            self._release(url, loop)
+            self._playing[url] -= 1
+            self.failed(url)
 
         source.when_discarded(discarded)
 
     def failed(self, url: str) -> None:
         """Opening `url` failed after it was looked up: let go of what that kept,
-        unless another source still plays it. Called on the event loop."""
-        with self._lock:
-            if self._playing[url] > 0:
-                return
-            del self._playing[url]
-        self._release(url, asyncio.get_running_loop())
-
-    def _release(self, url: str, loop: asyncio.AbstractEventLoop) -> None:
-        if loop.is_closed():
-            logger.debug("the event loop is gone: nothing left to let go of")
+        unless another source still plays it."""
+        if self._playing[url] > 0:
             return
-        done = asyncio.run_coroutine_threadsafe(self._extensions.release(url), loop)
-        done.add_done_callback(_report_release)
+        del self._playing[url]
+        task = asyncio.get_running_loop().create_task(self._extensions.release(url))
+        self._releasing.add(task)
+        task.add_done_callback(self._released)
+
+    def _released(self, task: "asyncio.Task[None]") -> None:
+        self._releasing.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning("letting go of a link failed: {!r}", task.exception())
 
 
-def _report_release(done: "concurrent.futures.Future[None]") -> None:
-    if not done.cancelled() and done.exception() is not None:
-        logger.warning("letting go of a link failed: {!r}", done.exception())
+def extension_lookup(extensions: Extensions, url: str, max_height: int) -> Lookup:
+    """How to look `url` up, for a picture no taller than `max_height`."""
 
-
-def extension_resolver(extensions: Extensions) -> Resolver:
-    """Build the worker resolver on the application event loop."""
-    loop = asyncio.get_running_loop()
-
-    def resolve(url: str, max_height: int) -> Located | None:
-        pending = asyncio.run_coroutine_threadsafe(
-            extensions.streams(url, max_height=max_height), loop
-        )
+    async def lookup() -> Located | None:
         try:
-            found = pending.result(timeout=RESOLVE_TIMEOUT_SECONDS)
+            async with asyncio.timeout(RESOLVE_TIMEOUT_SECONDS):
+                found = await extensions.streams(url, max_height=max_height)
         except ExtensionError as exc:
             raise NoSuchStream(str(exc)) from None
-        except (TimeoutError, concurrent.futures.TimeoutError):
-            _ = pending.cancel()
+        except TimeoutError:
             logger.error("source lookup timed out after {}s", RESOLVE_TIMEOUT_SECONDS)
             raise SourceUnavailable(
-                f"looking the link up took longer than {RESOLVE_TIMEOUT_SECONDS}s"
+                f"looking the link up took longer than {RESOLVE_TIMEOUT_SECONDS:.0f}s"
             ) from None
         if found is None or not found.video:
             return None
@@ -105,4 +84,4 @@ def extension_resolver(extensions: Extensions) -> Resolver:
             ),
         )
 
-    return resolve
+    return lookup

@@ -1,13 +1,11 @@
 """Device surveys for tests: made up, never measured on this machine."""
 
+import asyncio
 import os
 import platform
-import threading
 from collections.abc import Callable
 
-import av
-
-from strawberry_remote.core.media.probe import (
+from strawberry_cord import (
     PlanPoint,
     ProbeJob,
     ProbeResult,
@@ -15,7 +13,8 @@ from strawberry_remote.core.media.probe import (
     Recommendation,
     Survey,
 )
-from strawberry_remote.core.media.probe.constants import SURVEY_VERSION
+
+from strawberry_remote.diagnostics.constants import SURVEY_VERSION
 from strawberry_remote.ext.api import SourceExtension, SourcePreference
 
 CLIP = "/tmp/strawberry-probe-3f9a/clip-1280x720-30.mp4"
@@ -81,13 +80,12 @@ def survey_of(
     **made: str | int,
 ) -> Survey:
     """A survey as if made on this machine, unless `made` says otherwise."""
-    libavcodec = av.library_versions.get("libavcodec", (0, 0, 0))
     fields: dict[str, object] = {
         "version": SURVEY_VERSION,
         "machine": platform.machine(),
         "cpus": os.cpu_count() or 1,
-        "pyav": av.__version__,
-        "libavcodec": ".".join(str(part) for part in libavcodec),
+        "pyav": "straw-player 0.1.0",
+        "libavcodec": "61.19.101",
         "results": results,
         "recommendation": recommendation,
         **made,
@@ -96,25 +94,20 @@ def survey_of(
 
 
 class Scripted:
-    """A surveyor: runs `JOBS` through the runner it is handed, waiting at `gate`
-    after each, then returns `made` (or raises `failure`)."""
+    """A surveyor: tells of each of `JOBS`, waiting at `gate` after each, then
+    returns `made` (or raises `failure`)."""
 
     def __init__(self, made: Survey, failure: Exception | None = None) -> None:
         self.made: Survey = made
         self.failure: Exception | None = failure
-        self.gate: threading.Event = threading.Event()
+        self.gate: asyncio.Event = asyncio.Event()
         self.calls: int = 0
 
-    def __call__(
-        self,
-        progress: Callable[[ProbeResult], None],
-        runner: Callable[[ProbeJob], ProbeResult],
-    ) -> Survey:
+    async def __call__(self, progress: Callable[[ProbeResult], None]) -> Survey:
         self.calls += 1
         for job in JOBS:
-            progress(runner(job))
-            if not self.gate.wait(10):
-                raise TimeoutError("the test never opened the gate")
+            progress(measured(job))
+            _ = await asyncio.wait_for(self.gate.wait(), 10)
         if self.failure is not None:
             raise self.failure
         return self.made

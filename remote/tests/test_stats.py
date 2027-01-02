@@ -1,14 +1,11 @@
-"""The developer statistics: rates from totals, latency from heartbeats, and a
-real stream's numbers moving as it plays."""
+"""The developer statistics: rates from totals, and a real
+stream's numbers moving as it plays."""
 
 from __future__ import annotations
 
 import asyncio
 import time
 
-import pytest
-
-from strawberry_remote.core.transport.state import HeartbeatStats
 from strawberry_remote.stats.constants import LAG_INTERVAL_SECONDS
 from strawberry_remote.stats.process import LoopLag, ProcessMeter
 from strawberry_remote.stats.sampler import RateMeter, Totals
@@ -47,24 +44,6 @@ def test_a_new_connection_does_not_make_a_negative_rate():
     clock.now += 2.0
     fresh = meter.read(Totals(10, 10, 100))
     assert fresh.fps == 0.0 and fresh.frames == 10
-
-
-def test_heartbeat_latency_is_the_time_from_beat_to_ack():
-    clock = Clock()
-    beat = HeartbeatStats(clock)
-    beat.ack()
-    assert beat.reading().last_ms is None, "an ack nobody asked for counts for nothing"
-    beat.beat()
-    clock.now += 0.040
-    beat.ack()
-    beat.beat()
-    clock.now += 0.100
-    beat.ack()
-    reading = beat.reading()
-    assert (reading.sent, reading.acked) == (2, 2)
-    assert reading.last_ms == pytest.approx(100.0)
-    assert reading.worst_ms == pytest.approx(100.0)
-    assert 40.0 < reading.average_ms < 100.0
 
 
 def test_cpu_is_the_share_of_the_wall_clock_this_process_used():
@@ -115,11 +94,12 @@ async def test_a_playing_stream_reports_frames_rates_and_its_size(web, fake):
     async def reading():
         return (await http.get("/api/stats")).json()
 
+    await until(lambda: controller.stats().video.frames > 0, "the player's first count")
     first = await reading()
     assert first["streaming"] and first["connected"]
     assert first["stream"]["width"] > 0 and first["stream"]["codec"]
     assert first["video"]["frames"] > 0 and first["audio"]["frames"] > 0
-    await asyncio.sleep(1.2)
+    await asyncio.sleep(4.2)  # the player counts every two seconds
     second = await reading()
     assert second["video"]["frames"] > first["video"]["frames"]
     assert second["video"]["fps"] > 0 and second["video"]["kbps"] > 0

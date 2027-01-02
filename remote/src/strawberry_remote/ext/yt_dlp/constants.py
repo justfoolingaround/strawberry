@@ -1,6 +1,6 @@
 """Settings for yt_dlp."""
 
-from strawberry_remote.core.media.source.resolve.constants import HIGHEST
+from strawberry_remote.media.constants import HIGHEST
 
 PREFERRED_THUMBNAIL_WIDTH = 300
 """Minimum thumbnail width in pixels for a list row."""

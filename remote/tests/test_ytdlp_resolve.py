@@ -5,10 +5,10 @@ from __future__ import annotations
 import pytest
 from yt_dlp.utils import DownloadError
 
-from strawberry_remote.core.media.source import Located
 from strawberry_remote.ext.yt_dlp import constants, engine, parsing
 from strawberry_remote.ext.yt_dlp.engine import ResolveFailed, _reason
 from strawberry_remote.ext.yt_dlp.parsing import locate
+from strawberry_remote.media import Located
 
 
 class FakeYoutubeDL:

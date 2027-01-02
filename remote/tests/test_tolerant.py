@@ -14,7 +14,6 @@ from strawberry_remote.common.tolerant import (
     list_or_none,
     nonblank_text_or_none,
     number_or_none,
-    snowflake_as_int,
     text_or_none,
     whole_number_or_none,
 )
@@ -74,21 +73,6 @@ def test_a_list_or_an_object_is_itself_and_anything_else_is_nothing():
     assert list_or_none([1]) == [1] and list_or_none({"a": 1}) is None
     assert dict_or_none({"a": 1}) == {"a": 1} and dict_or_none([1]) is None
     assert list_or_none("x") is None and dict_or_none(None) is None
-
-
-@pytest.mark.parametrize(
-    ("value", "number"),
-    [
-        ("80351110224678912", 80351110224678912),
-        (80351110224678912, 80351110224678912),
-        ("abc", 0),
-        (None, 0),
-        ("", 0),
-        ("1.5", 0),
-    ],
-)
-def test_a_snowflake_is_a_number_and_anything_else_sorts_first(value, number):
-    assert snowflake_as_int(value) == number
 
 
 TREE = {

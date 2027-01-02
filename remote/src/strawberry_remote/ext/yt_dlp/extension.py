@@ -5,7 +5,6 @@ from typing import final, override
 
 from pydantic import ValidationError
 
-from strawberry_remote.core.media.source.resolve.constants import HIGHEST
 from strawberry_remote.ext.api import (
     DependencyExtension,
     ExtensionError,
@@ -16,6 +15,7 @@ from strawberry_remote.ext.api import (
 )
 from strawberry_remote.ext.yt_dlp import engine, parsing
 from strawberry_remote.ext.yt_dlp.parsing import Found
+from strawberry_remote.media.constants import HIGHEST
 
 
 @final

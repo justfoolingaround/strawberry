@@ -259,8 +259,24 @@ def test_the_missing_token_message_says_where_to_put_it(tmp_path):
 
 
 def test_references_are_expanded_inside_nested_tables(tmp_path, monkeypatch):
-    environment(monkeypatch, {"PT_FROM_ENV": "101"})
+    environment(monkeypatch, {"REGION_FROM_ENV": "rotterdam"})
     config, _ = load_configuration(
-        write(tmp_path, "wire:\n  payload_types:\n    av1: ${PT_FROM_ENV}\n")
+        write(tmp_path, "wire:\n  region: ${REGION_FROM_ENV}\n")
     )
-    assert config.wire.payload_types == {"av1": 101}
+    assert config.wire.region == "rotterdam"
+
+
+def test_a_file_from_before_still_loads_and_says_what_no_longer_counts(tmp_path, logs):
+    config, _ = load_configuration(
+        write(
+            tmp_path,
+            "web:\n  port: 9000\n"
+            "voice:\n  channel_id: '1'\n"
+            "wire:\n  rtx: true\n  engine: python\n  rich_extension: true\n"
+            "  payload_types: {av1: 96}\n",
+        )
+    )
+    assert config.web.port == 9000 and config.wire.rtx
+    said = " ".join(e.message for e in logs.records)
+    for key in ("voice", "wire.engine", "wire.rich_extension", "wire.payload_types"):
+        assert f"the setting {key} no longer does anything" in said

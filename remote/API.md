@@ -1,4 +1,4 @@
-# strawberry-webui HTTP API
+# strawberry-remote HTTP API
 
 Everything is under `/api`, JSON in and out. The frontend is served at `/`.
 Errors are `{"detail": "human readable message"}` with a 4xx/5xx status.
@@ -6,7 +6,7 @@ Auth is a cookie (`sb_session`, HttpOnly, SameSite=Strict) set by `/api/login`;
 every other `/api` route and the WebSocket answer `401` without it. On `401`
 the UI shows the login screen.
 
-Types are defined in `src/strawberry/app/models.py`; this is the same thing
+Types are defined in `src/strawberry_remote/models.py`; this is the same thing
 as TypeScript.
 
 ```ts
@@ -258,7 +258,7 @@ exponential backoff (0.5s up to 10s) and re-fetch `/api/state` on reconnect.
 
 ## Hardware and the device survey
 
-- **The survey.** `strawberry-webui diagnose [--json]`, or `POST /api/diagnostics`,
+- **The survey.** `strawberry-remote diagnose [--json]`, or `POST /api/diagnostics`,
   times every encoder and decoder this machine has (PyAV's own, and the system
   ffmpeg's `ffmpeg:h264_nvenc`/`ffmpeg:h264_qsv` where PyAV's cannot open), alone
   and as a whole pipeline at 1080p60, 1080p30, 720p60, 720p30 and 480p30. Each

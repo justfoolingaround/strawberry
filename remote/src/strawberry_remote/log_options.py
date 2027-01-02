@@ -16,8 +16,6 @@ from strawberry_remote.common.logs import (
 from strawberry_remote.constants import TRACKED_PACKAGES
 from strawberry_remote.settings.schema import Logging
 
-TRACE_VERBOSITY = 3
-
 logger = get_logger("startup")
 
 _OPTIONS = (

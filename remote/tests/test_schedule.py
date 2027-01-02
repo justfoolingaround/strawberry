@@ -8,7 +8,6 @@ started/stopped watcher that feeds it.
 from __future__ import annotations
 
 import asyncio
-import threading
 import time
 
 import pytest
@@ -125,20 +124,6 @@ async def test_a_review_that_nudges_itself_does_not_loop():
     review.nudge()
     await asyncio.sleep(0.1)
     assert runs == 1
-
-
-async def test_an_event_from_a_thread_wakes_a_review_that_was_waiting_on_nothing():
-    counter = Counter([None, None])
-    review = Review(asyncio.get_running_loop(), counter)
-    review.nudge()
-    await until(lambda: len(counter.times) == 1)
-    await asyncio.sleep(0.05)
-    assert len(counter.times) == 1, "nothing was pending, so nothing may run"
-    sent = time.perf_counter()
-    threading.Thread(target=review.nudge_from_thread).start()
-    await until(lambda: len(counter.times) == 2)
-    assert counter.times[1] - sent < 0.5
-    review.stop()
 
 
 async def test_a_very_long_delay_is_capped_by_the_watchdog(monkeypatch):

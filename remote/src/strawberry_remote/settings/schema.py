@@ -5,15 +5,16 @@ is an error with a path in it and not a setting that silently does nothing.
 """
 
 from pathlib import Path
-from typing import Annotated, ClassVar, Literal, override
+from typing import Annotated, ClassVar, Literal, cast, override
 
-from pydantic import ConfigDict, Field, SecretStr, field_validator
+from pydantic import ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
 )
 
+from strawberry_remote.common.logs import get_logger
 from strawberry_remote.common.models import Frozen
 from strawberry_remote.models import Settings
 from strawberry_remote.settings.constants import (
@@ -30,7 +31,22 @@ from strawberry_remote.settings.constants import (
     ENV_PREFIX,
     MAX_PORT,
     MAX_PREFETCH_SECONDS,
+    OLD_KEYS,
+    OLD_WIRE_KEYS,
 )
+
+logger = get_logger("settings")
+
+
+def without_old(value: object, keys: frozenset[str], where: str = "") -> object:
+    """`value` without the settings that once did something: a file from then still
+    loads, and says what in it no longer counts."""
+    if not isinstance(value, dict):
+        return value
+    table = cast("dict[str, object]", value)
+    for key in sorted(keys & table.keys()):
+        logger.warning("the setting {}{} no longer does anything", where, key)
+    return {key: item for key, item in table.items() if key not in keys}
 
 
 class Section(Frozen):
@@ -58,7 +74,7 @@ class Web(Section):
     ] = None
     password_hash: Annotated[
         str | None,
-        Field(description="a hash made by `strawberry-webui hash-password`"),
+        Field(description="a hash made by `strawberry-remote hash-password`"),
     ] = None
     password_file: Annotated[
         Path | None, Field(description="a file holding the password (a Docker secret)")
@@ -126,36 +142,24 @@ class Tuning(Section):
 
 
 class Wire(Section):
+    @model_validator(mode="before")
+    @classmethod
+    def _without_old(cls, value: object) -> object:
+        return without_old(value, OLD_WIRE_KEYS, "wire.")
+
     rtx: Annotated[
         bool, Field(description="resend video packets a viewer reports lost")
     ] = False
     video_extension: Annotated[
         bool, Field(description="send the RTP header extension on video")
     ] = True
-    rich_extension: Annotated[
-        bool, Field(description="the full extension block, not only playout delay")
-    ] = True
     region: Annotated[
         str | None, Field(description="a voice region; unset is Discord's optimal")
     ] = None
-    payload_types: dict[str, int] = Field(
-        default_factory=dict, description="override a codec's payload type"
-    )
-    engine: Annotated[
-        Literal["python", "strawlink"],
-        Field(description="who sends the media: this process, or Straw Player"),
-    ] = "strawlink"
     straw_player: Annotated[
         Path | None,
         Field(description="the straw-player binary; unset: $STRAW_PLAYER, then PATH"),
     ] = None
-
-
-class Voice(Section):
-    channel_id: Annotated[
-        str | None, Field(description="the channel `strawberry-cli` joins")
-    ] = None
-    guild_id: str | None = None
 
 
 class Logging(Section):
@@ -192,6 +196,11 @@ class Configuration(BaseSettings):
         """The environment first, then what the file gave (as init values)."""
         return (env_settings, init_settings)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _without_old(cls, value: object) -> object:
+        return without_old(value, OLD_KEYS)
+
     token: Annotated[
         SecretStr | None,
         Field(description="the Discord user token; or set STRAWBERRY_TOKEN"),
@@ -206,7 +215,6 @@ class Configuration(BaseSettings):
     )
     tuning: Tuning = Tuning()
     wire: Wire = Wire()
-    voice: Voice = Voice()
     logging: Logging = Logging()
     developer_tools: Annotated[
         bool, Field(description="show the Developer tools toggle and statistics")

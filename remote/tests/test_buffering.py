@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from strawberry_remote.core.media.source import buffer as buffer_module
-from strawberry_remote.core.media.source.buffer import FrameBuffer
 from strawberry_remote.quality.buffering import Buffering, reading, size_text, starved
 from strawberry_remote.quality.constants import RESUME_SECONDS
 
@@ -74,21 +70,3 @@ def test_starved():
     assert starved(10.2, 10.0)
     assert not starved(14.0, 10.0)
     assert not starved(None, 10.0)
-
-
-def test_the_buffer_counts_bytes_ahead_and_how_fast_they_arrive(monkeypatch):
-    now = [100.0]
-    monkeypatch.setattr(
-        buffer_module, "time", SimpleNamespace(monotonic=lambda: now[0])
-    )
-    buf: FrameBuffer[object] = FrameBuffer(rate=30, ahead=10)
-    assert buf.bytes_ahead == 0 and buf.fill_rate() == 0.0
-    buf.put(0.0, b"a" * 100)
-    buf.put(0.1, [b"b" * 50, b"c" * 25])
-    assert buf.bytes_ahead == 175
-    entry = buf.get()
-    assert entry is not None and entry.size == 100
-    assert buf.bytes_ahead == 75
-    now[0] += 0.2
-    buf.put(0.2, b"d" * 1000)
-    assert buf.fill_rate() == pytest.approx((100 + 75 + 1000 - 100) / 0.2)
