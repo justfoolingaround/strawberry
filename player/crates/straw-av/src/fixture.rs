@@ -9,7 +9,7 @@ use rsmpeg::avutil::AVFrame;
 use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 
-use crate::codec::{EncoderRequest, X264};
+use crate::codec::{Codec, EncoderRequest};
 use crate::encode::Encoder;
 use crate::error::{AvError, Context, Result};
 
@@ -61,16 +61,20 @@ pub fn fixture_bitrate(width: i32, height: i32, fps: i32) -> i64 {
     (f64::from(width) * f64::from(height) * f64::from(fps) * BITS_PER_PIXEL) as i64
 }
 
-/// Write an H.264 MP4 like a real source: High profile, B-frames, 1 s GOP.
-pub fn make_clip(path: &Path, width: i32, height: i32, fps: i32, seconds: f64) -> Result<()> {
+/// Write a clip like a real source. H.264 is High profile with B-frames and a 1 s
+/// GOP; the other codecs use the stream's own fast setup (their sources rarely
+/// carry B-frames). The container follows the path's extension.
+pub fn make_clip(path: &Path, width: i32, height: i32, fps: i32, seconds: f64, codec: Codec) -> Result<()> {
     let frames = pictures(width, height, fps, seconds, usize::MAX)?;
     let url =
         CString::new(path.to_string_lossy().as_bytes()).map_err(|_| AvError::Invalid("a NUL in the path".into()))?;
     let mut output = AVFormatContextOutput::create(&url).at("create clip")?;
     let request = EncoderRequest { width, height, fps, bitrate: fixture_bitrate(width, height, fps) };
-    let mut encoder = Encoder::new(X264, request)?.with_global_header();
-    // The fixture wants a source-like High profile stream, not the stream's setup.
-    encoder.source_like(PRESET, B_FRAMES);
+    let mut encoder = Encoder::new(codec.software_encoder(), request)?.with_global_header();
+    if codec == Codec::H264 {
+        // A source-like High profile stream, not the stream's setup.
+        encoder.source_like(PRESET, B_FRAMES);
+    }
     let mut packets = Vec::new();
     let mut frames = frames.into_iter();
     let Some(mut first) = frames.next() else {

@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use straw_av::SOFTWARE;
+use straw_av::codec::Codec;
 use straw_av::fit::ScaleMode;
-use straw_diag::survey::{Host, survey};
+use straw_diag::survey::{Candidates, Host, survey};
 use straw_diag::{Event, PlanPoint, ProbeJob, ProbeKind, ProbeResult, ProbeStatus, Stage, Survey};
 
 const V4L2: &str = "h264_v4l2m2m";
@@ -88,6 +89,7 @@ fn run(script: &mut Script, encoders: &[&str], decoders: &[&str], cpus: i32) -> 
         cpus,
         player: "straw-player test".into(),
         libavcodec: "0.0.0".into(),
+        codecs: Vec::new(),
     };
     survey(&host, Path::new("/tmp/scratch"), &mut |job| script.answer(job), &mut |_| {}, None)
 }
@@ -132,6 +134,7 @@ fn probes_run_at_the_stream_s_bitrate_and_report_no_private_paths() {
         cpus: 4,
         player: "p".into(),
         libavcodec: "0".into(),
+        codecs: Vec::new(),
     };
     let mut heard: Vec<ProbeResult> = Vec::new();
     let bitrate = |w: i32, h: i32, fps: i32| i64::from(w * h * fps / 100);
@@ -322,6 +325,7 @@ fn progress_counts_every_probe_and_never_promises_less_than_is_left() {
             cpus: 4,
             player: "p".into(),
             libavcodec: "0".into(),
+            codecs: if name == "pi" { hevc() } else { Vec::new() },
         };
         // (stage, done, total, whether a probe is starting)
         let mut seen: Vec<(Stage, usize, usize, bool)> = Vec::new();
@@ -351,9 +355,98 @@ fn progress_counts_every_probe_and_never_promises_less_than_is_left() {
         order.dedup();
         assert_eq!(
             order,
-            [Stage::Clips, Stage::Encoders, Stage::Decoders, Stage::Scaler, Stage::Plans, Stage::Transitions],
+            if name == "pi" {
+                &[
+                    Stage::Clips,
+                    Stage::Encoders,
+                    Stage::Decoders,
+                    Stage::Scaler,
+                    Stage::Plans,
+                    Stage::Transitions,
+                    Stage::Codecs,
+                ][..]
+            } else {
+                &[Stage::Clips, Stage::Encoders, Stage::Decoders, Stage::Scaler, Stage::Plans, Stage::Transitions][..]
+            },
             "{name}"
         );
         assert!(!made.recommendation.transitions.is_empty(), "{name}: the case needs transitions");
     }
+}
+
+fn hevc() -> Vec<Candidates> {
+    vec![Candidates {
+        codec: Codec::H265,
+        encoders: names(&["libx265", "hevc_nvenc"]),
+        decoders: names(&[SOFTWARE, "hevc_cuvid"]),
+    }]
+}
+
+/// The Pi, plus a made-up HEVC encoder and decoder to survey.
+fn pi_with_hevc() -> Script {
+    let mut script = pi_like();
+    script.encodes.extend([(("libx265", 720), 40.0), (("hevc_nvenc", 720), 300.0), (("hevc_nvenc", 1080), 200.0)]);
+    script.decoders.push("hevc_cuvid");
+    script.pipelines.extend([
+        (("hevc_nvenc", V4L2, 1080, 60), (1.5, 0.3)),
+        (("libx265", V4L2, 720, 60), (0.6, 3.9)),
+        (("hevc_nvenc", V4L2, 1080, 30), (2.5, 0.2)),
+    ]);
+    script
+}
+
+fn survey_with(script: &mut Script, codecs: Vec<Candidates>) -> Survey {
+    let host = Host {
+        encoders: names(&[SOFTWARE, V4L2]),
+        decoders: names(&[SOFTWARE, V4L2]),
+        machine: "test".into(),
+        cpus: 4,
+        player: "p".into(),
+        libavcodec: "0".into(),
+        codecs,
+    };
+    survey(&host, Path::new("/tmp/s"), &mut |job| script.answer(job), &mut |_| {}, None)
+}
+
+#[test]
+fn another_codec_is_timed_from_the_h264_clips_on_the_h264_decoder() {
+    let mut script = pi_with_hevc();
+    let made = survey_with(&mut script, hevc());
+    let advice = &made.recommendation.codecs[0];
+    assert_eq!(advice.codec, "H265");
+    assert_eq!(advice.encoder, "hevc_nvenc");
+    let labels: Vec<String> = advice.qualified.iter().map(|q| q.point.label()).collect();
+    assert_eq!(labels, ["1080p60", "1080p30"]);
+    assert!(advice.qualified.iter().all(|q| q.decoder == V4L2), "the H.264 clips are read on the H.264 decoder");
+    let readers: Vec<&str> = advice.decoders.iter().map(|d| d.decoder.as_str()).collect();
+    assert_eq!(readers, [SOFTWARE, "hevc_cuvid"]);
+    let clip = script.asked.iter().find(|j| j.kind == ProbeKind::Fixture && j.encoder == "libx265").unwrap();
+    assert!(clip.clip.ends_with("clip-hevc-1920x1080-60.mkv"), "{}", clip.clip);
+    let timed: Vec<i32> = script
+        .asked
+        .iter()
+        .filter(|j| j.kind == ProbeKind::Encode && j.encoder == "libx265")
+        .map(|j| j.height)
+        .collect();
+    assert_eq!(timed, [720, 1080], "a software encoder failing at 1080 for good stops there");
+}
+
+#[test]
+fn surveying_other_codecs_leaves_the_h264_advice_as_it_was() {
+    let alone = survey_with(&mut pi_with_hevc(), Vec::new()).recommendation;
+    let mut with = survey_with(&mut pi_with_hevc(), hevc()).recommendation;
+    assert_eq!(with.codecs.len(), 1);
+    with.codecs.clear();
+    assert_eq!(with, alone);
+}
+
+#[test]
+fn a_codec_without_its_software_encoder_gets_no_clip_to_decode() {
+    let mut script = pi_with_hevc();
+    let only_hardware =
+        vec![Candidates { codec: Codec::H265, encoders: names(&["hevc_nvenc"]), decoders: names(&[SOFTWARE]) }];
+    let made = survey_with(&mut script, only_hardware);
+    assert!(made.recommendation.codecs[0].decoders.is_empty());
+    assert!(!script.asked.iter().any(|j| j.kind == ProbeKind::Fixture && j.encoder != SOFTWARE));
+    assert_eq!(made.recommendation.codecs[0].encoder, "hevc_nvenc");
 }

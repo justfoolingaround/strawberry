@@ -30,7 +30,7 @@ static NVENC_DRIVER: LazyLock<Regex> =
 /// Paths and addresses, which say where things are and never why they failed.
 static PRIVATE_TEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(/[\w.@~-]+)+|0x[0-9a-fA-F]+").expect("valid"));
 
-fn rules() -> [(&'static [&'static str], Reason); 6] {
+fn rules() -> [(&'static [&'static str], Reason); 7] {
     [
         (
             &["MFX session", "mfx session", "Error initializing an MFX"],
@@ -51,6 +51,10 @@ fn rules() -> [(&'static [&'static str], Reason); 6] {
                 "the device exists but this user may not open it",
                 "add the user to the video and render groups, then log in again",
             ),
+        ),
+        (
+            &["No capable devices found", "is not supported."],
+            Reason::new("unsupported", "the device is here but does not do this codec", ""),
         ),
         (
             &["Could not find a valid device", "No such device", "No such file or directory"],
@@ -132,6 +136,8 @@ mod tests {
             ("ioctl(VIDIOC_STREAMON): No such process", "refused"),
             ("Unknown encoder 'h264_amf'", "unavailable"),
             ("[h264_cuvid @ …] Cannot load libnvcuvid.so.1", "runtime_missing"),
+            ("[av1_nvenc @ …] No capable devices found", "unsupported"),
+            ("[av1_cuvid @ …] Codec av1_cuvid is not supported.", "unsupported"),
             ("encoder h264_amf is not in this FFmpeg build", "unavailable"),
         ] {
             assert_eq!(classify(text).code, code, "{text}");

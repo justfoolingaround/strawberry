@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use straw_av::SOFTWARE;
+use straw_av::codec::Codec;
 use straw_av::fit::ScaleMode;
 
 use crate::constants::{
@@ -15,7 +16,8 @@ use crate::constants::{
     PAIRS_PER_POINT, PLAN_POINTS, PROBE_FPS, SCALER_POINT, SLOW_SOFTWARE_REALTIME, SURVEY_VERSION, TRANSITION_POINTS,
 };
 use crate::models::{
-    PlanPoint, ProbeJob, ProbeKind, ProbeResult, Qualified, Recommendation, Survey, first_max_by_key, first_min_by_key,
+    CodecAdvice, DecoderSpeed, PlanPoint, ProbeJob, ProbeKind, ProbeResult, Qualified, Recommendation, Survey,
+    first_max_by_key, first_min_by_key,
 };
 
 /// The bitrate a stream of this width, height and rate is encoded at.
@@ -36,6 +38,20 @@ pub struct Host {
     pub player: String,
     /// The linked libavcodec's version.
     pub libavcodec: String,
+    /// The codecs beyond H.264, with the encoders and decoders to try for each.
+    pub codecs: Vec<Candidates>,
+}
+
+/// One codec beyond H.264 and what to try for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidates {
+    /// The codec.
+    pub codec: Codec,
+    /// Its encoders, software first; a clip to decode is written with the first
+    /// when it is the codec's software encoder.
+    pub encoders: Vec<String>,
+    /// Its decoders, `software` first.
+    pub decoders: Vec<String>,
 }
 
 /// The part of the survey a probe belongs to, in the order they run.
@@ -54,6 +70,8 @@ pub enum Stage {
     Plans,
     /// Timing what the largest clip can become.
     Transitions,
+    /// Timing the codecs beyond H.264.
+    Codecs,
 }
 
 impl Stage {
@@ -67,6 +85,7 @@ impl Stage {
             Self::Scaler => "choosing the scaler",
             Self::Plans => "timing pipelines",
             Self::Transitions => "timing transitions",
+            Self::Codecs => "timing other codecs",
         }
     }
 }
@@ -105,13 +124,15 @@ struct Run<'a> {
     results: Vec<ProbeResult>,
     stage: Stage,
     total: usize,
+    /// The most probes the stages after the current one can still run.
+    later: usize,
 }
 
 impl Run<'_> {
     /// Enter `stage`, with at most `remaining` probes left in the survey.
     fn expect(&mut self, stage: Stage, remaining: usize) {
         self.stage = stage;
-        self.total = self.results.len() + remaining;
+        self.total = self.results.len() + remaining + self.later;
     }
 
     fn report(&mut self, event: Event) {
@@ -343,7 +364,92 @@ fn recommend(found: &Found, scale: ScaleMode, cpus: i32) -> Recommendation {
         qualified: chosen,
         prefer_codecs: if hardware { H264_SOURCE_CODECS.iter().map(|c| (*c).to_owned()).collect() } else { Vec::new() },
         transitions: Vec::new(),
+        codecs: Vec::new(),
     }
+}
+
+/// Per rate, fastest first, the largest clip some pair makes with headroom.
+/// `tail` is the most the stage can run after this.
+#[allow(clippy::too_many_arguments)]
+fn climb(
+    run: &mut Run,
+    stage: Stage,
+    clips: &[(PlanPoint, String)],
+    speeds: &Speeds,
+    decoders: &[String],
+    scale: ScaleMode,
+    tail: usize,
+) -> Found {
+    let per = per_point(speeds.len(), decoders.len());
+    let mut found: Found = Vec::new();
+    let mut rates: Vec<i32> = clips.iter().map(|(p, _)| p.fps).collect();
+    rates.sort_unstable_by(|a, b| b.cmp(a));
+    rates.dedup();
+    for fps in rates {
+        let mut same_rate: Vec<&(PlanPoint, String)> = clips.iter().filter(|(p, _)| p.fps == fps).collect();
+        same_rate.sort_by_key(|(p, _)| -p.height);
+        for (point, clip) in same_rate {
+            let pairs = pairs(*point, speeds, decoders);
+            let later = clips.iter().filter(|(p, _)| p.fps < fps || (p.fps == fps && p.height < point.height)).count();
+            run.expect(stage, pairs.len() + later * per + tail);
+            let made = qualify(run, *point, clip, &pairs, scale, None);
+            if !made.is_empty() {
+                found.push((*point, made));
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// The most probes one codec's survey runs.
+fn codec_bound(candidates: &Candidates, clips: usize) -> usize {
+    let encoders = candidates.encoders.len();
+    ENCODE_SIZES.len() * encoders + 1 + candidates.decoders.len() + clips * PAIRS_PER_POINT.min(encoders)
+}
+
+/// What one codec beyond H.264 can do here: its encoders alone, its decoders on a
+/// clip of its own, and pipelines into it from the H.264 clips on `h264_decoder`.
+#[allow(clippy::too_many_arguments)]
+fn codec(
+    run: &mut Run,
+    candidates: &Candidates,
+    scratch: &Path,
+    clips: &[(PlanPoint, String)],
+    h264_decoder: &str,
+    scale: ScaleMode,
+) -> CodecAdvice {
+    let codec = candidates.codec;
+    run.expect(Stage::Codecs, codec_bound(candidates, clips.len()));
+    let speeds = encoders(run, &candidates.encoders);
+    let per = PAIRS_PER_POINT.min(speeds.len());
+    run.expect(Stage::Codecs, 1 + candidates.decoders.len() + clips.len() * per);
+    let mut decoders = Vec::new();
+    let writer = candidates.encoders.first().filter(|e| e.as_str() == codec.software_encoder());
+    if let Some(writer) = writer {
+        let (width, height, fps) = PLAN_POINTS[0];
+        let path =
+            scratch.join(format!("clip-{}-{width}x{height}-{fps}.mkv", codec.family())).to_string_lossy().into_owned();
+        let mut job = ProbeJob::new(ProbeKind::Fixture, width, height, fps);
+        job.encoder.clone_from(writer);
+        job.clip.clone_from(&path);
+        if run.run(job).ok() {
+            for name in &candidates.decoders {
+                let mut job = ProbeJob::new(ProbeKind::Decode, width, height, fps);
+                job.decoder.clone_from(name);
+                job.clip.clone_from(&path);
+                let result = run.run(job);
+                if result.ok() {
+                    decoders.push(DecoderSpeed { decoder: name.clone(), fps: result.fps, cores: result.cores });
+                }
+            }
+        }
+    }
+    let found = climb(run, Stage::Codecs, clips, &speeds, &[h264_decoder.to_owned()], scale, 0);
+    let qualified: Vec<Qualified> =
+        found.iter().filter_map(|(_, pairs)| first_min_by_key(pairs, |q| q.cores).cloned()).collect();
+    let encoder = first_max_by_key(&qualified, |q| q.point.area_rate()).map(|q| q.encoder.clone()).unwrap_or_default();
+    CodecAdvice { codec: codec.name().to_owned(), encoder, qualified, decoders }
 }
 
 fn clips(run: &mut Run, scratch: &Path) -> Vec<(PlanPoint, String)> {
@@ -387,17 +493,20 @@ pub fn survey(
     progress: &mut dyn FnMut(&Progress),
     bitrate: Option<Bitrate>,
 ) -> Survey {
-    let mut run = Run { runner, progress, bitrate, results: Vec::new(), stage: Stage::Clips, total: 0 };
+    let mut run = Run { runner, progress, bitrate, results: Vec::new(), stage: Stage::Clips, total: 0, later: 0 };
     tracing::info!(encoders = ?host.encoders, decoders = ?host.decoders, "surveying");
     let (points, encoders_n, decoders_n) = (PLAN_POINTS.len(), host.encoders.len(), host.decoders.len());
+    let codecs_bound = |clips: usize| host.codecs.iter().map(|c| codec_bound(c, clips)).sum::<usize>();
     // What is left after the clips: each stage narrows it with what it learnt.
     let after_clips = |clips: usize, decoders: usize, per: usize| {
         let (decodes, scaler) = if clips > 0 { (decoders, 1) } else { (0, 0) };
         decodes + scaler + (clips + TRANSITION_POINTS) * per
     };
     let per = per_point(encoders_n, decoders_n);
+    run.later = codecs_bound(points);
     run.expect(Stage::Clips, points + ENCODE_SIZES.len() * encoders_n + after_clips(points, decoders_n, per));
     let clips = clips(&mut run, scratch);
+    run.later = codecs_bound(clips.len());
     run.expect(Stage::Encoders, ENCODE_SIZES.len() * encoders_n + after_clips(clips.len(), decoders_n, per));
     let speeds = encoders(&mut run, &host.encoders);
     let per = per_point(speeds.len(), decoders_n);
@@ -407,28 +516,18 @@ pub fn survey(
     let scaler = usize::from(clips.iter().any(|(p, _)| *p == SCALER_POINT));
     run.expect(Stage::Scaler, scaler + (clips.len() + TRANSITION_POINTS) * per);
     let scale = scale(&mut run, &clips);
-    let mut found: Found = Vec::new();
-    let mut rates: Vec<i32> = clips.iter().map(|(p, _)| p.fps).collect();
-    rates.sort_unstable_by(|a, b| b.cmp(a));
-    rates.dedup();
-    for fps in rates {
-        let mut same_rate: Vec<&(PlanPoint, String)> = clips.iter().filter(|(p, _)| p.fps == fps).collect();
-        same_rate.sort_by_key(|(p, _)| -p.height);
-        for (point, clip) in same_rate {
-            let pairs = pairs(*point, &speeds, &working);
-            let later = clips.iter().filter(|(p, _)| p.fps < fps || (p.fps == fps && p.height < point.height)).count();
-            run.expect(Stage::Plans, pairs.len() + (later + TRANSITION_POINTS) * per);
-            let made = qualify(&mut run, *point, clip, &pairs, scale, None);
-            if !made.is_empty() {
-                found.push((*point, made));
-                break;
-            }
-        }
-    }
+    let found = climb(&mut run, Stage::Plans, &clips, &speeds, &working, scale, TRANSITION_POINTS * per);
     let moves = transitions(&mut run, &clips, &found, &speeds, &working, scale);
+    let mut recommendation = with_transitions(recommend(&found, scale, host.cpus), moves);
+    let h264_decoder = recommendation.decoders.first().map_or(SOFTWARE, |(_, d)| d.as_str()).to_owned();
+    for (index, candidates) in host.codecs.iter().enumerate() {
+        run.later = host.codecs[index + 1..].iter().map(|c| codec_bound(c, clips.len())).sum();
+        let advice = codec(&mut run, candidates, scratch, &clips, &h264_decoder, scale);
+        recommendation.codecs.push(advice);
+    }
+    run.later = 0;
     run.expect(run.stage, 0);
     run.report(Event::Done);
-    let recommendation = with_transitions(recommend(&found, scale, host.cpus), moves);
     Survey {
         version: SURVEY_VERSION,
         machine: host.machine.clone(),

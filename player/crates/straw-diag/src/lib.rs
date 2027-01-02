@@ -11,5 +11,8 @@ pub mod supervise;
 pub mod survey;
 pub mod work;
 
-pub use models::{PlanPoint, ProbeJob, ProbeKind, ProbeResult, ProbeStatus, Qualified, Recommendation, Survey};
+pub use models::{
+    CodecAdvice, DecoderSpeed, PlanPoint, ProbeJob, ProbeKind, ProbeResult, ProbeStatus, Qualified, Recommendation,
+    Survey,
+};
 pub use survey::{Event, Progress, Stage};

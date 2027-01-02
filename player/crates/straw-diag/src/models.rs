@@ -211,6 +211,33 @@ pub struct Qualified {
     pub source: Option<PlanPoint>,
 }
 
+/// How fast a decoder reads one codec's sources.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DecoderSpeed {
+    /// The decoder.
+    pub decoder: String,
+    /// Pictures per second at 1080p60.
+    pub fps: f64,
+    /// CPU cores used.
+    pub cores: f64,
+}
+
+/// What this device can do with one codec beyond H.264.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CodecAdvice {
+    /// Discord's name for the codec (`H265`, `VP8`, `VP9`, `AV1`).
+    pub codec: String,
+    /// The encoder to send it with; empty when none keeps up.
+    #[serde(default)]
+    pub encoder: String,
+    /// The points it sends in real time from an H.264 source, one per rate.
+    #[serde(default)]
+    pub qualified: Vec<Qualified>,
+    /// The decoders that read its sources, as tried, with their speed.
+    #[serde(default)]
+    pub decoders: Vec<DecoderSpeed>,
+}
+
 /// What this device should use, from what it was measured to do.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Recommendation {
@@ -236,6 +263,10 @@ pub struct Recommendation {
     /// as it is: what a big source can be turned into.
     #[serde(default)]
     pub transitions: Vec<Qualified>,
+    /// The other codecs: what sends them and what reads them. The Python client
+    /// ignores this; the H.264 advice above is its own.
+    #[serde(default)]
+    pub codecs: Vec<CodecAdvice>,
 }
 
 impl Default for Recommendation {
@@ -248,6 +279,7 @@ impl Default for Recommendation {
             prefer_codecs: Vec::new(),
             rationale: Vec::new(),
             transitions: Vec::new(),
+            codecs: Vec::new(),
         }
     }
 }

@@ -6,6 +6,9 @@ use crate::models::PlanPoint;
 
 /// Length of each synthetic clip, and of each timed run, in seconds.
 pub const PROBE_SECONDS: i32 = 3;
+/// A timed run stops after this many times its media length: that slow, it is far
+/// below real time and could never qualify (HEADROOM is well above 1/RUN_CAP).
+pub const RUN_CAP: f64 = 2.0;
 /// A probe still running after this is stuck (a hung driver) and is killed.
 pub const JOB_TIMEOUT: Duration = Duration::from_secs(90);
 /// A plan qualifies only with this much to spare over real time.

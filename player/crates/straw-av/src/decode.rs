@@ -30,7 +30,12 @@ impl Decoder {
     /// The V4L2 decoder hands out DRM PRIME pictures (zero-copy on a Pi).
     pub fn open(parameters: &AVCodecParameters, time_base: ffi::AVRational, name: &str) -> Result<Self> {
         let codec = if name == SOFTWARE {
-            AVCodec::find_decoder(parameters.codec_id)
+            if parameters.codec_id == ffi::AV_CODEC_ID_AV1 {
+                // FFmpeg's own AV1 decoder only drives hardware.
+                AVCodec::find_decoder_by_name(c"libdav1d")
+            } else {
+                AVCodec::find_decoder(parameters.codec_id)
+            }
         } else {
             let wanted = CString::new(name).map_err(|_| AvError::Unavailable(name.into()))?;
             AVCodec::find_decoder_by_name(&wanted)

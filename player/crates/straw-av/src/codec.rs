@@ -1,7 +1,9 @@
-//! How each H.264 encoder is set up for a low-latency stream without B-frames.
+//! The five video codecs Discord takes, and how each encoder is set up for a
+//! low-latency stream without B-frames.
 //!
-//! Mirrors the Python client's `core/media/accel/encoders.py` and the H.264 row of
-//! `core/media/codecs/specs.py`, so a survey measures what a stream will run.
+//! Mirrors the Python client's `core/media/accel/encoders.py` and
+//! `core/media/codecs/specs.py` (its balanced profile), so a survey measures what
+//! a stream will run. Hardware setups beyond H.264 are new here.
 
 use rsmpeg::ffi;
 
@@ -23,6 +25,150 @@ pub const HARDWARE_ENCODERS: [&str; 3] = [V4L2_H264, NVENC_H264, QSV_H264];
 /// The in-process hardware decoders that can be set up.
 pub const HARDWARE_DECODERS: [&str; 2] = [V4L2_H264, CUVID_H264];
 
+/// A video codec Discord takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Codec {
+    /// H.264, which every client decodes.
+    H264,
+    /// H.265 (HEVC).
+    H265,
+    /// VP8.
+    Vp8,
+    /// VP9.
+    Vp9,
+    /// AV1.
+    Av1,
+}
+
+impl Codec {
+    /// Every codec, in the order they are surveyed.
+    pub const ALL: [Self; 5] = [Self::H264, Self::H265, Self::Vp8, Self::Vp9, Self::Av1];
+
+    /// Discord's name for it, as the Python client's codec table has it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::H264 => "H264",
+            Self::H265 => "H265",
+            Self::Vp8 => "VP8",
+            Self::Vp9 => "VP9",
+            Self::Av1 => "AV1",
+        }
+    }
+
+    /// FFmpeg's codec family name.
+    #[must_use]
+    pub fn family(self) -> &'static str {
+        match self {
+            Self::H264 => "h264",
+            Self::H265 => "hevc",
+            Self::Vp8 => "vp8",
+            Self::Vp9 => "vp9",
+            Self::Av1 => "av1",
+        }
+    }
+
+    /// The software encoder.
+    #[must_use]
+    pub fn software_encoder(self) -> &'static str {
+        match self {
+            Self::H264 => X264,
+            Self::H265 => "libx265",
+            Self::Vp8 => "libvpx",
+            Self::Vp9 => "libvpx-vp9",
+            Self::Av1 => "libsvtav1",
+        }
+    }
+
+    /// Hardware encoders worth trying, in order.
+    #[must_use]
+    pub fn hardware_encoders(self) -> &'static [&'static str] {
+        match self {
+            Self::H264 => &HARDWARE_ENCODERS,
+            Self::H265 => &["hevc_nvenc", "hevc_qsv"],
+            Self::Vp8 => &[],
+            Self::Vp9 => &["vp9_qsv"],
+            Self::Av1 => &["av1_nvenc", "av1_qsv"],
+        }
+    }
+
+    /// Hardware decoders worth trying, in order.
+    #[must_use]
+    pub fn hardware_decoders(self) -> &'static [&'static str] {
+        match self {
+            Self::H264 => &HARDWARE_DECODERS,
+            Self::H265 => &["hevc_cuvid", "hevc_qsv"],
+            Self::Vp8 => &["vp8_cuvid"],
+            Self::Vp9 => &["vp9_cuvid", "vp9_qsv"],
+            Self::Av1 => &["av1_cuvid", "av1_qsv"],
+        }
+    }
+
+    /// The software decoder to name, where FFmpeg's default for the codec is not
+    /// one (its own AV1 decoder only drives hardware).
+    #[must_use]
+    pub fn software_decoder(self) -> Option<&'static str> {
+        (self == Self::Av1).then_some("libdav1d")
+    }
+
+    /// The codec an encoder makes, if it is one set up here.
+    #[must_use]
+    pub fn of_encoder(name: &str) -> Option<Self> {
+        if name == SOFTWARE {
+            return Some(Self::H264);
+        }
+        Self::ALL.into_iter().find(|c| c.software_encoder() == name || c.hardware_encoders().contains(&name))
+    }
+
+    /// The codec a decoder reads, if it is one named here.
+    #[must_use]
+    pub fn of_decoder(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.software_decoder() == Some(name) || c.hardware_decoders().contains(&name))
+    }
+}
+
+/// The NVENC options every codec shares: low latency, constant rate, no B-frames.
+fn nvenc_options(bitrate: i64) -> Vec<(&'static str, String)> {
+    vec![
+        ("preset", "p4".into()),
+        ("tune", "ll".into()),
+        ("rc", "cbr".into()),
+        ("zerolatency", "1".into()),
+        ("forced-idr", "1".into()),
+        ("delay", "0".into()),
+        ("maxrate", bitrate.to_string()),
+        ("bufsize", bitrate.to_string()),
+    ]
+}
+
+/// The Quick Sync options every codec shares.
+fn qsv_options() -> Vec<(&'static str, String)> {
+    vec![
+        ("preset", "veryfast".into()),
+        ("look_ahead", "0".into()),
+        ("async_depth", "1".into()),
+        ("forced_idr", "1".into()),
+    ]
+}
+
+/// libvpx's rate control for a real-time stream, as the Python client sets it.
+fn vpx_options(cpu_used: &str, buffer_ms: i64, keyint: i32) -> Vec<(&'static str, String)> {
+    vec![
+        ("deadline", "realtime".into()),
+        ("cpu-used", cpu_used.into()),
+        ("auto-alt-ref", "0".into()),
+        ("lag-in-frames", "0".into()),
+        ("error-resilient", "1".into()),
+        ("crf", "30".into()),
+        ("rc_buf_sz", buffer_ms.to_string()),
+        ("rc_buf_initial_sz", buffer_ms.to_string()),
+        ("rc_buf_optimal_sz", (buffer_ms / 2).to_string()),
+        ("max-intra-rate", "0".into()),
+        ("kf_min_dist", keyint.to_string()),
+        ("kf_max_dist", keyint.to_string()),
+    ]
+}
+
 /// Encoder capture buffers; the default 4-8 loses pictures when the reader is late.
 pub const V4L2_ENCODE_BUFFERS: u32 = 32;
 /// Decoder capture buffers: frames held beyond the pool stall the decoder.
@@ -31,6 +177,8 @@ pub const V4L2_DECODE_BUFFERS: u32 = 24;
 pub const V4L2_RATE_LIMIT_PIXELS: i32 = 1280 * 720;
 /// The rate told to the VideoCore encoder for larger pictures; it keeps up with more.
 pub const V4L2_DECLARED_FPS: i32 = 30;
+/// The rate-control buffer of the VPx and AV1 software encoders, in milliseconds.
+pub const BUFFER_MS: i64 = 1000;
 /// `AV_PROFILE_H264_CONSTRAINED_BASELINE`: what every Discord client decodes.
 pub const CONSTRAINED_BASELINE: i32 = 0x42 | 0x200;
 
@@ -115,31 +263,80 @@ pub fn setup(name: &str, request: &EncoderRequest) -> Option<EncoderSetup> {
                 ],
             })
         }
-        NVENC_H264 => Some(plain(
-            NVENC_H264,
-            vec![
-                ("preset", "p4".into()),
-                ("tune", "ll".into()),
-                ("rc", "cbr".into()),
-                ("zerolatency", "1".into()),
-                ("forced-idr", "1".into()),
-                ("delay", "0".into()),
-                ("profile", "baseline".into()),
-                ("maxrate", request.bitrate.to_string()),
-                ("bufsize", request.bitrate.to_string()),
-            ],
-        )),
+        NVENC_H264 => {
+            let mut options = nvenc_options(request.bitrate);
+            options.insert(6, ("profile", "baseline".into()));
+            Some(plain(NVENC_H264, options))
+        }
         QSV_H264 => {
+            let mut options = qsv_options();
+            options.push(("profile", "baseline".into()));
+            let mut made = plain(QSV_H264, options);
+            made.pix_fmt = ffi::AV_PIX_FMT_NV12;
+            Some(made)
+        }
+        _ => other_setup(name, request),
+    }
+}
+
+/// Setups for the codecs beyond H.264.
+fn other_setup(name: &str, request: &EncoderRequest) -> Option<EncoderSetup> {
+    let keyint = request.fps.max(1);
+    let plain = |codec, options| EncoderSetup {
+        codec,
+        declared_fps: request.fps,
+        bit_rate: request.bitrate,
+        pix_fmt: ffi::AV_PIX_FMT_YUV420P,
+        accepts_drm: false,
+        options,
+    };
+    // The FFmpeg command line sets this for every encoder; the API leaves libvpx on
+    // one thread. The hardware encoders ignore it.
+    let plain = |codec, mut options: Vec<(&'static str, String)>| {
+        options.push(("threads", "auto".into()));
+        plain(codec, options)
+    };
+    match name {
+        "libx265" => {
             let mut made = plain(
-                QSV_H264,
+                "libx265",
                 vec![
-                    ("preset", "veryfast".into()),
-                    ("look_ahead", "0".into()),
-                    ("async_depth", "1".into()),
-                    ("forced_idr", "1".into()),
-                    ("profile", "baseline".into()),
+                    ("preset", "ultrafast".into()),
+                    ("tune", "zerolatency".into()),
+                    ("x265-params", format!("aud=1:repeat-headers=1:bframes=0:scenecut=0:keyint={keyint}")),
                 ],
             );
+            made.options.push(("forced-idr", "1".into()));
+            Some(made)
+        }
+        "libvpx" => Some(plain("libvpx", vpx_options("12", BUFFER_MS, keyint))),
+        "libvpx-vp9" => {
+            let mut options = vpx_options("8", BUFFER_MS, keyint);
+            options.push(("row-mt", "1".into()));
+            Some(plain("libvpx-vp9", options))
+        }
+        "libsvtav1" => {
+            let params = format!(
+                "pred-struct=1:buf-sz={BUFFER_MS}:buf-initial-sz={BUFFER_MS}:buf-optimal-sz={}\
+                 :keyint={keyint}:scenecut=0",
+                BUFFER_MS / 2
+            );
+            let mut made = plain("libsvtav1", vec![("preset", "12".into()), ("svtav1-params", params)]);
+            made.bit_rate = 0;
+            made.options.push(("crf", "35".into()));
+            Some(made)
+        }
+        "hevc_nvenc" | "av1_nvenc" => {
+            let codec = if name == "hevc_nvenc" { "hevc_nvenc" } else { "av1_nvenc" };
+            Some(plain(codec, nvenc_options(request.bitrate)))
+        }
+        "hevc_qsv" | "vp9_qsv" | "av1_qsv" => {
+            let codec = match name {
+                "hevc_qsv" => "hevc_qsv",
+                "vp9_qsv" => "vp9_qsv",
+                _ => "av1_qsv",
+            };
+            let mut made = plain(codec, qsv_options());
             made.pix_fmt = ffi::AV_PIX_FMT_NV12;
             Some(made)
         }
@@ -171,6 +368,29 @@ mod tests {
         let params = &made.options.iter().find(|(k, _)| *k == "x264-params").unwrap().1;
         assert!(params.contains("vbv-maxrate=6000:") && params.contains("keyint=30:"));
         assert!(!made.accepts_drm);
+    }
+
+    #[test]
+    fn every_codec_s_encoders_have_a_setup_and_know_their_codec() {
+        for codec in Codec::ALL {
+            for name in std::iter::once(codec.software_encoder()).chain(codec.hardware_encoders().iter().copied()) {
+                let made = setup(name, &request(1280, 720, 60)).unwrap_or_else(|| panic!("no setup for {name}"));
+                assert_eq!(made.codec, name);
+                assert_eq!(Codec::of_encoder(name), Some(codec), "{name}");
+            }
+            for name in codec.hardware_decoders() {
+                assert_eq!(Codec::of_decoder(name), Some(codec), "{name}");
+            }
+        }
+        assert_eq!(Codec::of_encoder(SOFTWARE), Some(Codec::H264));
+        assert_eq!(Codec::of_decoder("libdav1d"), Some(Codec::Av1));
+    }
+
+    #[test]
+    fn nvenc_keeps_baseline_for_h264_only() {
+        let profile = |name| setup(name, &request(1280, 720, 60)).unwrap().options.iter().any(|(k, _)| *k == "profile");
+        assert!(profile(NVENC_H264));
+        assert!(!profile("hevc_nvenc") && !profile("av1_nvenc"));
     }
 
     #[test]

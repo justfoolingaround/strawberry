@@ -51,3 +51,33 @@ fn an_encoder_this_build_lacks_is_unavailable_with_its_name() {
     assert_eq!(result.reason, work::RAW);
     assert!(result.explanation.contains("h264_nonesuch"));
 }
+
+#[test]
+fn every_codec_s_software_encoder_writes_decodes_and_streams() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("clip-320x240-30.mp4").to_string_lossy().into_owned();
+    assert_eq!(work::run(&job(ProbeKind::Fixture, &source)).status, ProbeStatus::Ok);
+    for codec in straw_av::codec::Codec::ALL {
+        let encoder = codec.software_encoder();
+        let clip = dir.path().join(format!("clip-{}.mkv", codec.family())).to_string_lossy().into_owned();
+        let mut fixture = job(ProbeKind::Fixture, &clip);
+        fixture.encoder = encoder.into();
+        let made = work::run(&fixture);
+        assert_eq!(made.status, ProbeStatus::Ok, "{encoder}: {made:?}");
+
+        let decoded = work::run(&job(ProbeKind::Decode, &clip));
+        assert_eq!(decoded.status, ProbeStatus::Ok, "{encoder} clip: {decoded:?}");
+        assert!(decoded.frames >= 87, "{encoder} clip: {}", decoded.frames);
+
+        let mut encode = job(ProbeKind::Encode, "");
+        encode.encoder = encoder.into();
+        let encoded = work::run(&encode);
+        assert_eq!(encoded.status, ProbeStatus::Ok, "{encoder}: {encoded:?}");
+        assert!(encoded.keyframes >= 1, "{encoder} starts at a key frame a viewer can join");
+
+        let mut pipeline = job(ProbeKind::Pipeline, &source);
+        pipeline.encoder = encoder.into();
+        let streamed = work::run(&pipeline);
+        assert_eq!(streamed.status, ProbeStatus::Ok, "{encoder}: {streamed:?}");
+    }
+}
