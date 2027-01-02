@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::clock::Clock;
-use crate::produce::{Media, Opened, Producer, start};
+use crate::produce::{Media, Opened, Preview, Producer, start};
 use crate::spec::{Output, TrackSpec};
 
 /// Media items held between the producer and the clock, at most.
@@ -110,10 +110,20 @@ pub struct PlayerHandle {
     pub commands: mpsc::Sender<Command>,
     /// The latest state.
     pub state: watch::Receiver<Snapshot>,
+    preview: Preview,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl PlayerHandle {
+    /// The latest picture sent, as a JPEG at most `max_width` wide; `None`
+    /// before the first picture. Encodes on the caller's thread (use
+    /// `spawn_blocking` from async code).
+    #[must_use]
+    pub fn preview_jpeg(&self, max_width: i32) -> Option<Vec<u8>> {
+        let picture = self.preview.lock().ok()?.as_ref()?.reference().ok()?;
+        straw_av::still::jpeg(&picture, max_width, 5).ok()
+    }
+
     /// Wait for the player to finish after its token was cancelled.
     pub async fn join(self) {
         drop(self.task.await);
@@ -130,6 +140,7 @@ pub fn spawn(
 ) -> PlayerHandle {
     let (commands, rx) = mpsc::channel(32);
     let (publish, state) = watch::channel(Snapshot::default());
+    let preview = Preview::default();
     let player = Player {
         output,
         sink,
@@ -140,9 +151,10 @@ pub fn spawn(
         clock: Clock::new(),
         epoch: Epoch(0),
         finished: false,
+        preview: Preview::clone(&preview),
     };
     let task = tokio::spawn(player.run(rx, cancel));
-    PlayerHandle { commands, state, task }
+    PlayerHandle { commands, state, preview, task }
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -208,6 +220,7 @@ struct Player {
     clock: Clock,
     epoch: Epoch,
     finished: bool,
+    preview: Preview,
 }
 
 impl Player {
@@ -321,7 +334,7 @@ impl Player {
         self.clock.reset();
         let (tx, media) = mpsc::channel(QUEUE);
         let seeking = spec.start > 0.0;
-        let opened = start(&spec, &self.output, self.epoch, tx);
+        let opened = start(&spec, &self.output, self.epoch, tx, &self.preview);
         let (producer, opened, ended) = match opened {
             Ok((producer, opened)) => (Some(producer), opened, None),
             Err(message) => (None, Opened::default(), Some(Err(message))),

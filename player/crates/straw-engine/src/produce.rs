@@ -22,6 +22,9 @@ use crate::spec::{Output, TrackSpec};
 /// Pictures between the decoding and the encoding thread.
 const HANDOFF: usize = 4;
 
+/// The latest picture sent, kept about once a second for previews.
+pub type Preview = Arc<std::sync::Mutex<Option<Frame>>>;
+
 /// What the workers hand the clock.
 #[derive(Debug)]
 pub enum Media {
@@ -88,6 +91,7 @@ pub fn start(
     output: &Output,
     epoch: Epoch,
     tx: mpsc::Sender<Media>,
+    preview: &Preview,
 ) -> Result<(Producer, Opened), String> {
     let cancel = Arc::new(AtomicBool::new(false));
     let mut input = open(&spec.url, &spec.headers, &cancel, !output.video)?;
@@ -113,7 +117,15 @@ pub fn start(
         }
         _ => false,
     };
-    let job = Job { spec: spec.clone(), output: output.clone(), epoch, tx, cancel: Arc::clone(&cancel), separate };
+    let job = Job {
+        spec: spec.clone(),
+        output: output.clone(),
+        epoch,
+        tx,
+        cancel: Arc::clone(&cancel),
+        separate,
+        preview: Arc::clone(preview),
+    };
     threads.push(std::thread::spawn(move || job.run(input)));
     Ok((Producer { cancel, threads }, opened))
 }
@@ -125,6 +137,7 @@ struct Job {
     tx: mpsc::Sender<Media>,
     cancel: Arc<AtomicBool>,
     separate: bool,
+    preview: Preview,
 }
 
 impl Job {
@@ -158,6 +171,12 @@ impl Job {
         })
     }
 
+    fn keep(&self, picture: Option<Frame>) {
+        if let (Some(picture), Ok(mut slot)) = (picture, self.preview.lock()) {
+            *slot = Some(picture);
+        }
+    }
+
     fn send(&self, media: Media) -> Result<(), String> {
         self.tx.blocking_send(media).map_err(|_| "stopped".to_owned())
     }
@@ -172,6 +191,7 @@ impl Job {
         fit.fit(picture, &mut fitted).map_err(|e| e.to_string())?;
         fit.flush(&mut fitted).map_err(|e| e.to_string())?;
         let still = fitted.pop().ok_or("the picture did not fit")?;
+        self.keep(fit.snapshot(&still));
         let mut encoder = self.encoder(tick)?;
         let mut opus = OpusEncoder::new(OPUS_BITRATE).map_err(|e| e.to_string())?;
         let (mut packets, mut sound) = (Vec::new(), Vec::new());
@@ -209,6 +229,7 @@ impl Job {
                 tx: self.tx.clone(),
                 cancel: Arc::clone(&self.cancel),
                 separate: self.separate,
+                preview: Arc::clone(&self.preview),
             };
             let track = track.clone();
             std::thread::spawn(move || job.encode(&track, &take))
@@ -287,11 +308,18 @@ impl Job {
             }
             Ok(())
         };
+        let mut kept = 0_i32;
         while let Ok(frame) = take.recv() {
             if !cadence.keep(media_time(frame.pts(), track.time_base)) {
                 continue;
             }
             fit.fit(frame, &mut fitted).map_err(|e| e.to_string())?;
+            if let Some(last) = fitted.last()
+                && kept % self.output.fps.max(1) == 0
+            {
+                self.keep(fit.snapshot(last));
+            }
+            kept = kept.wrapping_add(1);
             emit(&mut fitted, &mut encoder, &mut packets)?;
         }
         fit.flush(&mut fitted).map_err(|e| e.to_string())?;

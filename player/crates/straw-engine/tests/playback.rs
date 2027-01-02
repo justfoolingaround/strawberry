@@ -132,6 +132,8 @@ async fn a_stall_shows_the_picture_and_unstalling_resumes_where_it_was() {
     player.commands.send(Command::Play(spec)).await.unwrap();
     assert_eq!(next_event(&mut events).await, Event::Start("c".into()));
     tokio::time::sleep(Duration::from_millis(800)).await;
+    let jpeg = player.preview_jpeg(160).expect("a preview once pictures went out");
+    assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
     // A picture made from the clip itself stands in for a slate.
     let picture = TrackSpec { id: "slate".into(), url: video, ..TrackSpec::default() };
     player.commands.send(Command::Stall(Some(picture))).await.unwrap();

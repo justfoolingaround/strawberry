@@ -92,6 +92,15 @@ impl Fit {
         self.chain.as_mut().expect("made above").0.push(Some(frame), out)
     }
 
+    /// A picture safe to keep for a preview: system pictures are shared, device
+    /// pictures copied (holding one would pin a decoder buffer).
+    pub fn snapshot(&mut self, frame: &Frame) -> Option<Frame> {
+        match frame.desc().memory {
+            Memory::System => frame.reference().ok(),
+            _ => self.isp.copy_to_system(frame).ok(),
+        }
+    }
+
     /// At the end: whatever the ISP or the chain still holds.
     pub fn flush(&mut self, out: &mut Vec<Frame>) -> Result<(), AvError> {
         self.isp.flush(out)?;
