@@ -102,3 +102,12 @@ def test_the_player_starts_on_the_web_ui_s_event_loop_and_ignores_our_ctrl_c(bin
             return os.getpgid(process.pid) != os.getpgid(0)
 
     assert uvloop.run(started()), "a terminal's Ctrl-C would stop the player under us"
+
+
+async def test_restarting_keeps_the_port_and_password(binary):
+    async with PlayerProcess(binary) as process:
+        port = process.port
+        info = await process.restart()
+        assert info.build == "fake-1" and process.port == port and process.running
+        first, second = launches(binary)
+        assert first == second

@@ -29,10 +29,21 @@ from strawberry_cord.models import (
 from strawberry_cord.models import PlanPatch as Plan
 from strawberry_cord.playback import Playback, Preview
 from strawberry_cord.process import PlayerUnavailable
+from strawberry_cord.survey import (
+    Bitrate,
+    PlanPoint,
+    ProbeJob,
+    ProbeResult,
+    Qualified,
+    Recommendation,
+    Survey,
+    SurveyFailed,
+)
 from strawberry_cord.tracks import Media, Picture, Playable, Still, media
 
 __all__ = [
     "AudioInfo",
+    "Bitrate",
     "ChannelInfo",
     "CodecName",
     "Cord",
@@ -46,15 +57,22 @@ __all__ = [
     "NotConnected",
     "Picture",
     "Plan",
+    "PlanPoint",
     "Playable",
     "Playback",
     "PlayerError",
     "PlayerUnavailable",
     "Preview",
+    "ProbeJob",
+    "ProbeResult",
+    "Qualified",
+    "Recommendation",
     "Still",
     "StreamStats",
     "StreamUnavailable",
     "SubtitleInfo",
+    "Survey",
+    "SurveyFailed",
     "VideoInfo",
     "VoiceSession",
     "VoiceUnavailable",

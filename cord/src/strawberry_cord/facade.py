@@ -3,7 +3,7 @@ Cord keeps the gateway (join, stream create and delete); the player the rest."""
 
 import asyncio
 import contextlib
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable, Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import final
@@ -34,7 +34,8 @@ from strawberry_cord.models import (
     VoiceServerInfo,
 )
 from strawberry_cord.playback import Playback
-from strawberry_cord.process import PlayerProcess
+from strawberry_cord.process import PlayerProcess, PlayerUnavailable, find_binary
+from strawberry_cord.survey import Bitrate, ProbeResult, Survey, survey
 from strawberry_cord.tracks import Media, Playable, codec_name, media
 
 logger = get_logger("cord.facade")
@@ -319,6 +320,7 @@ class Cord:
         self.process: PlayerProcess | None = None
         self._http: aiohttp.ClientSession | None = None
         self._client: PlayerClient | None = None
+        self._starting = asyncio.Lock()
 
     @property
     def client(self) -> PlayerClient:
@@ -327,7 +329,12 @@ class Cord:
         return self._client
 
     async def start(self) -> None:
-        """Start (or reach) the player; it can then `probe` and take a `still`."""
+        """Start (or reach) the player, if it is not yet. Everything here does so by
+        itself; this is for finding out early that it cannot."""
+        async with self._starting:
+            await self._start_once()
+
+    async def _start_once(self) -> None:
         if self._client is not None:
             return
         base_url, password = self._base_url, self._password
@@ -339,8 +346,9 @@ class Cord:
                 _ = await self.process.start()
                 base_url, password = self.process.base_url, self.process.password
             self._http = aiohttp.ClientSession()
-            self._client = PlayerClient(self._http, base_url, password)
-            _ = await self._client.info()
+            client = PlayerClient(self._http, base_url, password)
+            _ = await client.info()
+            self._client = client
         except BaseException:
             await self.close()
             raise
@@ -348,23 +356,45 @@ class Cord:
     async def connect(self, user_id: str) -> None:
         """Open a session with the player as Discord user `user_id` (once; another
         user's session is closed first)."""
-        await self.start()
-        client = self.client
-        if client.user_id == user_id and client.session_id is not None:
-            return
-        await self.client.close()
-        _ = await self.client.connect(user_id)
+        async with self._starting:
+            await self._start_once()
+            client = self.client
+            if client.user_id == user_id and client.session_id is not None:
+                return
+            await client.close()
+            _ = await client.connect(user_id)
 
     async def probe(self, item: Media | str) -> MediaInfo:
         """What is in a file or behind an address, as the player reads it."""
+        await self.start()
         return await self.client.probe(media(item) if isinstance(item, str) else item)
 
     async def still(
         self, item: Media | str, at: float = 0.0, *, width: int = STILL_WIDTH
     ) -> bytes | None:
         """A JPEG of a file or address at `at` seconds; None if it has no picture."""
+        await self.start()
         source = media(item) if isinstance(item, str) else item
         return await self.client.still(source, at, width=width)
+
+    async def survey(
+        self,
+        progress: Callable[[ProbeResult], None] = lambda _result: None,
+        *,
+        bitrates: Sequence[Bitrate] = (),
+    ) -> Survey:
+        """Measure what this machine keeps up with (see `survey.survey`). Save the
+        answer where `survey=` points, then `reload`, for the player to follow it."""
+        if self._base_url is not None:
+            raise PlayerUnavailable("the player runs elsewhere: survey it there")
+        return await survey(find_binary(self._binary), progress, bitrates=bitrates)
+
+    async def reload(self) -> None:
+        """Start our player again, if it runs, to read its survey anew. What it was
+        playing ends; joined voice channels stay joined."""
+        async with self._starting:
+            if self.process is not None:
+                _ = await self.process.restart()
 
     async def close(self) -> None:
         client, self._client = self._client, None

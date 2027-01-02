@@ -55,9 +55,13 @@ type ReadyListener = Callable[[Ready], None]
 class PlayerError(RuntimeError):
     """The player refused a request, or could not be reached."""
 
-    def __init__(self, message: str, status: int | None = None) -> None:
+    def __init__(
+        self, message: str, status: int | None = None, reason: str = ""
+    ) -> None:
         super().__init__(message)
         self.status: int | None = status
+        self.reason: str = reason or message
+        """What to tell a person: the player's own words, where it gave some."""
 
 
 class NotConnected(PlayerError):
@@ -378,4 +382,5 @@ def _refusal(method: str, path: str, status: int, data: bytes) -> PlayerError:
     except ValidationError:
         reason = ""
     where = path.split("/")[-1]
-    return PlayerError(f"{method} {where}: {status} {reason}".rstrip(), status)
+    told = f"{method} {where}: {status} {reason}".rstrip()
+    return PlayerError(told, status, reason)

@@ -28,6 +28,13 @@ REQUEST_TIMEOUT_SECONDS: Final = 15.0
 MEDIA_TIMEOUT_SECONDS: Final = 60.0
 """For reading media (the player gives up at 20 s, and may have others to do first)."""
 STILL_WIDTH: Final = 640
+
+SOFTWARE: Final = "software"
+"""The survey's name for FFmpeg's own decoder, and for libx264."""
+SURVEY_STOP_SECONDS: Final = 100.0
+"""A probe may take 90 s before the survey kills it."""
+SURVEY_LINE_BYTES: Final = 4 * 1024 * 1024
+"""The longest line a survey prints: its last one holds every result."""
 READY_WAIT_SECONDS: Final = 20.0
 RECONNECT_BACKOFF: Final = (0.5, 1.0, 2.0, 5.0, 10.0)
 

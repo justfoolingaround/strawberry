@@ -5,6 +5,8 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -96,16 +98,21 @@ fn serve(
         });
         if until_stdin_closes {
             let stop = cancel.clone();
-            // A thread of its own: the read blocks for as long as the process runs.
-            std::thread::spawn(move || {
-                drop(std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()));
-                tracing::info!("standard input closed; stopping");
-                stop.cancel();
-            });
+            when_stdin_closes(move || stop.cancel());
         }
         let engine = std::sync::Arc::new(straw_host::Host::new(routes));
         straw_node::Node::new(config).serve(engine, cancel).await.context("serve")
     })
+}
+
+/// Run `stop` once whoever holds the other end of standard input closes it, or dies.
+fn when_stdin_closes(stop: impl FnOnce() + Send + 'static) {
+    // A thread of its own: the read blocks for as long as the process runs.
+    std::thread::spawn(move || {
+        drop(std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()));
+        tracing::info!("standard input closed; stopping");
+        stop();
+    });
 }
 
 #[derive(Subcommand)]
@@ -121,6 +128,9 @@ enum Diag {
         /// Seconds a single probe may take before it is killed.
         #[arg(long, default_value_t = JOB_TIMEOUT.as_secs())]
         timeout: u64,
+        /// Give up after the probe in hand when standard input closes.
+        #[arg(long)]
+        until_stdin_closes: bool,
     },
     /// Run one probe (the survey runs each in a child like this); prints its result.
     Probe {
@@ -318,7 +328,18 @@ fn save(path: &Path, survey: &Survey) -> Result<()> {
     Ok(())
 }
 
-fn run_survey(bar: &ProgressBar, out: Option<&Path>, bitrates: Option<&str>, timeout: Duration) -> Result<()> {
+fn run_survey(
+    bar: &ProgressBar,
+    out: Option<&Path>,
+    bitrates: Option<&str>,
+    timeout: Duration,
+    until_stdin_closes: bool,
+) -> Result<()> {
+    let stopped = Arc::new(AtomicBool::new(false));
+    if until_stdin_closes {
+        let stopped = Arc::clone(&stopped);
+        when_stdin_closes(move || stopped.store(true, Ordering::Relaxed));
+    }
     let table: Vec<BitrateRow> = match bitrates {
         Some(text) => serde_json::from_str(text).context("read --bitrates")?,
         None => Vec::new(),
@@ -331,9 +352,17 @@ fn run_survey(bar: &ProgressBar, out: Option<&Path>, bitrates: Option<&str>, tim
     };
     let worker = Worker::this_binary()?;
     let scratch = tempfile::Builder::new().prefix("straw-probe-").tempdir()?;
-    let mut runner = |job: &ProbeJob| run_job(&worker, job, timeout);
+    let mut runner = |job: &ProbeJob| {
+        if stopped.load(Ordering::Relaxed) {
+            return ProbeResult::new(job.clone(), ProbeStatus::Unavailable);
+        }
+        run_job(&worker, job, timeout)
+    };
     let mut failed_print = None;
     let mut progress = |progress: &Progress| {
+        if stopped.load(Ordering::Relaxed) {
+            return;
+        }
         show(bar, progress);
         let (stage, done, total) = (progress.stage, progress.done, progress.total);
         let line = match progress.event {
@@ -349,6 +378,7 @@ fn run_survey(bar: &ProgressBar, out: Option<&Path>, bitrates: Option<&str>, tim
     if let Some(error) = failed_print {
         return Err(error.context("write progress"));
     }
+    anyhow::ensure!(!stopped.load(Ordering::Relaxed), "the survey was stopped");
     made.made_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     if let Some(path) = out {
         save(path, &made)?;
@@ -375,8 +405,8 @@ fn main() -> Result<()> {
             let survey = survey.or_else(|| std::env::var_os("STRAW_SURVEY").map(PathBuf::from));
             serve(bind, allow_remote, survey.as_deref(), h264_encoder.as_deref(), until_stdin_closes)
         }
-        Command::Diag(Diag::Survey { out, bitrates, timeout }) => {
-            run_survey(&bar, out.as_deref(), bitrates.as_deref(), Duration::from_secs(timeout))
+        Command::Diag(Diag::Survey { out, bitrates, timeout, until_stdin_closes }) => {
+            run_survey(&bar, out.as_deref(), bitrates.as_deref(), Duration::from_secs(timeout), until_stdin_closes)
         }
         Command::Diag(Diag::Probe { job }) => {
             straw_av::quiet_logs();

@@ -1,5 +1,6 @@
 """`Discord`: one logged-in user, its gateway and the HTTP session behind it."""
 
+import asyncio
 import base64
 import contextlib
 from http import HTTPStatus
@@ -86,6 +87,24 @@ class Discord:
     @property
     def user_id(self) -> str:
         return self.gateway.user_id
+
+    @property
+    def latency_ms(self) -> float | None:
+        """The gateway's last heartbeat round trip, once there was one."""
+        return self.gateway.latency or None
+
+    @property
+    def session_id(self) -> str | None:
+        """Changes when Discord gives the gateway a new session: joins are then gone."""
+        return self.gateway.session_id
+
+    async def wait(self) -> None:
+        """Until the gateway ends for good; raises why (`GatewayClosed`)."""
+        await self.gateway.wait()
+
+    def ended(self) -> "asyncio.Future[None]":
+        """Done once the gateway has ended for good (see `wait`), however it did."""
+        return self.gateway.ended()
 
     async def guilds(self) -> list[GuildInfo]:
         """Guilds with their voice channels, from the READY the gateway holds."""

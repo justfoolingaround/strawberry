@@ -111,6 +111,12 @@ class PlayerProcess:
         self._watcher = asyncio.create_task(self._watch(), name="straw-player")
         return info
 
+    async def restart(self) -> Info:
+        """Stop the player and start it again on the same port and password, so it
+        reads its survey anew. What it was playing ends."""
+        await self.stop()
+        return await self.start()
+
     async def stop(self) -> None:
         """Stop the player (terminate, then kill after a grace period)."""
         self._stopping = True
