@@ -4,6 +4,7 @@
 //! the Pi's ISP (`scale_v4l2m2m`) when the size differs. Anything else is copied to
 //! the CPU once and scaled with swscale.
 
+use std::collections::VecDeque;
 use std::ffi::CString;
 
 use rsmpeg::avfilter::{AVFilter, AVFilterGraph};
@@ -42,6 +43,8 @@ impl ScaleMode {
 /// The Pi's ISP scaler, as a filter graph fed DRM PRIME pictures.
 struct Isp {
     graph: AVFilterGraph,
+    /// Times of the pictures inside, oldest first: it may hold a few.
+    times: VecDeque<i64>,
 }
 
 impl Isp {
@@ -66,18 +69,20 @@ impl Isp {
             scaler.link(0, &mut out, 0).at("ISP link")?;
         }
         graph.config().at("ISP graph")?;
-        Ok(Self { graph })
+        Ok(Self { graph, times: VecDeque::new() })
     }
 
-    fn scale(&mut self, frame: AVFrame, out: &mut Vec<AVFrame>) -> Result<()> {
-        let pts = frame.pts;
+    fn scale(&mut self, frame: Option<AVFrame>, out: &mut Vec<AVFrame>) -> Result<()> {
         let mut source = self.graph.get_filter(c"in").ok_or_else(|| AvError::Invalid("ISP input gone".into()))?;
-        source.buffersrc_add_frame(Some(frame), None).at("ISP feed")?;
+        if let Some(frame) = &frame {
+            self.times.push_back(frame.pts);
+        }
+        source.buffersrc_add_frame(frame, None).at("ISP feed")?;
         let mut sink = self.graph.get_filter(c"out").ok_or_else(|| AvError::Invalid("ISP output gone".into()))?;
         loop {
             match sink.buffersink_get_frame(None) {
                 Ok(mut scaled) => {
-                    scaled.set_pts(pts);
+                    scaled.set_pts(self.times.pop_front().unwrap_or(ffi::AV_NOPTS_VALUE));
                     out.push(scaled);
                 }
                 Err(RsmpegError::BufferSinkDrainError | RsmpegError::BufferSinkEofError) => return Ok(()),
@@ -123,7 +128,7 @@ impl Fitter {
                 if self.isp.is_none() {
                     self.isp = Some(Isp::new(&frame, self.width, self.height)?);
                 }
-                return self.isp.as_mut().expect("made above").scale(frame, out);
+                return self.isp.as_mut().expect("made above").scale(Some(frame), out);
             }
             self.copy_out(&frame)?
         } else if frame.hw_frames_ctx.is_null() {
@@ -137,6 +142,14 @@ impl Fitter {
         }
         out.push(self.software(&frame)?);
         Ok(())
+    }
+
+    /// At the end: whatever the ISP still holds goes to `out`.
+    pub fn flush(&mut self, out: &mut Vec<AVFrame>) -> Result<()> {
+        match self.isp.take() {
+            Some(mut isp) => isp.scale(None, out),
+            None => Ok(()),
+        }
     }
 
     fn copy_out(&mut self, frame: &AVFrame) -> Result<AVFrame> {

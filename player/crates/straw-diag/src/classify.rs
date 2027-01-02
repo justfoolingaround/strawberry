@@ -41,7 +41,7 @@ fn rules() -> [(&'static [&'static str], Reason); 6] {
             ),
         ),
         (
-            &["Cannot load libcuda", "Cannot load libnvidia-encode", "CUDA_ERROR_NO_DEVICE"],
+            &["Cannot load libcuda", "Cannot load libnvidia-encode", "Cannot load libnvcuvid", "CUDA_ERROR_NO_DEVICE"],
             Reason::new("runtime_missing", "no usable NVIDIA driver was found", "install the NVIDIA driver"),
         ),
         (
@@ -131,6 +131,7 @@ mod tests {
             ("Could not find a valid device", "device_missing"),
             ("ioctl(VIDIOC_STREAMON): No such process", "refused"),
             ("Unknown encoder 'h264_amf'", "unavailable"),
+            ("[h264_cuvid @ …] Cannot load libnvcuvid.so.1", "runtime_missing"),
             ("encoder h264_amf is not in this FFmpeg build", "unavailable"),
         ] {
             assert_eq!(classify(text).code, code, "{text}");

@@ -1,5 +1,6 @@
 //! Encoders by name, opened on the first picture (its layout decides DRM or not).
 
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVPacket};
@@ -18,6 +19,8 @@ pub struct Encoder {
     request: EncoderRequest,
     context: Option<AVCodecContext>,
     next_pts: i64,
+    /// Times of pictures sent and not yet out, when packets keep picture order.
+    times: VecDeque<i64>,
     global_header: bool,
     b_frames: i32,
 }
@@ -36,6 +39,7 @@ impl Encoder {
             request,
             context: None,
             next_pts: 0,
+            times: VecDeque::new(),
             global_header: false,
             b_frames: 0,
         })
@@ -121,7 +125,7 @@ impl Encoder {
                     Ok(()) | Err(RsmpegError::EncoderFlushedError) => {}
                     Err(source) => return Err(AvError::Ffmpeg { what: "drain encoder", source }),
                 }
-                return receive(context, out);
+                return receive(context, restamp(&mut self.times, self.b_frames), out);
             }
             return Ok(());
         };
@@ -131,13 +135,16 @@ impl Encoder {
         let context = self.context.as_mut().expect("opened above");
         frame.set_pts(self.next_pts);
         frame.set_pict_type(ffi::AV_PICTURE_TYPE_NONE);
+        if self.b_frames == 0 {
+            self.times.push_back(self.next_pts);
+        }
         self.next_pts += 1;
         loop {
             match context.send_frame(Some(frame)) {
-                Ok(()) => return receive(context, out),
+                Ok(()) => return receive(context, restamp(&mut self.times, self.b_frames), out),
                 Err(RsmpegError::SendFrameAgainError) => {
                     let before = out.len();
-                    receive(context, out)?;
+                    receive(context, restamp(&mut self.times, self.b_frames), out)?;
                     if out.len() == before {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                     }
@@ -148,10 +155,25 @@ impl Encoder {
     }
 }
 
-fn receive(context: &mut AVCodecContext, out: &mut Vec<AVPacket>) -> Result<()> {
+/// The times to stamp packets with, when the encoder's own cannot be trusted.
+///
+/// Without B-frames packets come out in picture order, so each takes the next
+/// time sent: the Pi's V4L2 encoder mixes its timestamps up under load (1, 10,
+/// 11, 2, 3, … for pictures in order), as the Python client found too.
+fn restamp(times: &mut VecDeque<i64>, b_frames: i32) -> Option<&mut VecDeque<i64>> {
+    (b_frames == 0).then_some(times)
+}
+
+fn receive(context: &mut AVCodecContext, mut times: Option<&mut VecDeque<i64>>, out: &mut Vec<AVPacket>) -> Result<()> {
     loop {
         match context.receive_packet() {
-            Ok(packet) => out.push(packet),
+            Ok(mut packet) => {
+                if let Some(time) = times.as_mut().and_then(|t| t.pop_front()) {
+                    packet.set_pts(time);
+                    packet.set_dts(time);
+                }
+                out.push(packet);
+            }
             Err(RsmpegError::EncoderDrainError | RsmpegError::EncoderFlushedError) => return Ok(()),
             Err(source) => return Err(AvError::Ffmpeg { what: "receive packet", source }),
         }

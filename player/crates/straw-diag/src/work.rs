@@ -124,11 +124,13 @@ fn decode(job: &ProbeJob) -> Result<ProbeResult, AvError> {
     let total = input.frames;
     let mut decoder = Decoder::open(&input.parameters, input.time_base, &job.decoder)?;
     let measured = timed(|| -> Result<Vec<i64>, AvError> {
-        let (mut times, mut frames) = (Vec::new(), Vec::new());
+        let mut times = Vec::new();
         loop {
             let packet = input.next_video()?;
-            decoder.send(packet.as_ref(), &mut frames)?;
-            times.extend(frames.drain(..).map(|f| f.pts));
+            decoder.send(packet.as_ref(), &mut |frame| {
+                times.push(frame.pts);
+                Ok(())
+            })?;
             if packet.is_none() {
                 return Ok(times);
             }
@@ -200,23 +202,31 @@ fn pipeline(job: &ProbeJob) -> Result<ProbeResult, AvError> {
             Ok(times)
         });
         let mut cadence = Cadence::new(source_fps, f64::from(job.fps));
-        let (mut decoded, mut fitted, mut sent) = (Vec::new(), Vec::new(), 0_i64);
+        let (mut fitted, mut sent) = (Vec::new(), 0_i64);
+        let pass = |fitted: &mut Vec<AVFrame>, sent: &mut i64| -> Result<(), AvError> {
+            for picture in fitted.drain(..) {
+                if *sent < wanted {
+                    hand.send(picture).map_err(|_| AvError::Invalid("the encoder stopped".into()))?;
+                    *sent += 1;
+                }
+            }
+            Ok(())
+        };
         let fed: Result<(), AvError> = (|| {
             while sent < wanted {
                 let packet = input.next_video()?;
-                decoder.send(packet.as_ref(), &mut decoded)?;
-                for frame in decoded.drain(..) {
-                    if !cadence.keep() {
-                        continue;
+                decoder.send(packet.as_ref(), &mut |frame| {
+                    // Each picture is passed on or let go before the next is
+                    // decoded: a hardware decoder's pictures are its own buffers.
+                    if cadence.keep() {
+                        fitter.fit(frame, &mut fitted)?;
+                        pass(&mut fitted, &mut sent)?;
                     }
-                    fitter.fit(frame, &mut fitted)?;
-                    for picture in fitted.drain(..) {
-                        if sent < wanted && hand.send(picture).is_ok() {
-                            sent += 1;
-                        }
-                    }
-                }
+                    Ok(())
+                })?;
                 if packet.is_none() {
+                    fitter.flush(&mut fitted)?;
+                    pass(&mut fitted, &mut sent)?;
                     break;
                 }
             }
@@ -230,7 +240,8 @@ fn pipeline(job: &ProbeJob) -> Result<ProbeResult, AvError> {
     let times = measured.out?;
     let made = times.len() as i64;
     let realtime = if measured.wall > 0.0 { made as f64 / f64::from(job.fps) / measured.wall } else { 0.0 };
-    let in_order = times.windows(2).all(|w| w[1] > w[0]);
+    let misplaced = times.windows(2).position(|w| w[1] <= w[0]);
+    let in_order = misplaced.is_none();
     let whole = made >= wanted - PIPELINE_SLACK_PICTURES;
     let mut result = ProbeResult::new(job.clone(), ProbeStatus::Ok);
     result.cores = measured.cores;
@@ -241,10 +252,12 @@ fn pipeline(job: &ProbeJob) -> Result<ProbeResult, AvError> {
     } else {
         result.status = ProbeStatus::Invalid;
         result.reason = "lost_frames".into();
-        result.explanation = if in_order {
-            format!("{made} of {wanted} pictures came out")
-        } else {
-            "pictures came out untimed or out of order".into()
+        result.explanation = match misplaced {
+            None => format!("{made} of {wanted} pictures came out"),
+            Some(at) => {
+                let near = &times[at.saturating_sub(2)..(at + 4).min(times.len())];
+                format!("pictures came out untimed or out of order (times {near:?} at {at})")
+            }
         };
     }
     Ok(result)

@@ -58,15 +58,17 @@ impl Decoder {
         &self.name
     }
 
-    /// Feed `packet` (`None` to drain at the end); decoded pictures go to `out`.
-    pub fn send(&mut self, packet: Option<&AVPacket>, out: &mut Vec<AVFrame>) -> Result<()> {
+    /// Feed `packet` (`None` to drain at the end); each decoded picture goes to
+    /// `each` as it comes, before the next is asked for.
+    ///
+    /// One at a time matters: a hardware decoder's pictures are its own buffers,
+    /// and one holding them all (as a drain would) starves it into a hang.
+    pub fn send(&mut self, packet: Option<&AVPacket>, each: &mut dyn FnMut(AVFrame) -> Result<()>) -> Result<()> {
         for _ in 0..FULL_RETRIES {
             match self.context.send_packet(packet) {
-                Ok(()) => return self.receive(out),
+                Ok(()) => return self.receive(each).map(|_| ()),
                 Err(RsmpegError::DecoderFullError) => {
-                    let before = out.len();
-                    self.receive(out)?;
-                    if out.len() == before {
+                    if self.receive(each)? == 0 {
                         std::thread::sleep(FULL_PAUSE);
                     }
                 }
@@ -76,11 +78,15 @@ impl Decoder {
         Err(AvError::Invalid("the decoder stopped taking packets".into()))
     }
 
-    fn receive(&mut self, out: &mut Vec<AVFrame>) -> Result<()> {
+    fn receive(&mut self, each: &mut dyn FnMut(AVFrame) -> Result<()>) -> Result<usize> {
+        let mut count = 0;
         loop {
             match self.context.receive_frame() {
-                Ok(frame) => out.push(frame),
-                Err(RsmpegError::DecoderDrainError | RsmpegError::DecoderFlushedError) => return Ok(()),
+                Ok(frame) => {
+                    count += 1;
+                    each(frame)?;
+                }
+                Err(RsmpegError::DecoderDrainError | RsmpegError::DecoderFlushedError) => return Ok(count),
                 Err(source) => return Err(AvError::Ffmpeg { what: "receive frame", source }),
             }
         }
