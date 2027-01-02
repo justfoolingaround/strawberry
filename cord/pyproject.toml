@@ -1,0 +1,74 @@
+[project]
+name = "strawberry-cord"
+version = "0.1.0"
+description = "Cord: Discord voice and Go Live through a Straw Player, Lavalink-style"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "aiohttp>=3.13.3",
+    "click>=8.5.0",
+    "loguru>=0.8.0",
+    "pydantic>=2.13.5",
+    "tenacity>=9.2.1",
+]
+
+[project.scripts]
+cord = "strawberry_cord.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9.11,<0.10.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "strawberry_cord"
+module-root = "src"
+
+[tool.uv.sources]
+strawberry-cord-testing = { path = "testing", editable = true }
+
+[dependency-groups]
+dev = [
+    "basedpyright>=1.40.2",
+    "coverage>=7.18.0",
+    "hypothesis>=6.177.1",
+    "import-linter>=2.18",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "pytest-randomly>=5.1.0",
+    "pytest-timeout>=2.4.0",
+    "pytest-xdist>=3.9.0",
+    "pillow>=13.0.0",
+    "ruff",
+    "strawberry-cord-testing",
+    "uvloop>=0.23.0",
+    "vulture>=2.16",
+]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501", "E402", "RUF012", "RUF059"]
+"testing/*" = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["strawberry_cord", "strawberry_cord_testing"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# A test file to a worker: the end-to-end tests encode video, and more workers
+# than this starve each other of CPU and time out.
+addopts = "-n 4 --dist loadfile"
+testpaths = ["tests"]
+markers = ["real_time: waits on real time, so media time must not be sped up"]
+timeout = 120
+
+[tool.basedpyright]
+include = ["src"]
+pythonVersion = "3.12"
+typeCheckingMode = "recommended"

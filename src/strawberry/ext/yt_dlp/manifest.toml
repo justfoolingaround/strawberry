@@ -1,5 +1,0 @@
-id = "yt-dlp"
-name = "yt-dlp"
-description = "Resolves and searches the many sites yt-dlp knows."
-kind = "dependency"
-entry = "strawberry.ext.yt_dlp.extension:YtDlpExtension"

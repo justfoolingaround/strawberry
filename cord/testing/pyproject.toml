@@ -1,0 +1,27 @@
+[project]
+name = "strawberry-cord-testing"
+version = "0.1.0"
+description = "A fake Discord and a fake Straw Player, to test Cord and apps built on it"
+requires-python = ">=3.12"
+dependencies = [
+    "aiohttp>=3.13.3",
+    "av>=19.0.2,<19.1",
+    "cryptography>=51.0.1",
+    "davey>=0.1.6",
+    "loguru>=0.8.0",
+    "numpy>=2.0",
+    "pynacl>=1.5.0",
+    "pytest>=9.2.0",
+    "strawberry-cord",
+]
+
+[build-system]
+requires = ["uv_build>=0.9.11,<0.10.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+strawberry-cord = { path = "..", editable = true }
+
+[tool.uv.build-backend]
+module-name = "strawberry_cord_testing"
+module-root = "src"
