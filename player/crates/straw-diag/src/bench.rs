@@ -361,7 +361,8 @@ fn open_decoder(bench: &Bench, input: &Input) -> Result<(Option<Arc<DmaPool>>, D
         .collect();
     let into = pool.as_ref().filter(|_| bench.sink.decodes_into_pool()).cloned();
     let tuning = Tuning { threads: bench.threads, options, pool: into };
-    let decoder = Decoder::open_tuned(&input.parameters, input.time_base, SOFTWARE, tuning)?;
+    let track = input.video_track()?;
+    let decoder = Decoder::open_tuned(&track.parameters, track.time_base, SOFTWARE, tuning)?;
     Ok((pool, decoder))
 }
 
@@ -389,8 +390,9 @@ fn start_second(
 /// Run `bench`.
 pub fn run(bench: &Bench) -> Result<Measured, AvError> {
     let mut input = Input::open(&bench.clip)?;
-    let rate = if input.rate.den > 0 { f64::from(input.rate.num) / f64::from(input.rate.den) } else { 60.0 };
-    let (width, height) = (input.parameters.width(), input.parameters.height());
+    let track = input.video_track()?.clone();
+    let rate = if track.rate.den > 0 { track.rate.as_f64() } else { 60.0 };
+    let (width, height) = (track.parameters.width(), track.parameters.height());
     let (pool, mut decoder) = open_decoder(bench, &input)?;
     let request = EncoderRequest { width, height, fps: rate.round() as i32, bitrate: default_bitrate(height) };
     let wanted = u64::from(bench.pictures);

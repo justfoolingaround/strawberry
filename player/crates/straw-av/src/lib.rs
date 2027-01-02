@@ -6,6 +6,7 @@
 //! line lives in [`ffi`]-private code; the rest is safe Rust over `rsmpeg`, whose
 //! types never leave the crate: callers see [`Frame`], [`Packet`] and [`FrameDesc`].
 
+pub mod audio;
 pub mod codec;
 pub mod decode;
 pub mod encode;

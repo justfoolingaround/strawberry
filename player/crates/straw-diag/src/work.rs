@@ -131,8 +131,9 @@ fn encode(job: &ProbeJob) -> Result<ProbeResult, AvError> {
 /// Decode a clip; every picture must come out, in order, timed.
 fn decode(job: &ProbeJob) -> Result<ProbeResult, AvError> {
     let mut input = Input::open(&job.clip)?;
-    let total = input.frames;
-    let mut decoder = Decoder::open(&input.parameters, input.time_base, &job.decoder)?;
+    let track = input.video_track()?.clone();
+    let total = track.frames;
+    let mut decoder = Decoder::open(&track.parameters, track.time_base, &job.decoder)?;
     let measured = timed(|| -> Result<Vec<Option<i64>>, AvError> {
         let mut times = Vec::new();
         loop {
@@ -192,8 +193,9 @@ impl Cadence {
 /// made; decoding and encoding on two threads, as the player does.
 fn pipeline(job: &ProbeJob) -> Result<ProbeResult, AvError> {
     let mut input = Input::open(&job.clip)?;
-    let source_fps = input.rate.as_f64();
-    let mut decoder = Decoder::open(&input.parameters, input.time_base, &job.decoder)?;
+    let track = input.video_track()?.clone();
+    let source_fps = track.rate.as_f64();
+    let mut decoder = Decoder::open(&track.parameters, track.time_base, &job.decoder)?;
     let mut encoder = Encoder::new(&job.encoder, request(job))?;
     let setup = encoder.setup().clone();
     let mut fitter = Fitter::new(job.width, job.height, setup.pix_fmt, setup.accepts_drm, job.scale);

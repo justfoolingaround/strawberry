@@ -1,6 +1,9 @@
-//! Reading a file's video packets.
+//! Reading a source: its best video and audio tracks, from a file or a URL.
 
 use std::ffi::CString;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use rsmpeg::avcodec::AVCodecParameters;
 use rsmpeg::avformat::AVFormatContextInput;
@@ -8,6 +11,7 @@ use rsmpeg::ffi;
 
 use crate::codec::Codec;
 use crate::error::{AvError, Context, Result};
+use crate::ffi::open_input;
 use crate::frame::{Packet, Rational};
 
 /// A stream's codec description, as a decoder is opened from.
@@ -15,62 +19,188 @@ use crate::frame::{Packet, Rational};
 pub struct StreamParams(pub(crate) AVCodecParameters);
 
 impl StreamParams {
-    /// Coded width.
+    /// Coded width (0 for audio).
     #[must_use]
     pub fn width(&self) -> i32 {
         self.0.width
     }
 
-    /// Coded height.
+    /// Coded height (0 for audio).
     #[must_use]
     pub fn height(&self) -> i32 {
         self.0.height
     }
 
-    /// The codec, when it is one of ours.
+    /// The video codec, when it is one of ours.
     #[must_use]
     pub fn codec(&self) -> Option<Codec> {
         Codec::of_id(self.0.codec_id)
     }
+
+    /// Whether this is Opus audio (which a stream can pass through uncoded).
+    #[must_use]
+    pub fn is_opus(&self) -> bool {
+        self.0.codec_id == ffi::AV_CODEC_ID_OPUS
+    }
+
+    /// Audio sample rate (0 for video).
+    #[must_use]
+    pub fn sample_rate(&self) -> i32 {
+        self.0.sample_rate
+    }
 }
 
-/// An opened container and its best video stream.
+/// One track of a source.
+#[derive(Clone)]
+pub struct Track {
+    /// Its index in the container.
+    pub index: usize,
+    /// Its codec description.
+    pub parameters: StreamParams,
+    /// Its time base.
+    pub time_base: Rational,
+    /// Its frame count, when the container says (0 otherwise).
+    pub frames: i64,
+    /// Its average rate (pictures per second), when known.
+    pub rate: Rational,
+    /// When it starts, in its time base, when known.
+    pub start: Option<i64>,
+}
+
+/// How to open a source.
+#[derive(Clone, Default)]
+pub struct OpenOptions {
+    /// HTTP request headers, as name and value.
+    pub headers: Vec<(String, String)>,
+    /// The longest a single network wait may take (default 15 s).
+    pub timeout: Option<Duration>,
+    /// Setting this interrupts any wait; reads then fail.
+    pub cancel: Option<Arc<AtomicBool>>,
+    /// Whether a video track is required (default) or audio alone will do.
+    pub audio_only: bool,
+}
+
+/// A demuxed packet, by track.
+pub enum Demuxed {
+    /// From the video track.
+    Video(Packet),
+    /// From the audio track.
+    Audio(Packet),
+}
+
+/// The default longest network wait.
+const NETWORK_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// An opened source.
 pub struct Input {
     context: AVFormatContextInput,
-    video: usize,
-    /// The video stream's codec description.
-    pub parameters: StreamParams,
-    /// The video stream's time base.
-    pub time_base: Rational,
-    /// The stream's frame count, when the container says (0 otherwise).
-    pub frames: i64,
-    /// The stream's average rate, when known.
-    pub rate: Rational,
+    /// Its video track (absent only when opened audio-only).
+    pub video: Option<Track>,
+    /// Its audio track, if it has one.
+    pub audio: Option<Track>,
+    /// Its duration in seconds, when known.
+    pub duration: Option<f64>,
+    // Keeps the interrupt flag alive as long as the context that reads it.
+    _cancel: Arc<AtomicBool>,
+}
+
+fn track(context: &AVFormatContextInput, kind: ffi::AVMediaType) -> Result<Option<Track>> {
+    let Some((index, _)) = context.find_best_stream(kind).at("find a track")? else {
+        return Ok(None);
+    };
+    let stream = &context.streams()[index];
+    Ok(Some(Track {
+        index,
+        parameters: StreamParams(stream.codecpar().clone()),
+        time_base: Rational::of(stream.time_base),
+        frames: stream.nb_frames,
+        rate: Rational::of(stream.avg_frame_rate),
+        start: (stream.start_time != ffi::AV_NOPTS_VALUE).then_some(stream.start_time),
+    }))
+}
+
+fn network_options(options: &OpenOptions) -> Result<Vec<(CString, CString)>> {
+    let timeout = options.timeout.unwrap_or(NETWORK_TIMEOUT).as_micros().to_string();
+    let mut pairs = vec![
+        ("rw_timeout".to_owned(), timeout),
+        ("reconnect".to_owned(), "1".to_owned()),
+        ("reconnect_on_network_error".to_owned(), "1".to_owned()),
+        ("reconnect_delay_max".to_owned(), "5".to_owned()),
+    ];
+    if !options.headers.is_empty() {
+        let headers = options.headers.iter().fold(String::new(), |mut all, (name, value)| {
+            all.push_str(name);
+            all.push_str(": ");
+            all.push_str(value);
+            all.push_str("\r\n");
+            all
+        });
+        pairs.push(("headers".to_owned(), headers));
+    }
+    pairs
+        .into_iter()
+        .map(|(key, value)| Ok((CString::new(key)?, CString::new(value)?)))
+        .collect::<std::result::Result<_, std::ffi::NulError>>()
+        .map_err(|_| AvError::Invalid("a NUL in an input option".into()))
 }
 
 impl Input {
-    /// Open `path` and pick its video stream.
+    /// Open a local file and pick its tracks; it must have video.
     pub fn open(path: &str) -> Result<Self> {
-        let url = CString::new(path).map_err(|_| AvError::Invalid("a NUL in the path".into()))?;
-        let context = AVFormatContextInput::open(&url).at("open input")?;
-        let (video, _) = context
-            .find_best_stream(ffi::AVMEDIA_TYPE_VIDEO)
-            .at("find video")?
-            .ok_or_else(|| AvError::Invalid("no video stream".into()))?;
-        let stream = &context.streams()[video];
-        let parameters = StreamParams(stream.codecpar().clone());
-        let (time_base, frames, rate) =
-            (Rational::of(stream.time_base), stream.nb_frames, Rational::of(stream.avg_frame_rate));
-        Ok(Self { context, video, parameters, time_base, frames, rate })
+        Self::open_with(path, &OpenOptions::default())
     }
 
-    /// The next packet of the video stream; `None` at the end.
-    pub fn next_video(&mut self) -> Result<Option<Packet>> {
+    /// Open `url` (a path or a network address) as `options` say.
+    pub fn open_with(url: &str, options: &OpenOptions) -> Result<Self> {
+        let address = CString::new(url).map_err(|_| AvError::Invalid("a NUL in the address".into()))?;
+        let cancel = options.cancel.clone().unwrap_or_default();
+        let network = url.contains("://") && !url.starts_with("file:");
+        let pairs = if network { network_options(options)? } else { Vec::new() };
+        let context = open_input(&address, &pairs, &cancel)?;
+        let video = track(&context, ffi::AVMEDIA_TYPE_VIDEO)?;
+        let audio = track(&context, ffi::AVMEDIA_TYPE_AUDIO)?;
+        if video.is_none() && !(options.audio_only && audio.is_some()) {
+            return Err(AvError::Invalid(if options.audio_only { "no audio track" } else { "no video track" }.into()));
+        }
+        let duration = (context.duration > 0).then(|| context.duration as f64 / f64::from(ffi::AV_TIME_BASE));
+        Ok(Self { context, video, audio, duration, _cancel: cancel })
+    }
+
+    /// The video track; an error for an audio-only input.
+    pub fn video_track(&self) -> Result<&Track> {
+        self.video.as_ref().ok_or_else(|| AvError::Invalid("no video track".into()))
+    }
+
+    /// The next packet of the video or audio track; `None` at the end.
+    pub fn read(&mut self) -> Result<Option<Demuxed>> {
+        let video = self.video.as_ref().map(|t| t.index);
+        let audio = self.audio.as_ref().map(|t| t.index);
         while let Some(packet) = self.context.read_packet().at("read")? {
-            if packet.stream_index as usize == self.video {
-                return Ok(Some(Packet::of(packet)));
+            let index = Some(packet.stream_index as usize);
+            if index == video {
+                return Ok(Some(Demuxed::Video(Packet::of(packet))));
+            }
+            if index == audio {
+                return Ok(Some(Demuxed::Audio(Packet::of(packet))));
             }
         }
         Ok(None)
+    }
+
+    /// The next packet of the video track; `None` at the end.
+    pub fn next_video(&mut self) -> Result<Option<Packet>> {
+        loop {
+            match self.read()? {
+                Some(Demuxed::Video(packet)) => return Ok(Some(packet)),
+                Some(Demuxed::Audio(_)) => {}
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// Jump to the key frame at or before `seconds` from the start.
+    pub fn seek(&mut self, seconds: f64) -> Result<()> {
+        let target = (seconds.max(0.0) * f64::from(ffi::AV_TIME_BASE)) as i64;
+        self.context.seek(-1, target, ffi::AVSEEK_FLAG_BACKWARD as i32).at("seek")
     }
 }

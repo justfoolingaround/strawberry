@@ -827,3 +827,148 @@ impl Drop for Bsf {
         unsafe { ffi::av_bsf_free(&raw mut self.0) };
     }
 }
+
+// ---------------------------------------------------------------------------
+// Audio: a FIFO of converted samples, so the Opus encoder gets exact frames.
+// ---------------------------------------------------------------------------
+
+/// Interleaved or planar samples waiting to fill whole encoder frames.
+pub(crate) struct SampleFifo(rsmpeg::avutil::AVAudioFifo);
+
+impl SampleFifo {
+    pub(crate) fn new(format: ffi::AVSampleFormat, channels: i32) -> Self {
+        Self(rsmpeg::avutil::AVAudioFifo::new(format, channels, 1))
+    }
+
+    /// Samples waiting.
+    pub(crate) fn len(&self) -> i32 {
+        self.0.size()
+    }
+
+    /// Append all of `frame`'s samples (its format and channels must match).
+    pub(crate) fn push(&mut self, frame: &AVFrame) -> crate::Result<()> {
+        // SAFETY: `extended_data` points at the frame's plane pointers, each
+        // holding `nb_samples` samples of the FIFO's format, alive while borrowed.
+        unsafe { self.0.write(frame.extended_data.cast_const(), frame.nb_samples) }
+            .map_err(|source| crate::AvError::Ffmpeg { what: "queue samples", source })
+    }
+
+    /// Fill `frame` (allocated for `frame.nb_samples` samples) from the front.
+    pub(crate) fn pop_into(&mut self, frame: &mut AVFrame) -> crate::Result<i32> {
+        // SAFETY: the frame's buffers were allocated for `nb_samples` samples of
+        // the FIFO's format and channels; read writes at most that many.
+        unsafe { self.0.read(frame.extended_data.cast_const(), frame.nb_samples) }
+            .map_err(|source| crate::AvError::Ffmpeg { what: "take samples", source })
+    }
+}
+
+/// Zero the samples of `frame` from `from` up to `to` (interleaved s16, silence).
+pub(crate) fn silence_after(frame: &mut AVFrame, from: i32, to: i32) -> crate::Result<()> {
+    if frame.format != ffi::AV_SAMPLE_FMT_S16 || from >= to {
+        return Ok(());
+    }
+    // SAFETY: the frame was allocated for `to` interleaved s16 samples per channel
+    // in data[0]; av_samples_set_silence writes only that range.
+    let code = unsafe {
+        ffi::av_samples_set_silence(
+            (&raw mut (*frame.as_mut_ptr()).data).cast(),
+            from,
+            to - from,
+            frame.ch_layout().nb_channels,
+            ffi::AV_SAMPLE_FMT_S16,
+        )
+    };
+    if code < 0 {
+        return Err(crate::AvError::Invalid(format!("av_samples_set_silence failed ({code})")));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Opening an input that a flag can interrupt: FFmpeg checks the callback in
+// every blocking network wait, so a cancelled play never hangs in a read.
+// ---------------------------------------------------------------------------
+
+unsafe extern "C" fn interrupted(opaque: *mut std::ffi::c_void) -> i32 {
+    if opaque.is_null() {
+        return 0;
+    }
+    // SAFETY: the opaque is the AtomicBool inside an Arc the Input keeps alive
+    // for as long as its format context exists.
+    let flag = unsafe { &*opaque.cast::<std::sync::atomic::AtomicBool>() };
+    i32::from(flag.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Open `url` with demuxer/protocol `options`; `cancel` interrupts any wait.
+pub(crate) fn open_input(
+    url: &CStr,
+    options: &[(std::ffi::CString, std::ffi::CString)],
+    cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> crate::Result<rsmpeg::avformat::AVFormatContextInput> {
+    // SAFETY: a context is allocated here and handed to avformat_open_input,
+    // which frees it on failure; on success it is wrapped (and then owned) by
+    // AVFormatContextInput. The dictionary is built, passed and freed here. The
+    // interrupt opaque points into `cancel`, which the caller keeps alive as
+    // long as the context.
+    unsafe {
+        let mut context = ffi::avformat_alloc_context();
+        if context.is_null() {
+            return Err(crate::AvError::Invalid("out of memory opening an input".into()));
+        }
+        (*context).interrupt_callback.callback = Some(interrupted);
+        (*context).interrupt_callback.opaque = std::sync::Arc::as_ptr(cancel).cast_mut().cast();
+        let mut dict: *mut ffi::AVDictionary = std::ptr::null_mut();
+        for (key, value) in options {
+            if ffi::av_dict_set(&raw mut dict, key.as_ptr(), value.as_ptr(), 0) < 0 {
+                ffi::av_dict_free(&raw mut dict);
+                ffi::avformat_free_context(context);
+                return Err(crate::AvError::Invalid("an input option was refused".into()));
+            }
+        }
+        let code = ffi::avformat_open_input(&raw mut context, url.as_ptr(), std::ptr::null(), &raw mut dict);
+        ffi::av_dict_free(&raw mut dict);
+        if code < 0 {
+            return Err(crate::AvError::Ffmpeg {
+                what: "open input",
+                source: rsmpeg::error::RsmpegError::AVError(code),
+            });
+        }
+        let input = rsmpeg::avformat::AVFormatContextInput::from_raw(
+            std::ptr::NonNull::new(context).expect("opened contexts are not null"),
+        );
+        let code = ffi::avformat_find_stream_info(context, std::ptr::null_mut());
+        if code < 0 {
+            return Err(crate::AvError::Ffmpeg {
+                what: "read stream info",
+                source: rsmpeg::error::RsmpegError::AVError(code),
+            });
+        }
+        Ok(input)
+    }
+}
+
+/// A resampler configured from an output template and an input frame, so its
+/// layouts match the frames exactly (the decoder's layout order included).
+pub(crate) fn resampler_for(output: &AVFrame, input: &AVFrame) -> crate::Result<rsmpeg::swresample::SwrContext> {
+    // SAFETY: swr_alloc makes a context owned here; swr_config_frame only reads
+    // the two live frames; on any failure the context is freed before returning,
+    // on success it is wrapped and then owned by SwrContext.
+    unsafe {
+        let mut context = ffi::swr_alloc();
+        if context.is_null() {
+            return Err(crate::AvError::Invalid("out of memory for a resampler".into()));
+        }
+        let mut code = ffi::swr_config_frame(context, output.as_ptr(), input.as_ptr());
+        if code >= 0 {
+            code = ffi::swr_init(context);
+        }
+        if code < 0 {
+            ffi::swr_free(&raw mut context);
+            return Err(crate::AvError::Ffmpeg {
+                what: "audio converter",
+                source: rsmpeg::error::RsmpegError::AVError(code),
+            });
+        }
+        Ok(rsmpeg::swresample::SwrContext::from_raw(std::ptr::NonNull::new(context).expect("checked above")))
+    }
+}
