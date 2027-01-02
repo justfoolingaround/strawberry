@@ -11,6 +11,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use serde::{Deserialize, Serialize};
+use straw_av::decode::{ThreadType, Threads};
+use straw_diag::bench::{Bench, Sink};
 use straw_diag::constants::{JOB_TIMEOUT, default_bitrate};
 use straw_diag::supervise::{Worker, run_job};
 use straw_diag::survey::survey;
@@ -50,6 +52,89 @@ enum Diag {
         /// The job, as JSON.
         job: String,
     },
+    /// Copy memory at a set rate through a set working set, to run beside an
+    /// experiment; prints one JSON line at the end.
+    Load {
+        /// MiB per second across all threads; 0 for as fast as possible.
+        #[arg(long, default_value_t = 0.0)]
+        rate_mib_s: f64,
+        /// Working set per thread, KiB (far above the 1 MiB L2 to load memory).
+        #[arg(long, default_value_t = 65536)]
+        working_set_kib: usize,
+        /// Seconds to run.
+        #[arg(long, default_value_t = 20.0)]
+        seconds: f64,
+        /// Copying threads.
+        #[arg(long, default_value_t = 1)]
+        threads: usize,
+    },
+    /// Take a route apart: decode a clip in software and stop at one stage,
+    /// timing each stage and thread; prints one JSON line. One run per process.
+    Bench {
+        /// The clip to decode.
+        clip: String,
+        /// Where to stop.
+        #[arg(long, value_enum, default_value_t = BenchSink::Release)]
+        sink: BenchSink,
+        /// Decoder threads, 0 for FFmpeg's choice.
+        #[arg(long, default_value_t = 0)]
+        threads: u32,
+        /// How the decoder threads split the work.
+        #[arg(long, value_enum, default_value_t = BenchThreads::Any)]
+        thread_type: BenchThreads,
+        /// The encoder, for the encoding sinks.
+        #[arg(long, default_value = "h264_v4l2m2m")]
+        encoder: String,
+        /// Pictures to put through.
+        #[arg(long, default_value_t = 1200)]
+        pictures: u32,
+        /// For the sinks that decode up front: different pictures to hold, sent
+        /// in turn (0: every one different).
+        #[arg(long, default_value_t = 0)]
+        distinct: u32,
+        /// Hand pictures on at the clip's rate instead of flat out.
+        #[arg(long)]
+        paced: bool,
+        /// Pictures in flight between threads.
+        #[arg(long, default_value_t = 4)]
+        depth: usize,
+        /// A further software decoder option, `name=value` (repeatable).
+        #[arg(long = "decoder-option")]
+        decoder_options: Vec<String>,
+        /// The DMA heap, for the dma sinks.
+        #[arg(long, default_value = "/dev/dma_heap/linux,cma")]
+        heap: String,
+        /// DMA buffers lent at most.
+        #[arg(long, default_value_t = 64)]
+        pool_cap: usize,
+        /// Write the encoded stream here, to check it.
+        #[arg(long)]
+        out: Option<String>,
+    },
+}
+
+/// Where a bench run stops (see `straw_diag::bench::Sink`).
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum BenchSink {
+    Release,
+    Handoff,
+    Copy,
+    Encode,
+    EncodeFused,
+    Pictures,
+    DmaCopy,
+    DmaDecode,
+    DmaCopyEncode,
+    DmaEncode,
+    DmaPictures,
+}
+
+/// How a bench run's decoder threads split the work.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum BenchThreads {
+    Any,
+    Frame,
+    Slice,
 }
 
 /// One row of the stream's bitrate table.
@@ -200,7 +285,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let bar = match cli.command {
         Command::Diag(Diag::Survey { .. }) => progress_bar(),
-        Command::Diag(Diag::Probe { .. }) => ProgressBar::hidden(),
+        Command::Diag(Diag::Probe { .. } | Diag::Bench { .. } | Diag::Load { .. }) => ProgressBar::hidden(),
     };
     tracing_subscriber::fmt()
         .with_writer(AroundBar(bar.clone()))
@@ -216,6 +301,69 @@ fn main() -> Result<()> {
             let result = work::run(&job);
             println!("{}", serde_json::to_string(&result)?);
             Ok(())
+        }
+        Command::Diag(Diag::Load { rate_mib_s, working_set_kib, seconds, threads }) => {
+            let load = straw_diag::load::Load { rate_mib_s, working_set_kib, seconds, threads };
+            println!("{}", serde_json::to_string(&straw_diag::load::run(&load))?);
+            Ok(())
+        }
+        Command::Diag(Diag::Bench {
+            clip,
+            sink,
+            threads,
+            thread_type,
+            encoder,
+            pictures,
+            distinct,
+            paced,
+            depth,
+            decoder_options,
+            heap,
+            pool_cap,
+            out,
+        }) => {
+            straw_av::quiet_logs();
+            let (kind, name) = match thread_type {
+                BenchThreads::Any => (ThreadType::Any, "any"),
+                BenchThreads::Frame => (ThreadType::Frame, "frame"),
+                BenchThreads::Slice => (ThreadType::Slice, "slice"),
+            };
+            let bench = Bench {
+                clip,
+                sink: sink.into(),
+                threads: Threads { count: threads, kind },
+                thread_count: threads,
+                thread_kind: name.to_owned(),
+                encoder,
+                pictures,
+                distinct,
+                paced,
+                depth,
+                decoder_options,
+                heap,
+                pool_cap,
+                out,
+            };
+            println!("{}", serde_json::to_string(&straw_diag::bench::run(&bench)?)?);
+            Ok(())
+        }
+    }
+}
+
+impl From<BenchSink> for Sink {
+    fn from(sink: BenchSink) -> Self {
+        match sink {
+            BenchSink::Release => Self::Release,
+            BenchSink::Handoff => Self::Handoff,
+            BenchSink::Copy => Self::Copy,
+            BenchSink::Encode => Self::Encode,
+            BenchSink::EncodeFused => Self::EncodeFused,
+            BenchSink::Pictures => Self::Pictures,
+            BenchSink::DmaCopy => Self::DmaCopy,
+            BenchSink::DmaDecode => Self::DmaDecode,
+            BenchSink::DmaCopyEncode => Self::DmaCopyEncode,
+            BenchSink::DmaEncode => Self::DmaEncode,
+            BenchSink::DmaPictures => Self::DmaPictures,
         }
     }
 }

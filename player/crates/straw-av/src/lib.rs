@@ -17,7 +17,10 @@ pub mod input;
 mod ffi;
 
 pub use error::{AvError, Result};
-pub use ffi::{DrmLayout, cpu_seconds, drm_layout, libavcodec_version, packet_data, quiet_logs, version};
+pub use ffi::{
+    DmaGeometry, DmaPool, DmaStats, DrmLayout, copy_picture, cpu_seconds, dma_upload, dma_view, drm_layout,
+    libavcodec_version, packet_data, quiet_logs, switches_and_peak, thread_cpu_seconds, version,
+};
 pub use rsmpeg;
 
 /// The name of the plain CPU path, for encoders and decoders alike.

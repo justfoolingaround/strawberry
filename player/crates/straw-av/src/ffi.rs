@@ -138,6 +138,50 @@ pub fn cpu_seconds() -> f64 {
     seconds(usage.ru_utime) + seconds(usage.ru_stime)
 }
 
+/// CPU seconds the calling thread has used, user and system.
+#[must_use]
+pub fn thread_cpu_seconds() -> f64 {
+    // SAFETY: clock_gettime fills the zeroed timespec it is given.
+    let time = unsafe {
+        let mut time: libc::timespec = std::mem::zeroed();
+        if libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) != 0 {
+            return 0.0;
+        }
+        time
+    };
+    time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
+}
+
+/// This process's context switches so far: (voluntary, involuntary), and its
+/// peak resident memory in KiB.
+#[must_use]
+pub fn switches_and_peak() -> (i64, i64, i64) {
+    // SAFETY: getrusage fills the zeroed struct it is given.
+    let usage = unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        if libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) != 0 {
+            return (0, 0, 0);
+        }
+        usage
+    };
+    (usage.ru_nvcsw, usage.ru_nivcsw, usage.ru_maxrss)
+}
+
+/// Copy `source`'s picture into `target`, whose buffers are already allocated
+/// with the same size and format.
+pub fn copy_picture(target: &mut AVFrame, source: &AVFrame) -> crate::Result<()> {
+    if (target.width, target.height, target.format) != (source.width, source.height, source.format) {
+        return Err(crate::AvError::Invalid("copying between pictures of different shapes".into()));
+    }
+    // SAFETY: both frames are live and owned by their wrappers; av_frame_copy
+    // checks that the target's buffers are allocated for this shape.
+    let code = unsafe { ffi::av_frame_copy(target.as_mut_ptr(), source.as_ptr()) };
+    if code < 0 {
+        return Err(crate::AvError::Invalid(format!("av_frame_copy failed ({code})")));
+    }
+    Ok(())
+}
+
 /// Keep FFmpeg's own logging to errors (a probe's stderr is read for reasons).
 pub fn quiet_logs() {
     // SAFETY: sets a global level; no pointers involved.
@@ -207,7 +251,25 @@ mod tests {
     use rsmpeg::avcodec::{AVCodec, AVCodecContext};
     use rsmpeg::ffi;
 
-    use super::open_codec;
+    use super::{DmaGeometry, open_codec};
+
+    #[test]
+    fn a_1080p_picture_is_laid_out_as_the_pi_encoder_reads_it_back() {
+        let geometry = DmaGeometry::new(1920, 1080, 1920, 1088);
+        assert_eq!((geometry.pitch, geometry.rows), (1920, 1088));
+        assert_eq!(geometry.planes(), [(0, 1920), (1920 * 1088, 960), (1920 * 1088 + 960 * 544, 960)]);
+        assert_eq!(geometry.planes()[1].0 / geometry.pitch, geometry.rows);
+        assert_eq!(geometry.bytes(), 1920 * 1088 * 3 / 2);
+    }
+
+    #[test]
+    fn pitch_and_rows_round_up_to_cover_the_codec_and_the_picture() {
+        let awkward = DmaGeometry::new(1366, 768, 1376, 770);
+        assert_eq!((awkward.pitch, awkward.rows), (1408, 784));
+        let small_cover = DmaGeometry::new(1280, 720, 64, 16);
+        assert_eq!((small_cover.pitch, small_cover.rows), (1280, 720));
+        assert_eq!(small_cover.planes()[2], (1280 * 720 + 640 * 360, 640));
+    }
 
     fn x264() -> AVCodecContext {
         let codec = AVCodec::find_encoder_by_name(c"libx264").expect("libx264 in this build");
@@ -232,4 +294,406 @@ mod tests {
         let unused = open_codec(&mut context, &[(c"preset", c"ultrafast"), (c"no_such_option", c"1")]).unwrap();
         assert_eq!(unused, ["no_such_option"]);
     }
+}
+
+// ---------------------------------------------------------------------------
+// dma-bufs from a DMA heap: pictures the CPU decodes into and a V4L2 device
+// reads without a copy.
+// ---------------------------------------------------------------------------
+
+/// `DMA_HEAP_IOCTL_ALLOC`: `_IOWR('H', 0, struct dma_heap_allocation_data)`.
+const DMA_HEAP_IOCTL_ALLOC: libc::Ioctl = 0xC018_4800;
+/// `DMA_BUF_IOCTL_SYNC`: `_IOW('b', 0, struct dma_buf_sync)`.
+const DMA_BUF_IOCTL_SYNC: libc::Ioctl = 0x4008_6200;
+const DMA_BUF_SYNC_RW: u64 = 3;
+const DMA_BUF_SYNC_START: u64 = 0;
+const DMA_BUF_SYNC_END: u64 = 4;
+/// `DRM_FORMAT_YUV420` (`YU12`): three planes, Y then U then V.
+const DRM_FORMAT_YUV420: u32 = u32::from_le_bytes(*b"YU12");
+/// Row alignment the Pi's encoder and FFmpeg's SIMD both accept.
+const PITCH_ALIGN: usize = 64;
+/// Row-count alignment: whole macroblocks, as the Pi's decoder lays pictures out.
+const ROWS_ALIGN: usize = 16;
+
+#[repr(C)]
+struct HeapAllocation {
+    len: u64,
+    fd: u32,
+    fd_flags: u32,
+    heap_flags: u64,
+}
+
+/// The size and layout of one picture in a pool buffer: 8-bit 4:2:0, three
+/// planes in one buffer, as `YU12`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaGeometry {
+    /// Picture width and height.
+    pub width: i32,
+    /// Picture height.
+    pub height: i32,
+    /// Bytes per luma row.
+    pub pitch: usize,
+    /// Luma rows in the buffer (the chroma planes start after them).
+    pub rows: usize,
+}
+
+impl DmaGeometry {
+    /// The layout for a `width`×`height` picture whose buffer must cover at
+    /// least `covered_width`×`covered_height` (the codec's alignment).
+    #[must_use]
+    pub fn new(width: i32, height: i32, covered_width: i32, covered_height: i32) -> Self {
+        let round = |value: i32, to: usize| (value.max(1) as usize).div_ceil(to) * to;
+        Self {
+            width,
+            height,
+            pitch: round(covered_width.max(width), PITCH_ALIGN),
+            rows: round(covered_height.max(height), ROWS_ALIGN),
+        }
+    }
+
+    fn luma(&self) -> usize {
+        self.pitch * self.rows
+    }
+
+    fn chroma(&self) -> usize {
+        (self.pitch / 2) * (self.rows / 2)
+    }
+
+    /// Bytes one picture takes.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.luma() + 2 * self.chroma()
+    }
+
+    /// Offset and pitch of the Y, U and V planes. The Pi's encoder reads the
+    /// picture height back as `U offset / pitch`, so that must equal `rows`.
+    #[must_use]
+    pub fn planes(&self) -> [(usize, usize); 3] {
+        let half = self.pitch / 2;
+        [(0, self.pitch), (self.luma(), half), (self.luma() + self.chroma(), half)]
+    }
+}
+
+/// One mapped dma-buf and the DRM description of the picture in it.
+struct Slot {
+    fd: std::os::fd::OwnedFd,
+    map: std::ptr::NonNull<u8>,
+    len: usize,
+    geometry: DmaGeometry,
+    descriptor: Box<DrmFrame>,
+}
+
+// SAFETY: a slot is owned by exactly one place at a time (the pool's free list
+// or one lease); the mapping is plain shared memory.
+unsafe impl Send for Slot {}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // SAFETY: the mapping was made by mmap with this length and is not used
+        // after the slot goes; the fd closes with OwnedFd.
+        unsafe { libc::munmap(self.map.as_ptr().cast(), self.len) };
+    }
+}
+
+impl Slot {
+    fn sync(&self, flags: u64) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let sync = flags;
+        // SAFETY: DMA_BUF_IOCTL_SYNC reads one u64 of flags.
+        let answer = unsafe { libc::ioctl(self.fd.as_raw_fd(), DMA_BUF_IOCTL_SYNC, &raw const sync) };
+        if answer < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+    }
+}
+
+/// A lease: one slot lent to FFmpeg, as the opaque of the `AVBufferRef` that
+/// owns the picture; it keeps the pool alive until FFmpeg lets the buffer go.
+struct Lease {
+    pool: std::sync::Arc<DmaPool>,
+    slot: Option<Slot>,
+}
+
+#[derive(Default)]
+struct PoolState {
+    free: Vec<Slot>,
+    /// Leases FFmpeg still holds, by address (to recognise our own buffers).
+    live: std::collections::HashSet<usize>,
+    made: usize,
+    peak_live: usize,
+    bytes: usize,
+}
+
+/// How a pool has been used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DmaStats {
+    /// Buffers allocated from the heap in all.
+    pub made: usize,
+    /// Buffers lent out right now.
+    pub live: usize,
+    /// The most lent out at once.
+    pub peak_live: usize,
+    /// Bytes allocated from the heap and not yet freed.
+    pub bytes: usize,
+}
+
+/// A bounded pool of dma-bufs from one DMA heap, mapped for the CPU.
+///
+/// Pictures decoded into it can be handed to a V4L2 device as DRM PRIME without
+/// a copy. A buffer goes back to the pool when FFmpeg's last reference to it
+/// goes; every lent buffer holds the pool alive.
+pub struct DmaPool {
+    heap: std::fs::File,
+    cap: usize,
+    state: std::sync::Mutex<PoolState>,
+}
+
+impl DmaPool {
+    /// A pool over the heap at `path` (e.g. `/dev/dma_heap/linux,cma`), lending
+    /// at most `cap` buffers at once.
+    pub fn open(path: &str, cap: usize) -> std::io::Result<std::sync::Arc<Self>> {
+        let heap = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+        Ok(std::sync::Arc::new(Self { heap, cap, state: std::sync::Mutex::default() }))
+    }
+
+    /// How the pool has been used so far.
+    #[must_use]
+    pub fn stats(&self) -> DmaStats {
+        let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        DmaStats { made: state.made, live: state.live.len(), peak_live: state.peak_live, bytes: state.bytes }
+    }
+
+    fn allocate(&self, geometry: DmaGeometry) -> std::io::Result<Slot> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let len = geometry.bytes().div_ceil(4096) * 4096;
+        let mut request =
+            HeapAllocation { len: len as u64, fd: 0, fd_flags: (libc::O_RDWR | libc::O_CLOEXEC) as u32, heap_flags: 0 };
+        // SAFETY: the ioctl fills `request.fd` with a new dma-buf of `len` bytes.
+        if unsafe { libc::ioctl(self.heap.as_raw_fd(), DMA_HEAP_IOCTL_ALLOC, &raw mut request) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: the fd is new and ours alone.
+        let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(request.fd as i32) };
+        // SAFETY: mapping a dma-buf of `len` bytes, shared, read-write.
+        let map = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            )
+        };
+        if map == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        let map = std::ptr::NonNull::new(map.cast::<u8>()).ok_or_else(std::io::Error::last_os_error)?;
+        let plane =
+            |offset: usize, pitch: usize| DrmPlane { object_index: 0, offset: offset as isize, pitch: pitch as isize };
+        let empty = || DrmPlane { object_index: 0, offset: 0, pitch: 0 };
+        let layer = || DrmLayer { format: 0, nb_planes: 0, planes: [empty(), empty(), empty(), empty()] };
+        let object = || DrmObject { fd: -1, size: 0, format_modifier: 0 };
+        let descriptor = Box::new(DrmFrame {
+            nb_objects: 1,
+            objects: [DrmObject { fd: fd.as_raw_fd(), size: len, format_modifier: 0 }, object(), object(), object()],
+            nb_layers: 1,
+            layers: [
+                DrmLayer {
+                    format: DRM_FORMAT_YUV420,
+                    nb_planes: 3,
+                    planes: [
+                        plane(geometry.planes()[0].0, geometry.planes()[0].1),
+                        plane(geometry.planes()[1].0, geometry.planes()[1].1),
+                        plane(geometry.planes()[2].0, geometry.planes()[2].1),
+                        empty(),
+                    ],
+                },
+                layer(),
+                layer(),
+                layer(),
+            ],
+        });
+        Ok(Slot { fd, map, len, geometry, descriptor })
+    }
+
+    /// Lend a buffer for a picture of `geometry`, reusing a free one of the
+    /// same layout; `None` when `cap` are already out or the heap is full.
+    fn lend(self: &std::sync::Arc<Self>, geometry: DmaGeometry) -> Option<*mut Lease> {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.live.len() >= self.cap {
+            return None;
+        }
+        let stale: usize = state.free.iter().filter(|slot| slot.geometry != geometry).map(|slot| slot.len).sum();
+        state.free.retain(|slot| slot.geometry == geometry);
+        state.bytes -= stale;
+        let slot = if let Some(slot) = state.free.pop() {
+            slot
+        } else {
+            let slot = self.allocate(geometry).ok()?;
+            state.made += 1;
+            state.bytes += slot.len;
+            slot
+        };
+        let lease = Box::into_raw(Box::new(Lease { pool: std::sync::Arc::clone(self), slot: Some(slot) }));
+        state.live.insert(lease as usize);
+        state.peak_live = state.peak_live.max(state.live.len());
+        Some(lease)
+    }
+
+    fn give_back(&self, lease: *mut Lease, slot: Option<Slot>) {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.live.remove(&(lease as usize));
+        state.free.extend(slot);
+    }
+
+    fn owns(&self, lease: *mut std::ffi::c_void) -> bool {
+        let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.live.contains(&(lease as usize))
+    }
+}
+
+/// The `AVBufferRef` free callback: the slot goes back to its pool.
+unsafe extern "C" fn dma_release(opaque: *mut std::ffi::c_void, _data: *mut u8) {
+    // SAFETY: `opaque` is the Box<Lease> made in `lend`, freed only here.
+    let mut lease = unsafe { Box::from_raw(opaque.cast::<Lease>()) };
+    let slot = lease.slot.take();
+    lease.pool.give_back(opaque.cast(), slot);
+}
+
+/// Point `frame` (format, size already set) at a fresh lease's buffer, with
+/// the CPU allowed to write it. `0`, or a negative AVERROR.
+///
+/// # Safety
+/// `frame` must be a live, unreferenced AVFrame.
+unsafe fn fill_from_pool(pool: &std::sync::Arc<DmaPool>, frame: *mut ffi::AVFrame, geometry: DmaGeometry) -> i32 {
+    let Some(lease) = pool.lend(geometry) else { return -libc::ENOMEM };
+    // SAFETY: the lease was just made and is lent to this frame alone.
+    unsafe {
+        let slot = (*lease).slot.as_ref().expect("a new lease has its slot");
+        if slot.sync(DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW).is_err() {
+            dma_release(lease.cast(), std::ptr::null_mut());
+            return -libc::EIO;
+        }
+        let base = slot.map.as_ptr();
+        let buffer = ffi::av_buffer_create(base, slot.len, Some(dma_release), lease.cast(), 0);
+        if buffer.is_null() {
+            dma_release(lease.cast(), std::ptr::null_mut());
+            return -libc::ENOMEM;
+        }
+        let frame = &mut *frame;
+        frame.buf[0] = buffer;
+        frame.data[0] = base;
+        frame.data[1] = base.add(geometry.luma());
+        frame.data[2] = base.add(geometry.luma() + geometry.chroma());
+        frame.linesize[0] = geometry.pitch as i32;
+        frame.linesize[1] = (geometry.pitch / 2) as i32;
+        frame.linesize[2] = (geometry.pitch / 2) as i32;
+        frame.extended_data = frame.data.as_mut_ptr();
+    }
+    0
+}
+
+/// `get_buffer2` for a software decoder whose `opaque` is a `DmaPool`: 8-bit
+/// 4:2:0 pictures go into pool buffers, anything else to FFmpeg's default.
+unsafe extern "C" fn dma_get_buffer2(
+    context: *mut ffi::AVCodecContext,
+    frame: *mut ffi::AVFrame,
+    flags: std::ffi::c_int,
+) -> std::ffi::c_int {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: FFmpeg passes live pointers; `opaque` was set by `decode_into_pool`
+        // to a pool the decoder keeps alive while the context lives.
+        unsafe {
+            let pool = (*context).opaque.cast::<DmaPool>().cast_const();
+            if pool.is_null() || (*frame).format != ffi::AV_PIX_FMT_YUV420P {
+                return ffi::avcodec_default_get_buffer2(context, frame, flags);
+            }
+            std::sync::Arc::increment_strong_count(pool);
+            let pool = std::sync::Arc::from_raw(pool);
+            let (mut width, mut height, mut align) = ((*frame).width, (*frame).height, [0_i32; 8]);
+            ffi::avcodec_align_dimensions2(context, &raw mut width, &raw mut height, align.as_mut_ptr());
+            if align.iter().any(|a| *a > 0 && !PITCH_ALIGN.is_multiple_of(*a as usize)) {
+                return ffi::avcodec_default_get_buffer2(context, frame, flags);
+            }
+            let geometry = DmaGeometry::new((*frame).width, (*frame).height, width, height);
+            fill_from_pool(&pool, frame, geometry)
+        }
+    }));
+    outcome.unwrap_or(-libc::ENOMEM)
+}
+
+/// Have the software decoder `context` (not yet opened) decode into `pool`.
+/// The caller keeps `pool` alive for as long as the context.
+pub(crate) fn decode_into_pool(context: &mut rsmpeg::avcodec::AVCodecContext, pool: &std::sync::Arc<DmaPool>) -> bool {
+    // SAFETY: setting two fields of a context not yet opened; `opaque` is read
+    // only by `dma_get_buffer2`, and the caller keeps the pool alive.
+    unsafe {
+        let raw = context.as_mut_ptr();
+        let codec = (*raw).codec;
+        if codec.is_null() || (*codec).capabilities & ffi::AV_CODEC_CAP_DR1 as i32 == 0 {
+            return false;
+        }
+        (*raw).opaque = std::sync::Arc::as_ptr(pool).cast_mut().cast();
+        (*raw).get_buffer2 = Some(dma_get_buffer2);
+    }
+    true
+}
+
+/// The DRM PRIME view of a picture in a pool buffer, for a device to read: the
+/// CPU's writes are flushed first. `None` if the picture is not in `pool`.
+#[must_use]
+pub fn dma_view(pool: &DmaPool, picture: &AVFrame) -> Option<AVFrame> {
+    let buffer = picture.buf[0];
+    if buffer.is_null() {
+        return None;
+    }
+    // SAFETY: av_buffer_get_opaque only reads the buffer; the opaque is used
+    // only once the pool confirms it is one of its live leases.
+    let lease = unsafe { ffi::av_buffer_get_opaque(buffer) };
+    if !pool.owns(lease) {
+        return None;
+    }
+    // SAFETY: a live lease of this pool, kept alive by `picture`'s reference;
+    // the new frame takes its own reference before `picture` can go.
+    unsafe {
+        let slot = (*lease.cast::<Lease>()).slot.as_ref()?;
+        slot.sync(DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW).ok()?;
+        let reference = ffi::av_buffer_ref(buffer);
+        if reference.is_null() {
+            return None;
+        }
+        let mut view = AVFrame::new();
+        let raw = &mut *view.as_mut_ptr();
+        raw.format = ffi::AV_PIX_FMT_DRM_PRIME;
+        raw.width = picture.width;
+        raw.height = picture.height;
+        raw.pts = picture.pts;
+        raw.color_range = picture.color_range;
+        raw.colorspace = picture.colorspace;
+        raw.color_primaries = picture.color_primaries;
+        raw.color_trc = picture.color_trc;
+        raw.buf[0] = reference;
+        raw.data[0] = std::ptr::from_ref::<DrmFrame>(&slot.descriptor).cast_mut().cast();
+        Some(view)
+    }
+}
+
+/// A picture in a new pool buffer holding a copy of `source` (8-bit 4:2:0),
+/// viewed as DRM PRIME for a device to read.
+pub fn dma_upload(pool: &std::sync::Arc<DmaPool>, source: &AVFrame) -> crate::Result<AVFrame> {
+    if source.format != ffi::AV_PIX_FMT_YUV420P {
+        return Err(crate::AvError::Invalid("only 8-bit 4:2:0 pictures go into a DMA pool".into()));
+    }
+    let geometry = DmaGeometry::new(source.width, source.height, source.width, source.height);
+    let mut target = AVFrame::new();
+    target.set_width(source.width);
+    target.set_height(source.height);
+    target.set_format(source.format);
+    // SAFETY: a fresh, unreferenced frame of the right format and size.
+    let code = unsafe { fill_from_pool(pool, target.as_mut_ptr(), geometry) };
+    if code < 0 {
+        return Err(crate::AvError::Invalid(format!("no DMA buffer ({code})")));
+    }
+    copy_picture(&mut target, source)?;
+    target.set_pts(source.pts);
+    dma_view(pool, &target).ok_or_else(|| crate::AvError::Invalid("the copied picture left the pool".into()))
 }

@@ -4,8 +4,10 @@
 //! A port of the Python client's `core/media/probe`, writing the same `Survey`
 //! JSON (`device.json`), so Straw Link reads it with its existing models.
 
+pub mod bench;
 pub mod classify;
 pub mod constants;
+pub mod load;
 pub mod models;
 pub mod supervise;
 pub mod survey;
