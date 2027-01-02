@@ -143,3 +143,6 @@ RESOLVE_RETRY_SECONDS = 3.0
 
 AVCC_VERSION = 1
 """First byte of an MP4-style (avcC) H.264 header, whose NALs are length-prefixed."""
+
+SLATE_DRAW_SHARE = 0.5
+"""The most of a frame's time the slate may spend drawing; past it, it redraws less."""

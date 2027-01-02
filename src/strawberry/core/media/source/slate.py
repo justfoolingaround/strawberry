@@ -2,13 +2,15 @@
 
 A stream that stays open between items needs something to send while the next
 one is being resolved or the queue is empty. This is that: a callback is asked
-for a picture a few times a second and the result is encoded with the same
-encoder, and sent on the same stream, as a file would be. It has no audio of
-its own; the playback sends silence for it (`SourceSwitch`).
+for a picture each frame (less often where drawing is slow) and the result is
+encoded with the same encoder, and sent on the same stream, as a file would be.
+It has no audio of its own; the playback sends silence for it (`SourceSwitch`).
 """
 
 import fractions
+import math
 import threading
+import time
 from collections.abc import Callable, Iterator
 from typing import final
 
@@ -29,6 +31,7 @@ from strawberry.core.media.accel import (
 from strawberry.core.media.codecs.specs import VideoCodec
 from strawberry.core.media.encode.video import packetizer_input
 from strawberry.core.media.frames import Timed, VideoPayload
+from strawberry.core.media.source.constants import SLATE_DRAW_SHARE
 from strawberry.core.media.source.types import StreamPlan
 
 logger = get_logger("slate")
@@ -67,17 +70,22 @@ class _Reader:
         encoder = opened.encoder
         sets = ParameterSets(codec.nal) if codec.nal is not None else None
         index = 0
+        redraw_at = 0
+        frame: VideoFrame | None = None
         try:
             while not self._closed.is_set():
-                picture = slate.draw(index / fps, plan.width, plan.height)
-                frame = picture.reformat(
-                    width=plan.width, height=plan.height, format="yuv420p"
-                )
+                if (
+                    frame is None
+                    or index >= redraw_at
+                    or frame.format.name != encoder.pix_fmt
+                ):
+                    started = time.perf_counter()
+                    frame = self._picture(index / fps, encoder.pix_fmt)
+                    took = time.perf_counter() - started
+                    redraw_at = index + max(1, math.ceil(took * fps / SLATE_DRAW_SHARE))
                 frame.pts = index
                 frame.time_base = fractions.Fraction(1, fps)
                 index += 1
-                if frame.format.name != encoder.pix_fmt:
-                    frame = frame.reformat(format=encoder.pix_fmt)
                 try:
                     made = encoder.encode(frame)
                 except (FFmpegError, EncoderFailed) as exc:
@@ -105,6 +113,15 @@ class _Reader:
                     yield Timed(pts, payload)
         finally:
             encoder.close()
+
+    def _picture(self, elapsed: float, pix_fmt: str) -> VideoFrame:
+        """A fresh picture, in the encoder's format; a slow draw is then repeated
+        for a few frames rather than falling behind the stream."""
+        slate = self._slate
+        plan = slate.plan()
+        picture = slate.draw(elapsed, plan.width, plan.height)
+        frame = picture.reformat(width=plan.width, height=plan.height, format="yuv420p")
+        return frame if frame.format.name == pix_fmt else frame.reformat(format=pix_fmt)
 
 
 @final

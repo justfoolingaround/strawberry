@@ -1,6 +1,7 @@
 """A slate on a persistent playback: drawn, encoded, then handed over."""
 
 import io
+import itertools
 import threading
 import time
 
@@ -8,6 +9,7 @@ import pytest
 from PIL import Image
 
 from strawberry.core.media.codecs.specs import VIDEO_CODECS
+from strawberry.core.media.source import slate as slate_module
 from strawberry.core.media.source.slate import SlateSource, blank
 from strawberry.core.media.source.source import VideoPlan
 from strawberry.core.playback.preview import Preview
@@ -89,3 +91,35 @@ def test_the_preview_shows_what_was_sent(name: str) -> None:
     assert image.size == (160, 120)
     r, g, b = image.convert("RGB").getpixel((80, 60))
     assert r > 150 and g < 90 and b < 90, (r, g, b)
+
+
+@pytest.mark.parametrize(("cost", "every"), [(0.0, 1), (0.02, 2), (0.2, 12)])
+def test_a_slow_picture_is_repeated_not_fallen_behind(
+    monkeypatch: pytest.MonkeyPatch, cost: float, every: int
+) -> None:
+    """A Pi took 31 ms to draw a 720p slate: at 60 fps it fell half a second behind
+    and dropped it, over and over. Each frame still goes out, on time."""
+    clock = [0.0]
+    times: list[float] = []
+
+    def draw(t: float, w: int, h: int):
+        times.append(t)
+        clock[0] += cost
+        return blank(w, h)
+
+    monkeypatch.setattr(slate_module.time, "perf_counter", lambda: clock[0])
+    plan = VideoPlan(
+        width=320, height=240, fps=30, bitrate=500_000, bitrate_max=700_000
+    )
+    slate = SlateSource(draw, plan)
+    _ = slate.configure(VIDEO_CODECS["H264"])
+    current, reader = slate.reader("video")
+    seen: list[float | None] = []
+    for item in reader.iter_timed():
+        seen.append(item.pts)
+        if len(seen) == 30:
+            break
+    slate.release(current)
+    assert seen == pytest.approx([i / 30 for i in range(30)])
+    gaps = [round((b - a) * 30) for a, b in itertools.pairwise(times)]
+    assert gaps and set(gaps) == {every}, f"redrawn every {gaps} frames"
