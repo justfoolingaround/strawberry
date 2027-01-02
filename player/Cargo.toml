@@ -29,6 +29,8 @@ rtcp-types = "0.2"
 tokio = { version = "1", features = ["full"] }
 straw-rtp = { path = "crates/straw-rtp" }
 straw-av = { path = "crates/straw-av" }
+straw-engine = { path = "crates/straw-engine" }
+straw-media = { path = "crates/straw-media" }
 straw-diag = { path = "crates/straw-diag" }
 # Thin, RAII wrappers over the system FFmpeg (hardware device and frames contexts
 # included). Pinned: few maintainers, and the bindings must match the headers.

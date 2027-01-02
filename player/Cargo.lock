@@ -1656,6 +1656,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "straw-engine"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "straw-av",
+ "straw-media",
+ "tempfile",
+ "thiserror 2.0.31",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "straw-ingest"
 version = "0.1.0"
 dependencies = [

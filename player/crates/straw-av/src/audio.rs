@@ -155,6 +155,16 @@ impl OpusEncoder {
         Ok(())
     }
 
+    /// Add one 20 ms frame of silence (for sources without sound).
+    pub fn push_silence(&mut self, out: &mut Vec<OpusPacket>) -> Result<()> {
+        let mut frame = Self::template();
+        frame.set_nb_samples(OPUS_FRAME);
+        frame.alloc_buffer().at("allocate audio")?;
+        crate::ffi::silence_after(&mut frame, 0, OPUS_FRAME)?;
+        self.fifo.push(&frame)?;
+        self.encode_one(OPUS_FRAME, out)
+    }
+
     /// At the end: the remainder, padded to a whole frame, and the encoder's tail.
     pub fn finish(&mut self, out: &mut Vec<OpusPacket>) -> Result<()> {
         if let Some((context, _)) = self.resampler.as_ref() {

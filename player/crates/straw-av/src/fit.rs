@@ -154,6 +154,11 @@ impl Fitter {
         }
     }
 
+    /// Copy a device picture to system memory (counted in [`Fitter::copies`]).
+    pub fn copy_to_system(&mut self, frame: &Frame) -> Result<Frame> {
+        Ok(Frame::of(self.copy_out(&frame.0)?))
+    }
+
     fn copy_out(&mut self, frame: &AVFrame) -> Result<AVFrame> {
         let mut plain = AVFrame::new();
         plain.hwframe_transfer_data(frame).at("copy out of device memory")?;
