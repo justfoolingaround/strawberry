@@ -9,11 +9,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use serde::{Deserialize, Serialize};
 use straw_diag::constants::{JOB_TIMEOUT, default_bitrate};
 use straw_diag::supervise::{Worker, run_job};
 use straw_diag::survey::survey;
-use straw_diag::{ProbeJob, ProbeResult, Survey, work};
+use straw_diag::{Event, ProbeJob, ProbeResult, ProbeStatus, Progress, Stage, Survey, work};
+use tracing_subscriber::fmt::MakeWriter;
 
 #[derive(Parser)]
 #[command(name = "straw-player", version, about = "Straw Player: the media node Straw Link drives")]
@@ -59,12 +61,84 @@ struct BitrateRow {
     bitrate: i64,
 }
 
-/// A line of the survey's output.
+/// A line of the survey's output. `done` of at most `total` probes: `total`
+/// shrinks as results rule probes out.
 #[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(tag = "type", rename_all = "lowercase")]
 enum Line<'a> {
-    Progress(&'a ProbeResult),
-    Survey(&'a Survey),
+    /// A probe is starting.
+    Started { stage: Stage, done: usize, total: usize, job: &'a ProbeJob },
+    /// A probe finished.
+    Progress { stage: Stage, done: usize, total: usize, result: &'a ProbeResult },
+    /// The survey.
+    Survey { survey: &'a Survey },
+}
+
+/// Log lines written around the progress bar rather than through it.
+#[derive(Clone)]
+struct AroundBar(ProgressBar);
+
+/// One log line, held until it is whole.
+struct BarLine(ProgressBar, Vec<u8>);
+
+impl<'a> MakeWriter<'a> for AroundBar {
+    type Writer = BarLine;
+
+    fn make_writer(&'a self) -> BarLine {
+        BarLine(self.0.clone(), Vec::new())
+    }
+}
+
+impl Write for BarLine {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.1.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for BarLine {
+    fn drop(&mut self) {
+        let text = std::mem::take(&mut self.1);
+        // A log line that cannot be written has nowhere else to go.
+        self.0.suspend(|| drop(std::io::stderr().write_all(&text)));
+    }
+}
+
+/// The progress bar for a terminal; hidden when stderr is not one.
+fn progress_bar() -> ProgressBar {
+    let bar = ProgressBar::with_draw_target(Some(0), ProgressDrawTarget::stderr());
+    let style = ProgressStyle::with_template("{spinner} [{elapsed_precise}] [{bar:30}] {pos}/{len} {wide_msg}")
+        .expect("a valid template")
+        .progress_chars("=> ");
+    bar.set_style(style);
+    bar.enable_steady_tick(Duration::from_millis(200));
+    bar
+}
+
+/// One finished probe, in a line for people.
+fn said(result: &ProbeResult) -> String {
+    let mark = if result.status == ProbeStatus::Ok { "ok " } else { "-- " };
+    let numbers = match result.job.kind {
+        _ if result.status != ProbeStatus::Ok => format!("{:?}: {}", result.status, result.reason).to_lowercase(),
+        straw_diag::ProbeKind::Pipeline => format!("{:.2}x real time on {:.2} cores", result.realtime, result.cores),
+        straw_diag::ProbeKind::Fixture => "written".to_owned(),
+        _ => format!("{:.0} fps on {:.2} cores", result.fps, result.cores),
+    };
+    format!("{mark}{}: {numbers}", result.job.label())
+}
+
+fn show(bar: &ProgressBar, progress: &Progress) {
+    bar.set_length(progress.total as u64);
+    bar.set_position(progress.done as u64);
+    match progress.event {
+        Event::Started(job) => bar.set_message(format!("{}: {}", progress.stage.label(), job.label())),
+        Event::Finished(result) => bar.println(said(result)),
+        Event::Done => bar.finish_with_message("done"),
+    }
 }
 
 fn print(line: &Line) -> Result<()> {
@@ -84,7 +158,7 @@ fn save(path: &Path, survey: &Survey) -> Result<()> {
     Ok(())
 }
 
-fn run_survey(out: Option<&Path>, bitrates: Option<&str>, timeout: Duration) -> Result<()> {
+fn run_survey(bar: &ProgressBar, out: Option<&Path>, bitrates: Option<&str>, timeout: Duration) -> Result<()> {
     let table: Vec<BitrateRow> = match bitrates {
         Some(text) => serde_json::from_str(text).context("read --bitrates")?,
         None => Vec::new(),
@@ -99,8 +173,15 @@ fn run_survey(out: Option<&Path>, bitrates: Option<&str>, timeout: Duration) -> 
     let scratch = tempfile::Builder::new().prefix("straw-probe-").tempdir()?;
     let mut runner = |job: &ProbeJob| run_job(&worker, job, timeout);
     let mut failed_print = None;
-    let mut progress = |result: &ProbeResult| {
-        if let Err(error) = print(&Line::Progress(result)) {
+    let mut progress = |progress: &Progress| {
+        show(bar, progress);
+        let (stage, done, total) = (progress.stage, progress.done, progress.total);
+        let line = match progress.event {
+            Event::Started(job) => Line::Started { stage, done, total, job },
+            Event::Finished(result) => Line::Progress { stage, done, total, result },
+            Event::Done => return,
+        };
+        if let Err(error) = print(&line) {
             failed_print.get_or_insert(error);
         }
     };
@@ -112,17 +193,22 @@ fn run_survey(out: Option<&Path>, bitrates: Option<&str>, timeout: Duration) -> 
     if let Some(path) = out {
         save(path, &made)?;
     }
-    print(&Line::Survey(&made))
+    print(&Line::Survey { survey: &made })
 }
 
 fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let bar = match cli.command {
+        Command::Diag(Diag::Survey { .. }) => progress_bar(),
+        Command::Diag(Diag::Probe { .. }) => ProgressBar::hidden(),
+    };
     tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
+        .with_writer(AroundBar(bar.clone()))
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
-    match Cli::parse().command {
+    match cli.command {
         Command::Diag(Diag::Survey { out, bitrates, timeout }) => {
-            run_survey(out.as_deref(), bitrates.as_deref(), Duration::from_secs(timeout))
+            run_survey(&bar, out.as_deref(), bitrates.as_deref(), Duration::from_secs(timeout))
         }
         Command::Diag(Diag::Probe { job }) => {
             straw_av::quiet_logs();

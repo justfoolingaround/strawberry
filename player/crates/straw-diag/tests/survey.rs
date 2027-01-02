@@ -7,7 +7,7 @@ use std::path::Path;
 use straw_av::SOFTWARE;
 use straw_av::fit::ScaleMode;
 use straw_diag::survey::{Host, survey};
-use straw_diag::{PlanPoint, ProbeJob, ProbeKind, ProbeResult, ProbeStatus, Survey};
+use straw_diag::{Event, PlanPoint, ProbeJob, ProbeKind, ProbeResult, ProbeStatus, Stage, Survey};
 
 const V4L2: &str = "h264_v4l2m2m";
 const NVENC: &str = "h264_nvenc";
@@ -133,13 +133,17 @@ fn probes_run_at_the_stream_s_bitrate_and_report_no_private_paths() {
         player: "p".into(),
         libavcodec: "0".into(),
     };
-    let mut heard = Vec::new();
+    let mut heard: Vec<ProbeResult> = Vec::new();
     let bitrate = |w: i32, h: i32, fps: i32| i64::from(w * h * fps / 100);
     let made = survey(
         &host,
         Path::new("/tmp/s"),
         &mut |job| script.answer(job),
-        &mut |r| heard.push(r.clone()),
+        &mut |p| {
+            if let Event::Finished(r) = p.event {
+                heard.push(r.clone());
+            }
+        },
         Some(&bitrate),
     );
     assert!(!heard.is_empty() && heard.iter().all(|r| r.job.clip.is_empty()));
@@ -293,4 +297,63 @@ fn the_survey_is_the_python_client_s_json() {
     assert_eq!(first["job"]["kind"], "fixture");
     assert_eq!(first["status"], "ok");
     assert_eq!(value["recommendation"]["decoders"][0][1], V4L2);
+}
+
+/// A slow machine: only 480p30 keeps up, so the transitions follow the last plan
+/// point with nothing skipped to spare in the estimate.
+fn slow_machine() -> Script {
+    Script {
+        encodes: HashMap::from([((SOFTWARE, 720), 70.0), ((SOFTWARE, 1080), 30.0)]),
+        pipelines: HashMap::from([((SOFTWARE, SOFTWARE, 480, 30), (1.6, 3.5))]),
+        from_top: HashMap::from([((SOFTWARE, SOFTWARE, 480, 30), (1.3, 3.9))]),
+        ..Script::default()
+    }
+}
+
+#[test]
+fn progress_counts_every_probe_and_never_promises_less_than_is_left() {
+    for (name, mut script, encoders) in
+        [("pi", pi_like(), &[SOFTWARE, V4L2, NVENC][..]), ("slow", slow_machine(), &[SOFTWARE][..])]
+    {
+        let host = Host {
+            encoders: names(encoders),
+            decoders: names(&[SOFTWARE, V4L2]),
+            machine: "test".into(),
+            cpus: 4,
+            player: "p".into(),
+            libavcodec: "0".into(),
+        };
+        // (stage, done, total, whether a probe is starting)
+        let mut seen: Vec<(Stage, usize, usize, bool)> = Vec::new();
+        let made = survey(
+            &host,
+            Path::new("/tmp/s"),
+            &mut |job| script.answer(job),
+            &mut |p| {
+                if let Event::Started(job) = p.event {
+                    assert!(job.clip.is_empty(), "a started probe shows no scratch path");
+                }
+                seen.push((p.stage, p.done, p.total, matches!(p.event, Event::Started(_))));
+            },
+            None,
+        );
+        let probes = made.results.len();
+        assert_eq!(seen.len(), 2 * probes + 1, "{name}: each probe starts and finishes, then it is done");
+        let last = seen.last().unwrap();
+        assert_eq!((last.1, last.2), (probes, probes), "{name}: it ends at 100%");
+        for (index, (_, done, total, starting)) in seen.iter().enumerate() {
+            assert!(*total >= probes, "{name}: event {index} promised {total} of the {probes} that ran");
+            assert!(done < total || !starting, "{name}: a starting probe is counted in the total");
+        }
+        let dones: Vec<usize> = seen.iter().map(|s| s.1).collect();
+        assert!(dones.is_sorted());
+        let mut order: Vec<Stage> = seen.iter().map(|s| s.0).collect();
+        order.dedup();
+        assert_eq!(
+            order,
+            [Stage::Clips, Stage::Encoders, Stage::Decoders, Stage::Scaler, Stage::Plans, Stage::Transitions],
+            "{name}"
+        );
+        assert!(!made.recommendation.transitions.is_empty(), "{name}: the case needs transitions");
+    }
 }

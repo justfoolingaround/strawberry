@@ -25,6 +25,7 @@ tempfile = "3"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+indicatif = "0.18"
 
 [workspace.lints.rust]
 # Only each crate's `ffi` module may opt back in.

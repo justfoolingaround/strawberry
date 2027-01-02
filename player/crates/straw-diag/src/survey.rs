@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use serde::Serialize;
 use straw_av::SOFTWARE;
 use straw_av::fit::ScaleMode;
 
@@ -37,29 +38,111 @@ pub struct Host {
     pub libavcodec: String,
 }
 
+/// The part of the survey a probe belongs to, in the order they run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// Writing the synthetic clips.
+    Clips,
+    /// Timing each encoder alone.
+    Encoders,
+    /// Timing each decoder alone.
+    Decoders,
+    /// Choosing the software scaler.
+    Scaler,
+    /// Timing decoder and encoder pairs at each plan point.
+    Plans,
+    /// Timing what the largest clip can become.
+    Transitions,
+}
+
+impl Stage {
+    /// Its name for people.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Clips => "writing clips",
+            Self::Encoders => "timing encoders",
+            Self::Decoders => "timing decoders",
+            Self::Scaler => "choosing the scaler",
+            Self::Plans => "timing pipelines",
+            Self::Transitions => "timing transitions",
+        }
+    }
+}
+
+/// A probe starting or finished.
+#[derive(Clone, Copy, Debug)]
+pub enum Event<'a> {
+    /// About to run (its clip path left out).
+    Started(&'a ProbeJob),
+    /// Done (its clip path left out).
+    Finished(&'a ProbeResult),
+    /// Every probe is done; the recommendation follows.
+    Done,
+}
+
+/// How far a survey has got. `total` is at most what is left to run plus
+/// `done`: it shrinks as earlier results rule probes out, and equals `done` at
+/// the end.
+#[derive(Clone, Copy, Debug)]
+pub struct Progress<'a> {
+    /// The current part.
+    pub stage: Stage,
+    /// Probes finished.
+    pub done: usize,
+    /// Probes finished plus the most still to run.
+    pub total: usize,
+    /// What happened.
+    pub event: Event<'a>,
+}
+
 /// One survey's probes, in order, with what came of each.
 struct Run<'a> {
     runner: &'a mut dyn FnMut(&ProbeJob) -> ProbeResult,
-    progress: &'a mut dyn FnMut(&ProbeResult),
+    progress: &'a mut dyn FnMut(&Progress),
     bitrate: Option<Bitrate<'a>>,
     results: Vec<ProbeResult>,
+    stage: Stage,
+    total: usize,
 }
 
 impl Run<'_> {
+    /// Enter `stage`, with at most `remaining` probes left in the survey.
+    fn expect(&mut self, stage: Stage, remaining: usize) {
+        self.stage = stage;
+        self.total = self.results.len() + remaining;
+    }
+
+    fn report(&mut self, event: Event) {
+        let done = self.results.len();
+        self.total = self.total.max(done + usize::from(matches!(event, Event::Started(_))));
+        (self.progress)(&Progress { stage: self.stage, done, total: self.total, event });
+    }
+
     fn run(&mut self, mut job: ProbeJob) -> ProbeResult {
         if let Some(bitrate) = self.bitrate
             && matches!(job.kind, ProbeKind::Encode | ProbeKind::Pipeline)
         {
             job.bitrate = bitrate(job.width, job.height, job.fps);
         }
-        let result = (self.runner)(&job);
         // The scratch clip's path names the temp folder (and maybe the user).
+        let mut shown = job.clone();
+        shown.clip.clear();
+        self.report(Event::Started(&shown));
+        let result = (self.runner)(&job);
         let mut kept = result.clone();
         kept.job.clip.clear();
-        (self.progress)(&kept);
         self.results.push(kept);
+        let last = self.results.last().expect("pushed above").clone();
+        self.report(Event::Finished(&last));
         result
     }
+}
+
+/// Pairs timed per plan point, at most, with this many encoders and decoders.
+fn per_point(encoders: usize, decoders: usize) -> usize {
+    PAIRS_PER_POINT.min(encoders * decoders)
 }
 
 /// Encode speed by encoder (in the order tried) and height.
@@ -185,6 +268,7 @@ fn transitions(
     let mut smaller: Vec<PlanPoint> =
         clips.iter().map(|(p, _)| *p).filter(|p| p != top && p.area_rate() < top.area_rate()).collect();
     smaller.sort_by_key(|p| (!is_found(found, p), -p.area_rate()));
+    run.expect(Stage::Transitions, smaller.len().min(TRANSITION_POINTS) * per_point(speeds.len(), decoders.len()));
     let mut made = Vec::new();
     for point in smaller.into_iter().take(TRANSITION_POINTS) {
         if !made.is_empty() && !is_found(found, &point) {
@@ -294,20 +378,34 @@ fn with_transitions(mut advice: Recommendation, transitions: Vec<Qualified>) -> 
 /// Probe this device and recommend how it should stream.
 ///
 /// `runner` runs each probe (in a child process, for real); `progress` hears each
-/// result as it comes; `bitrate(width, height, fps)` is what the stream would use.
+/// start and result, with how far along the survey is; `bitrate(width, height, fps)` is what the stream would use.
 /// Clips are written under `scratch`. `made_at` is left for the caller to stamp.
 pub fn survey(
     host: &Host,
     scratch: &Path,
     runner: &mut dyn FnMut(&ProbeJob) -> ProbeResult,
-    progress: &mut dyn FnMut(&ProbeResult),
+    progress: &mut dyn FnMut(&Progress),
     bitrate: Option<Bitrate>,
 ) -> Survey {
-    let mut run = Run { runner, progress, bitrate, results: Vec::new() };
+    let mut run = Run { runner, progress, bitrate, results: Vec::new(), stage: Stage::Clips, total: 0 };
     tracing::info!(encoders = ?host.encoders, decoders = ?host.decoders, "surveying");
+    let (points, encoders_n, decoders_n) = (PLAN_POINTS.len(), host.encoders.len(), host.decoders.len());
+    // What is left after the clips: each stage narrows it with what it learnt.
+    let after_clips = |clips: usize, decoders: usize, per: usize| {
+        let (decodes, scaler) = if clips > 0 { (decoders, 1) } else { (0, 0) };
+        decodes + scaler + (clips + TRANSITION_POINTS) * per
+    };
+    let per = per_point(encoders_n, decoders_n);
+    run.expect(Stage::Clips, points + ENCODE_SIZES.len() * encoders_n + after_clips(points, decoders_n, per));
     let clips = clips(&mut run, scratch);
+    run.expect(Stage::Encoders, ENCODE_SIZES.len() * encoders_n + after_clips(clips.len(), decoders_n, per));
     let speeds = encoders(&mut run, &host.encoders);
+    let per = per_point(speeds.len(), decoders_n);
+    run.expect(Stage::Decoders, after_clips(clips.len(), decoders_n, per));
     let working = decoders(&mut run, &host.decoders, &clips);
+    let per = per_point(speeds.len(), working.len());
+    let scaler = usize::from(clips.iter().any(|(p, _)| *p == SCALER_POINT));
+    run.expect(Stage::Scaler, scaler + (clips.len() + TRANSITION_POINTS) * per);
     let scale = scale(&mut run, &clips);
     let mut found: Found = Vec::new();
     let mut rates: Vec<i32> = clips.iter().map(|(p, _)| p.fps).collect();
@@ -318,6 +416,8 @@ pub fn survey(
         same_rate.sort_by_key(|(p, _)| -p.height);
         for (point, clip) in same_rate {
             let pairs = pairs(*point, &speeds, &working);
+            let later = clips.iter().filter(|(p, _)| p.fps < fps || (p.fps == fps && p.height < point.height)).count();
+            run.expect(Stage::Plans, pairs.len() + (later + TRANSITION_POINTS) * per);
             let made = qualify(&mut run, *point, clip, &pairs, scale, None);
             if !made.is_empty() {
                 found.push((*point, made));
@@ -326,6 +426,8 @@ pub fn survey(
         }
     }
     let moves = transitions(&mut run, &clips, &found, &speeds, &working, scale);
+    run.expect(run.stage, 0);
+    run.report(Event::Done);
     let recommendation = with_transitions(recommend(&found, scale, host.cpus), moves);
     Survey {
         version: SURVEY_VERSION,
