@@ -12,13 +12,18 @@ pub(crate) const MARK: &str = "#EXTM3U";
 const OF_A_SEGMENT: [&str; 4] = ["#EXTINF", "#EXT-X-BYTERANGE", "#EXT-X-DISCONTINUITY", "#EXT-X-PROGRAM-DATE-TIME"];
 
 /// The value of `line` when it is the tag `name` (up to its colon).
-fn value<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn value<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.strip_prefix(name)?.strip_prefix(':').map(str::trim)
 }
 
 /// A segment's length in seconds, from its `#EXTINF`.
 fn length(line: &str) -> Option<f64> {
     value(line, "#EXTINF")?.split(',').next()?.trim().parse().ok().filter(|s: &f64| s.is_finite() && *s >= 0.0)
+}
+
+/// Whether `text` is a list of other playlists (qualities, languages).
+pub(crate) fn lists_playlists(text: &str) -> bool {
+    text.lines().any(|l| l.trim_start().starts_with("#EXT-X-STREAM-INF"))
 }
 
 /// `text` without the segments that end by `begin` seconds, and how many seconds that
@@ -82,7 +87,7 @@ pub(crate) fn beginning_at(text: &str, begin: f64) -> Option<(String, f64)> {
 }
 
 /// Where the byte range `length[@offset]` ends, `from` being its offset when it gives none.
-fn end_of(range: &str, from: u64) -> Option<u64> {
+pub(crate) fn end_of(range: &str, from: u64) -> Option<u64> {
     let (length, offset) = match range.split_once('@') {
         Some((length, offset)) => (length, offset.parse().ok()?),
         None => (range, from),

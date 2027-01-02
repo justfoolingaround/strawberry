@@ -107,8 +107,9 @@ pub struct Input {
     pub start: Option<f64>,
     /// It was opened at [`OpenOptions::begin`] already.
     begun: bool,
-    // Keeps the interrupt flag alive as long as the context that reads it.
+    // Both are read by the context, which goes first (fields go in order).
     _cancel: Arc<AtomicBool>,
+    _cutting: Option<Box<crate::ffi::Cutting>>,
 }
 
 fn track(context: &AVFormatContextInput, kind: ffi::AVMediaType) -> Result<Option<Track>> {
@@ -166,7 +167,7 @@ impl Input {
         let cancel = options.cancel.clone().unwrap_or_default();
         let network = url.contains("://") && !url.starts_with("file:");
         let pairs = if network { network_options(options)? } else { Vec::new() };
-        let (context, cut) = open_input(&address, &pairs, &cancel, options.begin)?;
+        let (context, cut, cutting) = open_input(&address, &pairs, &cancel, options.begin)?;
         let video = track(&context, ffi::AVMEDIA_TYPE_VIDEO)?;
         let audio = track(&context, ffi::AVMEDIA_TYPE_AUDIO)?;
         if video.is_none() && !(options.audio_only && audio.is_some()) {
@@ -176,7 +177,7 @@ impl Input {
             .then(|| context.duration as f64 / f64::from(ffi::AV_TIME_BASE) + cut.map_or(0.0, |c| c.length));
         let start = (context.start_time != ffi::AV_NOPTS_VALUE)
             .then(|| context.start_time as f64 / f64::from(ffi::AV_TIME_BASE) - cut.map_or(0.0, |c| c.start));
-        Ok(Self { context, video, audio, duration, start, begun: cut.is_some(), _cancel: cancel })
+        Ok(Self { context, video, audio, duration, start, begun: cut.is_some(), _cancel: cancel, _cutting: cutting })
     }
 
     /// The video track; an error for an audio-only input.

@@ -16,6 +16,7 @@ pub mod fit;
 pub mod fixture;
 pub mod frame;
 pub mod input;
+mod parts;
 mod playlist;
 pub mod still;
 
